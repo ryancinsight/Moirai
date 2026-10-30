@@ -17,3 +17,24 @@ consumption.
 
 The inherent `AtomicU8::get_mut` and `CacheAligned::get_mut` APIs are unaffected.
 [ADR 0085](../adr/0085-result-state-access.md) records the access decision.
+
+## Awaitable task handles (additive, 1.0.0-rc.2)
+
+`moirai_core::TaskHandle<T>` now implements `Future` with
+`Output = Option<Result<T, TaskError>>`, the same value blocking `join`
+returns. `None` means the handle is detached or a borrowed await already took
+the result. Async code awaits dependent work instead of blocking its worker with
+`join`, which also lets a parent await a child that needs the same sole worker.
+A pending poll followed by `join` is supported; the thread replaces the waker.
+
+Dropping a handle releases its registered waiter but does not cancel the task.
+A waiter the producer already claimed for notification is still woken once.
+`moirai_async::AsyncHandle` releases its waker on drop the same way.
+
+`ResultCell` gains two unsafe consumer operations. `take_waiter` returns the
+parked waiter without waking it and permits later registration; `None` means no
+waiter was parked or the producer already owns notification. It publishes the
+emptied cell before returning, so the waiter's destructor may re-enter the cell.
+`register_owned` is the by-value form of `register` for a caller that already
+built a fresh waiter. Both must be serialized with every other registration and
+removal on the cell, as `register` already requires. Nothing existing changes.

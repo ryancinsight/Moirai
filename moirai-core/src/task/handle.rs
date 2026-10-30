@@ -164,7 +164,8 @@ impl<T> TaskResultSlot<T> {
     unsafe fn register_waiter(&self) {
         // SAFETY: forwarded from this method's contract.
         unsafe {
-            self.cell.register(&TaskWaiter::Thread(thread::current()));
+            self.cell
+                .register_owned(TaskWaiter::Thread(thread::current()));
         }
     }
 
@@ -173,7 +174,27 @@ impl<T> TaskResultSlot<T> {
     /// The caller is the slot's only consumer.
     unsafe fn register_waker(&self, waker: &Waker) {
         // SAFETY: forwarded from this method's contract.
-        unsafe { self.cell.register(&TaskWaiter::Waker(waker.clone())) };
+        // The wrapper owns a fresh clone, so it is installed as-is rather
+        // than cloned a second time by `register`.
+        unsafe { self.cell.register_owned(TaskWaiter::Waker(waker.clone())) };
+    }
+
+    /// Settle the consumer's view of the slot without blocking.
+    ///
+    /// `None` while the task is still running. Once it has completed,
+    /// `Some(Some(result))` hands over the result and `Some(None)` reports that
+    /// this consumer already took it. Only the consumer moves `READY` to
+    /// `TAKEN`, so a completed slot whose take fails was taken earlier.
+    fn take_settled(&self) -> Option<Option<Result<T, TaskError>>> {
+        self.cell.is_completed().then(|| self.cell.try_take_ready())
+    }
+
+    /// # Safety
+    ///
+    /// The caller is the slot's only consumer.
+    unsafe fn take_waiter(&self) -> Option<TaskWaiter> {
+        // SAFETY: forwarded from this method's contract.
+        unsafe { self.cell.take_waiter() }
     }
 
     #[cfg(feature = "result-diagnostics")]
@@ -334,11 +355,16 @@ impl<T> TaskHandle<T> {
     /// - `None` if the task was detached
     #[must_use]
     pub fn join(mut self) -> Option<Result<T, TaskError>> {
-        self.result_slot
-            .take()
-            // SAFETY: `join` consumes the only handle, and the completion sender
-            // never waits, so this call is the slot's only consumer.
-            .map(|slot| unsafe { slot.wait::<BlockingResultWait>() })
+        let slot = self.result_slot.take()?;
+        if let Some(settled) = slot.take_settled() {
+            // Completed: either the result, or `None` after a borrowed await
+            // already took it.
+            return settled;
+        }
+        // SAFETY: `join` consumes the only handle, and the completion sender
+        // never waits, so this call is the slot's only consumer. The slot is
+        // not yet completed, so nothing has taken its result.
+        Some(unsafe { slot.wait::<BlockingResultWait>() })
     }
 
     /// Checks if the task has finished execution.
@@ -363,21 +389,34 @@ impl<T> core::future::Future for TaskHandle<T> {
             return Poll::Ready(None);
         };
 
-        if let Some(result) = slot.try_take_ready() {
-            handle.result_slot = None;
-            return Poll::Ready(Some(result));
+        if let Some(settled) = slot.take_settled() {
+            return Poll::Ready(settled);
         }
 
         // SAFETY: polling requires exclusive access to the handle, so this is
         // the slot's only consumer registration.
         unsafe { slot.register_waker(context.waker()) };
 
-        if let Some(result) = slot.try_take_ready() {
-            handle.result_slot = None;
-            Poll::Ready(Some(result))
-        } else {
-            Poll::Pending
-        }
+        // Re-check is load-bearing: a completion that raced in before the
+        // registration saw no waiter and did not wake. See `ResultCell`.
+        slot.take_settled().map_or(Poll::Pending, Poll::Ready)
+    }
+}
+
+#[cfg(feature = "std")]
+impl<T> Drop for TaskHandle<T> {
+    fn drop(&mut self) {
+        let Some(slot) = self.result_slot.take() else {
+            return;
+        };
+        // SAFETY: dropping the unique handle serializes the consumer side.
+        let waiter = unsafe { slot.take_waiter() };
+        // Consumer removal releases the atomic claim before destroying
+        // caller-owned values. Their Rust destructors may block or unwind, so
+        // only the library's ownership operation is bounded. Retain `slot`
+        // across destruction because the waiter may complete this same cell.
+        drop(waiter);
+        drop(slot);
     }
 }
 
