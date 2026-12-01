@@ -26,12 +26,18 @@ impl<T> TestChannel<T> {
 
 impl<T: Send> FusableChannel<T> for TestChannel<T> {
     fn send_batch(&self, items: Vec<T>) -> Result<(), Vec<T>> {
-        self.items.lock().expect("test channel lock is never poisoned").extend(items);
+        self.items
+            .lock()
+            .expect("test channel lock is never poisoned")
+            .extend(items);
         Ok(())
     }
 
     fn recv_batch(&self, max_items: usize) -> Vec<T> {
-        let mut items = self.items.lock().expect("test channel lock is never poisoned");
+        let mut items = self
+            .items
+            .lock()
+            .expect("test channel lock is never poisoned");
         let n = max_items.min(items.len());
         items.drain(..n).collect()
     }
@@ -49,9 +55,14 @@ fn test_channel_fusion() {
     };
     let items_ref = channel.items.clone();
 
-    data.into_iter().fuse_channel(channel, 2).process().expect("test channel should deliver every batch");
+    data.into_iter()
+        .fuse_channel(channel, 2)
+        .process()
+        .expect("test channel should deliver every batch");
 
-    let result = items_ref.lock().expect("test channel lock is never poisoned");
+    let result = items_ref
+        .lock()
+        .expect("test channel lock is never poisoned");
     assert_eq!(*result, vec![1, 2, 3, 4, 5]);
 }
 
@@ -75,8 +86,14 @@ fn test_channel_splitter() {
         .process()
         .expect("test channel should deliver every batch");
 
-    assert_eq!(*items1.lock().expect("test channel lock is never poisoned"), vec![1, 3, 5]);
-    assert_eq!(*items2.lock().expect("test channel lock is never poisoned"), vec![2, 4, 6]);
+    assert_eq!(
+        *items1.lock().expect("test channel lock is never poisoned"),
+        vec![1, 3, 5]
+    );
+    assert_eq!(
+        *items2.lock().expect("test channel lock is never poisoned"),
+        vec![2, 4, 6]
+    );
 }
 
 #[test]
@@ -112,8 +129,14 @@ fn test_channel_splitter_flushes_full_batches_before_remainder() {
 
     let evens: Vec<i32> = (0..130).filter(|v| v % 2 == 0).collect();
     let odds: Vec<i32> = (0..130).filter(|v| v % 2 != 0).collect();
-    assert_eq!(*items1.lock().expect("test channel lock is never poisoned"), evens);
-    assert_eq!(*items2.lock().expect("test channel lock is never poisoned"), odds);
+    assert_eq!(
+        *items1.lock().expect("test channel lock is never poisoned"),
+        evens
+    );
+    assert_eq!(
+        *items2.lock().expect("test channel lock is never poisoned"),
+        odds
+    );
 }
 
 /// Channel that rejects every batch, exercising the splitter's early
@@ -186,7 +209,12 @@ fn test_channel_splitter_load_balanced_covers_every_item_once() {
         .lock()
         .expect("test channel lock is never poisoned")
         .iter()
-        .chain(items2.lock().expect("test channel lock is never poisoned").iter())
+        .chain(
+            items2
+                .lock()
+                .expect("test channel lock is never poisoned")
+                .iter(),
+        )
         .copied()
         .collect();
     combined.sort_unstable();
@@ -212,6 +240,12 @@ fn test_channel_splitter_broadcast_clones_to_every_channel() {
         .process()
         .expect("test channel should deliver every batch");
 
-    assert_eq!(*items1.lock().expect("test channel lock is never poisoned"), vec![1, 2, 3]);
-    assert_eq!(*items2.lock().expect("test channel lock is never poisoned"), vec![1, 2, 3]);
+    assert_eq!(
+        *items1.lock().expect("test channel lock is never poisoned"),
+        vec![1, 2, 3]
+    );
+    assert_eq!(
+        *items2.lock().expect("test channel lock is never poisoned"),
+        vec![1, 2, 3]
+    );
 }
