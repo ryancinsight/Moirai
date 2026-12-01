@@ -32,17 +32,19 @@ impl FusableChannel<u64> for Sink {
 }
 
 fn expected_sum(items: usize) -> u64 {
-    let count = items as u64;
+    let count = u64::try_from(items).expect("bench item count fits in u64");
     count.saturating_sub(1).wrapping_mul(count) / 2
 }
 
 /// Route `items` values through `channels` sinks and return the grand total
 /// received, so the bench asserts routing instead of timing dead code.
 fn run_split(strategy: SplitStrategy, channels: usize, items: usize) -> u64 {
+    let items_u64 = u64::try_from(items).expect("bench item count fits in u64");
+    let channels_u64 = u64::try_from(channels).expect("bench channel count fits in u64");
     let stores: Vec<Arc<Mutex<Vec<u64>>>> = (0..channels)
         .map(|_| Arc::new(Mutex::new(Vec::new())))
         .collect();
-    let mut splitter = (0..items as u64).split_channels(strategy);
+    let mut splitter = (0..items_u64).split_channels(strategy);
     for store in &stores {
         splitter = splitter.add_channel(Sink {
             items: Arc::clone(store),
@@ -65,7 +67,7 @@ fn run_split(strategy: SplitStrategy, channels: usize, items: usize) -> u64 {
         .sum();
     let per_channel = expected_sum(items);
     let expected = match strategy {
-        SplitStrategy::Broadcast => per_channel.wrapping_mul(channels as u64),
+        SplitStrategy::Broadcast => per_channel.wrapping_mul(channels_u64),
         SplitStrategy::RoundRobin | SplitStrategy::LoadBalanced => per_channel,
     };
     assert_eq!(total, expected);
