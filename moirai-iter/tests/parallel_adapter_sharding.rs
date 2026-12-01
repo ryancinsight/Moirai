@@ -8,13 +8,18 @@
 //!
 //! # The signal
 //!
-//! Allocated bytes, which is a property of the code shape rather than of a run.
-//! A thread-identity signal was tried first and removed: `drive_split` runs a
-//! branch on the caller when scheduler admission is refused, so a chain that
-//! shards perfectly well collapses to one thread under a saturated machine.
-//! Asserting on it passed when this file ran alone and failed when the
-//! workspace suite ran every test binary in parallel — flakiness authored into
-//! the suite rather than evidence. Allocated bytes have no such dependence.
+//! Allocated bytes, which is a property of the code shape rather than of a run,
+//! once the measurement is isolated. A thread-identity signal was tried first
+//! and removed: `drive_split` runs a branch on the caller when scheduler
+//! admission is refused, so a chain that shards perfectly well collapses to
+//! one thread under a saturated machine. Asserting on it passed when this
+//! file ran alone and failed when the workspace suite ran every test binary
+//! in parallel — flakiness authored into the suite rather than evidence.
+//! Allocated bytes need one guard of their own: the counter and the executor
+//! are process-global, so tests running on harness threads in one process
+//! count each other's allocations. Every test therefore holds `serial_test`
+//! for its whole body (`cargo nextest` isolates tests in separate processes
+//! and never contends). Per-test runs pass at any core count.
 //!
 //! The two source kinds leave opposite signatures, and both are checked:
 //!
@@ -81,10 +86,33 @@ const LEN: usize = 65_536;
 /// Bytes the logical stream occupies once materialized.
 const MATERIALIZED: usize = LEN * std::mem::size_of::<u64>();
 
+/// Serializes whole test bodies across this binary's tests.
+///
+/// The byte counter and the executor are process-global. A test's fixture
+/// builds (`source()`, `nested_source()`, expected/collect vectors) allocate
+/// hundreds of kilobytes outside `allocated_bytes`, so without this lock a
+/// concurrently running test's allocations land inside another test's
+/// measured window. That cross-talk is schedule-dependent: the same suite
+/// passes test-by-test and fails when the harness runs tests in parallel on
+/// one process. Every test holds this guard for its entire body, which keeps
+/// every measured window free of other tests' allocations under any harness
+/// thread count. (`cargo nextest` isolates tests in separate processes and
+/// never contends on this lock.)
+static MEASURE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Hold for a test's entire body; see `MEASURE_LOCK`.
+fn serial_test() -> std::sync::MutexGuard<'static, ()> {
+    MEASURE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Run `operation` once warm, then total the bytes a second call allocates.
 ///
 /// The warm call pays for the executor's workers and their queues, which are
-/// allocated on first use and are not part of the chain's own cost.
+/// allocated on first use and are not part of the chain's own cost. Callers
+/// hold the `serial_test` guard across the whole body, so no other test in
+/// this process allocates inside the measured window.
 fn allocated_bytes<T>(operation: impl Fn() -> T) -> (T, usize) {
     let _warm = operation();
 
@@ -97,6 +125,7 @@ fn allocated_bytes<T>(operation: impl Fn() -> T) -> (T, usize) {
 
 #[test]
 fn tree_reduction_allocates_only_the_input_and_one_half_sized_buffer() {
+    let _serial = serial_test();
     const COUNT: usize = 4096;
     let (sum, bytes) = allocated_bytes(|| tree_reduce((0..COUNT).collect(), |a, b| a + b));
     assert_eq!(sum, Some(COUNT * (COUNT - 1) / 2));
@@ -138,6 +167,7 @@ fn source() -> Vec<u64> {
 
 #[test]
 fn filter_map_chain_keeps_borrowed_shards() {
+    let _serial = serial_test();
     let data = source();
     let expected: u64 = data
         .iter()
@@ -156,6 +186,7 @@ fn filter_map_chain_keeps_borrowed_shards() {
 
 #[test]
 fn flat_map_chain_keeps_borrowed_shards() {
+    let _serial = serial_test();
     let data = source();
     let expected: u64 = data.iter().flat_map(|value| [value % 5, value % 7]).sum();
 
@@ -173,6 +204,7 @@ fn flat_map_chain_keeps_borrowed_shards() {
 /// its first adapter: each pushes into the consumer the next one wraps.
 #[test]
 fn stacked_converted_adapters_keep_borrowed_shards() {
+    let _serial = serial_test();
     let data = source();
     let expected: u64 = data
         .iter()
@@ -215,6 +247,7 @@ fn nested_source() -> Vec<Vec<u64>> {
 
 #[test]
 fn flatten_chain_keeps_its_nested_source_shards() {
+    let _serial = serial_test();
     let nested = nested_source();
     let expected: u64 = nested.iter().flatten().sum();
 
@@ -243,6 +276,7 @@ fn flatten_chain_keeps_its_nested_source_shards() {
 
 #[test]
 fn update_chain_splits_its_owned_source() {
+    let _serial = serial_test();
     let data = source();
     let expected: u64 = data.iter().map(|value| value.wrapping_mul(3)).sum();
 
@@ -259,6 +293,7 @@ fn update_chain_splits_its_owned_source() {
 
 #[test]
 fn exponential_blocks_chain_splits_its_owned_source() {
+    let _serial = serial_test();
     let data = source();
     let expected: u64 = data.iter().map(|value| value % 11).sum();
 
@@ -276,6 +311,7 @@ fn exponential_blocks_chain_splits_its_owned_source() {
 
 #[test]
 fn uniform_blocks_chain_splits_its_owned_source() {
+    let _serial = serial_test();
     let data = source();
     let expected: u64 = data.iter().map(|value| value % 11).sum();
 
@@ -293,6 +329,7 @@ fn uniform_blocks_chain_splits_its_owned_source() {
 
 #[test]
 fn filter_map_chain_preserves_logical_order_across_shards() {
+    let _serial = serial_test();
     let data = source();
     let expected: Vec<u64> = data
         .iter()
@@ -309,6 +346,7 @@ fn filter_map_chain_preserves_logical_order_across_shards() {
 
 #[test]
 fn flat_map_chain_preserves_flattened_order_across_shards() {
+    let _serial = serial_test();
     let data = source();
     let expected: Vec<u64> = data
         .iter()
@@ -325,6 +363,7 @@ fn flat_map_chain_preserves_flattened_order_across_shards() {
 
 #[test]
 fn flatten_chain_preserves_nested_order_across_shards() {
+    let _serial = serial_test();
     let nested = nested_source();
     let expected: Vec<u64> = nested.iter().flatten().copied().collect();
 
@@ -335,6 +374,7 @@ fn flatten_chain_preserves_nested_order_across_shards() {
 
 #[test]
 fn update_chain_preserves_logical_order_across_shards() {
+    let _serial = serial_test();
     let data = source();
     let expected: Vec<u64> = data.iter().map(|value| value.wrapping_mul(3)).collect();
 
@@ -349,6 +389,7 @@ fn update_chain_preserves_logical_order_across_shards() {
 
 #[test]
 fn unconverted_adapters_preserve_values_above_the_threshold() {
+    let _serial = serial_test();
     let data = source();
 
     let indexed: Vec<(usize, u64)> = data.clone().into_par_iter().enumerate().collect();
