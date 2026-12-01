@@ -245,7 +245,7 @@ impl ExecutionBase for HybridContext {
 /// Helper function to chunk items
 ///
 /// Stages the whole input in one buffer with one offset per boundary
-/// ([`FlatChunks`]), then splits ownership per chunk, so chunking reuses the
+/// (`FlatChunks`), then splits ownership per chunk, so chunking reuses the
 /// input allocation and moves no element twice. The signature is unchanged:
 /// the benchmark contracts pin `Vec<Vec<T>>` as the return shape.
 pub fn owned_chunks<T>(items: Vec<T>, chunk_size: usize) -> Vec<Vec<T>> {
