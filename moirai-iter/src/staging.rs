@@ -29,7 +29,11 @@ impl<T> ChannelBuffers<T> {
     pub(crate) fn new(num_channels: usize, batch: usize) -> Self {
         let mut storage = Vec::with_capacity(num_channels * batch);
         storage.resize_with(num_channels * batch, MaybeUninit::uninit);
-        Self { storage, lens: vec![0; num_channels], batch }
+        Self {
+            storage,
+            lens: vec![0; num_channels],
+            batch,
+        }
     }
 
     /// Stage one item on a channel's row.
@@ -66,7 +70,10 @@ impl<T> ChannelBuffers<T> {
 
     /// Least-loaded channel by staged count over the contiguous table.
     pub(crate) fn least_loaded(&self) -> usize {
-        debug_assert!(!self.lens.is_empty(), "splitter always stages at least one channel");
+        debug_assert!(
+            !self.lens.is_empty(),
+            "splitter always stages at least one channel"
+        );
         let mut min_idx = 0;
         for idx in 1..self.lens.len() {
             if self.lens[idx] < self.lens[min_idx] {
@@ -97,7 +104,11 @@ impl<T> Drop for ChannelBuffers<T> {
         for channel in 0..self.lens.len() {
             for idx in 0..self.lens[channel] {
                 // SAFETY: same initialized-slot invariant as `take_batch`.
-                unsafe { self.storage[channel * self.batch + idx].as_mut_ptr().drop_in_place() };
+                unsafe {
+                    self.storage[channel * self.batch + idx]
+                        .as_mut_ptr()
+                        .drop_in_place()
+                };
             }
         }
     }
@@ -131,7 +142,10 @@ impl<T> FlatChunks<T> {
             offsets.push(total - remaining + take);
             remaining -= take;
         }
-        Self { storage: items, offsets }
+        Self {
+            storage: items,
+            offsets,
+        }
     }
 
     /// Number of chunks staged.

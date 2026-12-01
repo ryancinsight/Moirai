@@ -4,7 +4,7 @@
 //! row-major store plus a length table. This bench pins the public behavior
 //! (routing + batching) so the before/after medians compare the same work.
 
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
 use moirai_iter::channel_fusion::{ChannelFusionExt, FusableChannel, SplitStrategy};
 use std::sync::{Arc, Mutex};
 
@@ -15,7 +15,10 @@ struct Sink {
 
 impl FusableChannel<u64> for Sink {
     fn send_batch(&self, items: Vec<u64>) -> Result<(), Vec<u64>> {
-        self.items.lock().expect("bench sink is never poisoned").extend(items);
+        self.items
+            .lock()
+            .expect("bench sink is never poisoned")
+            .extend(items);
         Ok(())
     }
 
@@ -36,18 +39,28 @@ fn expected_sum(items: usize) -> u64 {
 /// Route `items` values through `channels` sinks and return the grand total
 /// received, so the bench asserts routing instead of timing dead code.
 fn run_split(strategy: SplitStrategy, channels: usize, items: usize) -> u64 {
-    let stores: Vec<Arc<Mutex<Vec<u64>>>> =
-        (0..channels).map(|_| Arc::new(Mutex::new(Vec::new()))).collect();
+    let stores: Vec<Arc<Mutex<Vec<u64>>>> = (0..channels)
+        .map(|_| Arc::new(Mutex::new(Vec::new())))
+        .collect();
     let mut splitter = (0..items as u64).split_channels(strategy);
     for store in &stores {
-        splitter = splitter.add_channel(Sink { items: Arc::clone(store) });
+        splitter = splitter.add_channel(Sink {
+            items: Arc::clone(store),
+        });
     }
-    splitter.process().expect("splitter should deliver every batch");
+    splitter
+        .process()
+        .expect("splitter should deliver every batch");
 
     let total: u64 = stores
         .iter()
         .map(|store| {
-            store.lock().expect("bench sink is never poisoned").iter().copied().sum::<u64>()
+            store
+                .lock()
+                .expect("bench sink is never poisoned")
+                .iter()
+                .copied()
+                .sum::<u64>()
         })
         .sum();
     let per_channel = expected_sum(items);

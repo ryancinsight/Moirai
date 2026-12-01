@@ -130,9 +130,9 @@ where
         channel: usize,
     ) -> Result<(), std::io::Error> {
         let items = buffers.take_batch(channel);
-        channels[channel].send_batch(items).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Channel closed")
-        })?;
+        channels[channel]
+            .send_batch(items)
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Channel closed"))?;
         Ok(())
     }
 
@@ -143,7 +143,12 @@ where
             return Ok(());
         }
 
-        let Self { iter, channels, strategy, .. } = self;
+        let Self {
+            iter,
+            channels,
+            strategy,
+            ..
+        } = self;
         let mut channel_idx = 0;
         let mut buffers = ChannelBuffers::new(num_channels, SPLIT_BATCH);
 
