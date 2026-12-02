@@ -11,6 +11,24 @@ lifecycle and packaging first. Native QUIC qualification builds on the
 This register contains unresolved risks with no active implementation. A risk
 moves to [backlog.md](backlog.md) when its re-open trigger fires.
 
+## v1 source review
+
+The review below used [default commit aae9ba6f](https://github.com/ryancinsight/Moirai/tree/aae9ba6f0e8279a288df04d7958ee53578cb40eb).
+The [release sprints](backlog/milestones.md#release-sprints) assign each
+finding to a version and retain the difference between a source observation
+and evidence needed for release.
+
+| Boundary | Reviewed evidence | Release implication |
+| --- | --- | --- |
+| Archive contents | Git tracks ELF core files under `moirai/core` (64,999,424 bytes) and `tests/core` (46,981,120 bytes). Offline `cargo package --list` lists `core` in the current Runtime candidate. The same command lists zero PEM fixtures in the four reading packages. | Remove the current package input at v0.12.1 and verify four unpacked archives at v0.12.2. Registry receipts for previously published packages are separate evidence. |
+| Lifecycle and deque models | [Executor completion](moirai-executor/src/hybrid/async_state/completion.rs) relies on exclusive POLLING/QUEUED ownership of the future/result cells. [Deque storage](moirai-scheduler/src/deque/chase_lev/storage.rs) uses standard atomics while its [gate](moirai-scheduler/src/deque/chase_lev/gate.rs) has interleaving-model coverage. | At v0.12.3–v0.12.4, exercise production ownership transitions and document modeled versus unmodeled edges. |
+| Target-dependent storage | [Slab packing](moirai-core/src/pool/slab.rs) uses a 16-bit generation on 32-bit targets. The wrap risk remains a derived finding in [the slab audit](#MOI-GAP-SLAB-GENERATION-32BIT-001). | The v0.12.5 release evidence must establish the supported target behavior or record its scope disposition. A hosted 64-bit test alone cannot close the 32-bit row. |
+| Native I/O contracts | [PAL timer](moirai-pal/src/timer.rs) starts a sleeper for a pending timer. [Async's driver](moirai-async/src/timer/driver.rs) owns a shared heap. [Runtime-selected Windows PAL](moirai-pal/src/lib.rs) still selects WSAPoll. [TLS](moirai-tls/src/lib.rs) owns both futures-I/O wrappers. | v0.13.0–v0.13.5 separate the public adapter boundary from measured backend, worker and resource cleanup. Unix readiness needs reconciliation with [ADR 0014](docs/adr/0014-reactor-bound-async-i-o-and-readiness-integration.md). |
+| Native dependency graph | `cargo tree -e normal -i tokio` resolves Runtime → QUIC → Quinn → Tokio in default and minimal native configurations. [The adapter](moirai-quic/src/runtime.rs) already gives Moirai scheduling, timer and UDP ownership. | Resolve the [transitive edge](backlog.md#MOI-QUIC-NATIVE-GRAPH-001) before the stable dependency freeze. Re-run QUIC promotion gates on the final graph. |
+| QUIC evidence | The local [QUIC script suite](.github/workflows/quic-recovery.yml) ran 27 tests and reproduced one assertion failure and two errors. The archived canonical lock digest starts with `c9b6224a` and current starts with `5c7f38aa`. The [profile runner](scripts/quic_profiles.py) can exit successfully with report status `passed_with_known_limits`. | v0.13.6–v0.13.9 require current-lock replay, a separate immutable historical replay and the full exact-byte 108-pair report with zero known-limits entries. |
+| Host evidence | The installed [Windows WebView2 workflow](.github/workflows/windows-webview.yml) exercises the bridge and capture. The [browser workflow](.github/workflows/wasm-browser.yml) currently runs Chrome. The [Apple workflow](.github/workflows/apple-host.yml) runs resource/process tests and compiles Apple ABIs. Local macOS WebView library tests passed 19 cases. The special-file case stopped at a sandbox-denied Unix socket bind during setup. | v0.14 assigns separate proof for other engines, Windows preview reliability, and real Apple host/device behavior. Compile evidence and blocked runs retain their scope. |
+| Public provider boundary | The minimal native facade compiled at Rust 1.95, and both [Runtime-side Apollo contracts](moirai/tests/apollo_provider_contract.rs) passed on macOS. | v0.15 verifies the feature/target matrix and runs the actual pinned downstream consumers. Those two tests establish the provider fixtures, while adoption still requires an Apollo run. |
+
 ## RSA provider distribution — 2026-11-22 [patch]
 
 The [moirai-crypto 0.12.1](https://crates.io/crates/moirai-crypto/0.12.1) archive matches the sparse-index checksum and release commit. A fresh registry-only Rust 1.95 consumer passed the TLS handshake and RSA signature contracts. Earlier 0.12.0 consumers retain the affected RSA dependency until they refresh their locks. [Metis #589](https://github.com/ryancinsight/metis/pull/589) and [RITK #1107](https://github.com/ryancinsight/ritk/pull/1107) own that change in the viewer graph.

@@ -38,74 +38,81 @@ version.
 
 ### Sprint exits
 
-#### v0.12.1
+Check each sprint after its linked acceptance criteria are met and the
+evidence below is recorded. Record failure and blocked outcomes in the
+owning backlog item, including the exact command and host.
 
-- [ ] Match the published Runtime/Crypto receipts, root and fuzz resolver identities, and the package file inventory.
-- [ ] Reproduce cancellation, join and shutdown, recording exact drop counts and worker quiescence.
-- [ ] Record coverage and unsafe-code inventory at the reviewed SHA.
+#### v0.12.x Execution correctness and package integrity
 
-#### v0.12.2
+- [ ] **v0.12.0** — Link the baseline commit, Runtime and Crypto receipts, cached index coverage, PyPI version and WebView distribution gap.
+- [ ] **v0.12.1** — Attach before/after tracked-file and package inventories plus the guard's negative result.
+- [ ] **v0.12.2** — Attach the four archive inventories, fixture checksums, unpacked compilation results and registry source identities.
+- [ ] **v0.12.3** — Attach the lifecycle review, production regression results, interleaving coverage and exact drop/result counts.
+- [ ] **v0.12.4** — Attach model coverage boundaries, resize/handoff results and fixed-workload stress counts.
+- [ ] **v0.12.5** — Link queue models, stress runs, per-target slab disposition and any measured backoff or notifier change.
+- [ ] **v0.12.6** — Record lock digests, provider source identities, partition bridge results and external consumer graph.
+- [ ] **v0.12.7** — Link serial-oracle results, allocation evidence and the two existing Runtime-side Apollo contracts.
+- [ ] **v0.12.8** — Attach paired raw data, host conditions, workload parameters and the registry/NUMA decisions or blockers.
+- [ ] **v0.12.9** — Link the fetched-default milestone report, integration outcomes, gate evidence and open-item dispositions.
+- [ ] **v0.12.10+ if opened** — Add a checkbox for each additional numbered sprint. Link the unmet oracle, action and exact re-run.
 
-- [ ] Exercise core milestone commands, production interleaving tests and stress replays.
-- [ ] Capture paired execution and parallel baselines with allocations and retained bytes.
-- [ ] Record unpacked-package results and release metadata gate evidence.
+[Acceptance criteria](../backlog/milestones.md#v012x-execution-correctness-and-package-integrity).
 
-#### v0.13.0
+#### v0.13.x Native async I/O and transport
 
-- [ ] Record the accepted Windows and Unix reactor contracts or the scoped supported backend.
-- [ ] Verify native I/O, async seek, select, IPv6, shutdown and opt-in adapters against exact values and wake/cancel oracles.
+- [ ] **v0.13.0** — Attach API diff and migration, native and opt-in consumer results at the Rust floor, and the QUIC graph decision.
+- [ ] **v0.13.1** — Attach native readiness traces and the reviewed Unix readiness contract.
+- [ ] **v0.13.2** — Attach per-backend native results, allocation/idle counters and the public compatibility disposition.
+- [ ] **v0.13.3** — Attach worker/registration counts, cancellation tests and the filesystem guard negative control.
+- [ ] **v0.13.4** — Link native transport and process runs, cleanup counts and paired loopback rows.
+- [ ] **v0.13.5** — Attach archive and graph receipts with RSA, TLS and HTTP outcomes.
+- [ ] **v0.13.6** — Attach both lock digests, provenance suite output and the hosted lock-only trigger proof.
+- [ ] **v0.13.7** — Attach immutable revision inputs and positive/negative historical replay results.
+- [ ] **v0.13.8** — Attach paired process reports, supported engine decision and outstanding handshake/transfer limits.
+- [ ] **v0.13.9** — Attach the complete profile report, native host receipts and the downstream transport scenario and lock.
+- [ ] **v0.13.10+ if opened** — Add a checkbox for each additional numbered sprint. Link the unmet oracle, action and exact re-run.
 
-#### v0.13.1
+[Acceptance criteria](../backlog/milestones.md#v013x-native-async-io-and-transport).
 
-- [ ] Record native timer fanout resource counts, wake/replacement/cancel traces, and file/process cleanup.
-- [ ] Attach independent TLS and HTTP/1.1 bounded I/O runs with resolved provider versions.
+#### v0.14.x Browser and native host qualification
 
-#### v0.13.2
+- [ ] **v0.14.0** — Attach the public browser contract, target build and initial engine timing/lifetime trace.
+- [ ] **v0.14.1** — Record each engine build, fixture, SHA, values, turn trace and teardown callback baseline.
+- [ ] **v0.14.2** — Attach per-provider body, error, abort and callback results.
+- [ ] **v0.14.3** — Attach the real chooser outcome and cleanup trace or a recorded host limitation and scope decision.
+- [ ] **v0.14.4** — Attach SDK/runtime versions, nonempty selection results, captured spans and the negative test output.
+- [ ] **v0.14.5** — Attach 60 run records with feature set, six-test durations, timeout results and slowest waits.
+- [ ] **v0.14.6** — Link the pinned Metis/Moirai revisions, native events, exact bridge outputs and resource counts.
+- [ ] **v0.14.7** — Attach each target's execution or compile evidence and record unsupported platform claims.
+- [ ] **v0.14.8** — Attach real grant outcomes and close counts, plus the supported Worker capability decision.
+- [ ] **v0.14.9** — Attach registry and publisher evidence, WebView disposition and the fresh installed-wheel matrix.
+- [ ] **v0.14.10+ if opened** — Add a checkbox for each additional numbered sprint. Link the unmet oracle, action and exact re-run.
 
-- [ ] Retain the untouched full Linux CUBIC gate and mixed-policy outputs, including failures.
-- [ ] Attach exact-candidate Linux/Windows transport evidence and record historical vs current lock provenance.
-- [ ] Close the transport milestone.
+[Acceptance criteria](../backlog/milestones.md#v014x-browser-and-native-host-qualification).
 
-#### v0.14.0
+#### v0.15.x API stabilization and release rehearsal
 
-- [ ] Attach Chromium, Firefox and WebKit traces for bounded executor work, Fetch and Promise lifetimes.
-- [ ] Record per-host capability outcomes and the WebView distribution decision.
+- [ ] **v0.15.0** — Attach export/feature inventories, SemVer classification, migration examples and floor proof.
+- [ ] **v0.15.1** — Attach target/feature commands, resolved graphs and unsupported target dispositions.
+- [ ] **v0.15.2** — Attach SemVer reports, macro outputs, error cases and per-package verdicts.
+- [ ] **v0.15.3** — Attach the Apollo revision, provider graph and value/allocation results.
+- [ ] **v0.15.4** — Attach both consumer revisions, resolved provider identities and native scenario outcomes.
+- [ ] **v0.15.5** — Attach the Consus revision, clean consumer graph and byte/deadline/cleanup results.
+- [ ] **v0.15.6** — Attach paired raw data, predeclared budgets and uncertainty, metrics toggle and GPU boundary results.
+- [ ] **v0.15.7** — Attach per-crate safety coverage, model/sanitizer or Miri proof, fuzz receipts and open-risk dispositions.
+- [ ] **v0.15.8** — Attach a release-order export, per-package/archive and wheel results, and runnable docs evidence.
+- [ ] **v0.15.9** — Attach the per-crate exit ledger, approved scope, remaining blockers and proposed freeze cohort.
+- [ ] **v0.15.10+ if opened** — Add a checkbox for each additional numbered sprint. Link the unmet oracle, action and exact re-run.
 
-#### v0.14.1
+[Acceptance criteria](../backlog/milestones.md#v015x-api-stabilization-and-release-rehearsal).
 
-- [ ] Attach installed WebView2 results for 30 full parallel runs in each feature set with the six test oracles.
-- [ ] Attach actual WKWebView and Metis runs and identify physical-device, simulator and desktop outcomes. Use owner-approved scope for any unsupported host claim.
+#### v1.0.0 Qualification and release
 
-#### v0.14.2
+- [ ] **v1.0.0-beta.1** — Link the approved stable-surface inventory and exact beta package/consumer receipts.
+- [ ] **v1.0.0-rc.1** — Attach SHA, locks, archive inventory and checksums, host/consumer reports and the dependency-ordered release plan.
+- [ ] **v1.0.0** — Link stable tags, immutable package/wheel receipts, consumer results and closure decision.
 
-- [ ] Record version-tag and normalized archive replays plus fresh-index WebView verification.
-- [ ] Attach trusted-publisher preflight and installed PyO3 wheel results for the declared CPython/OS matrix.
-
-#### v0.15.0
-
-- [ ] Review public crate and facade inventories, SemVer classification, target/feature support, proc-macro fixture and migrations.
-- [ ] Run the named consumer scenarios pinned to the candidate provider.
-
-#### v0.15.1
-
-- [ ] Close performance comparisons, docs, concurrency, and support-matrix rows.
-- [ ] Record a disposition for every open risk or blocked feature affecting stable scope.
-
-#### v1.0.0-beta.1
-
-- [ ] Date and link the freeze inventory, package graph, migration and compatibility baselines.
-- [ ] Attach preflight and consumer evidence for the frozen contracts.
-
-#### v1.0.0-rc.1
-
-- [ ] Execute all applicable gates against the exact RC.
-- [ ] Retain SHA, lock, archive inventory, checksums, native/browser/wheel runs, and downstream results. Re-run on a new RC after material changes.
-
-#### v1.0.0
-
-- [ ] Review authorization and tag-to-commit identity.
-- [ ] Publish approved archives, verify registry and provenance receipts, and run fresh consumer installs.
-- [ ] Close the board with exact release links after promotion.
+[Acceptance criteria](../backlog/milestones.md#v100-qualification-and-release).
 
 ### Candidate verification
 

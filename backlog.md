@@ -6,10 +6,10 @@
 - Outcome: Release the stable unified runtime and its qualified public crates through the [versioned sprint backlog](backlog/milestones.md#release-sprints) and [release checklist](docs/checklist.md#v100-release-checklist). [ADR 0088](docs/adr/0088-release-scope-1-0.md) defines the three capability exits.
 - Baseline: `moirai-runtime 0.12.0` is published under that Cargo package name and imports as `moirai`. The cached sparse index confirms 18 of the 19 exact publish-enabled manifest versions, including `moirai-crypto 0.12.1`. `moirai-webview 0.12.0` needs a fresh registry check and a distribution decision. The Python binding is a separate PyPI distribution.
 - [x] [patch] Release [moirai-crypto 0.12.1](https://crates.io/crates/moirai-crypto/0.12.1) and verify the unwaived dependency audit, archive provenance, six RSA signature schemes and independent TLS consumer at the supported Rust floor. Downstream adoption is tracked in [Metis #589](https://github.com/ryancinsight/metis/pull/589) and [RITK #1107](https://github.com/ryancinsight/ritk/pull/1107).
-- [ ] [patch] Start at **v0.12.1** with exact-source lifecycle, package and coverage evidence. Ship compatible fixes only for crates that need changes. Carry execution interleaving, release metadata and package replay into **v0.12.2**.
-- [ ] [minor] Qualify native async and transport during **v0.13.x**. Record QUIC's original controlled loss gate independently of the archive publication and mixed-policy experiments.
-- [ ] [minor] Qualify the browser, native host and distribution lanes during **v0.14.x**. Keep physical Apple and permission grants tied to actual observed test runs.
-- [ ] [minor] Freeze the intended Rust workspace API and consumer migration paths during **v0.15.x**. Close the remaining docs, provenance and compatibility evidence before beta.
+- [ ] [patch] Open **v0.12.1** for the reproduced package-content defect and **v0.12.2** for the four archive fixture repairs. Qualify lifecycle, work stealing, channels, provider locks, ordered output, performance and core gates in **v0.12.3–v0.12.9**.
+- [ ] [minor] Deliver reviewed native async additions in **v0.13.0**, then qualify native readiness, timers, IPC, TLS/HTTP and QUIC in **v0.13.1–v0.13.9**. Verify the original controlled loss matrix and resolve QUIC's production dependency graph.
+- [ ] [minor] Qualify browsers, native hosts and distribution in **v0.14.0–v0.14.9**. Keep physical Apple and permission grants tied to actual observed test runs.
+- [ ] [minor] Finish pre-1.0 API changes, verify real consumers, and rehearse the release in **v0.15.0–v0.15.9**. Each minor has numbered `.10+` follow-up sprints if its release exits need more work.
 - [ ] [major] Promote **v1.0.0-beta.1 → v1.0.0-rc.1 → v1.0.0** only against exact-candidate compile, runtime, archive and consumer receipts. Apply the [Atlas qualification criteria](https://github.com/ryancinsight/atlas/blob/17b0124a7548ad81e817284afc5cb115c1d1bc78/docs/parity/repositories.json).
 
 This is the single source of truth for active Moirai work. Items are ordered by
@@ -23,7 +23,7 @@ belong in [gap_audit.md](gap_audit.md).
 - status: todo
 - priority: feature
 - milestone: M-async-io-transport
-- outcome: The published native QUIC path earns the supported recovery contract and Metis resolves the qualified provider revision. The 0.12.0 archive is already indexed. Promotion evidence is scheduled for v0.13.2.
+- outcome: The published native QUIC path earns the supported recovery contract and Metis resolves the qualified provider revision. The 0.12.0 archive is already indexed. Promotion evidence is scheduled for v0.13.9.
 - acceptance: ADR 0075, real UDP interoperability/loss/bounds/cancellation tests, clean native diagnostics, compatibility checks and canonical Git lock pass before promotion. Windows/Linux transport evidence remains a platform gate.
 - scope: provider publication and consumer revision adoption; no credentials or trust-store configuration.
 - current increment: native QUIC, shared readiness, fallible facade spawning, bounded framing and fresh-key Metis sessions are implemented in [PR 618](https://github.com/ryancinsight/Moirai/pull/618). QUIC is required in native facade builds: 187 default tests, the minimal authenticated session, browser facade compilation, strict diagnostics and 892 applicable compatibility checks pass. CI checks default/minimal native sessions. Metis's prior 176-test canonical verification passes; the dependent consumer review adopts the updated provider Git pin. Default-branch promotion remains pending.
@@ -102,6 +102,19 @@ belong in [gap_audit.md](gap_audit.md).
 - next step: Slice 2 of ADR 0067 (Proposed; slice 1, `windows/afd`, is delivered): a `Reactor` implementation over `AfdPort` with a growable slot table replaces `WsaPollReactor`, `SocketLease`, the `POLLNVAL` generation handling, and the connect re-probe in one change. Then slice 3 removes the 10 ms idle tick and the per-iteration `Vec` on every backend; slice 4 (native Windows file I/O) needs its own ADR.
 - blocker for the Linux/BSD clause: the acceptance says edge-triggered, ADR 0014 decision 3 records level-triggered plus one-shot dispatch as required by register-after-`WouldBlock`; respecify the clause (judgment tier) before Unix work.
 - basis: `3bf9b07808fd2326033f308eacbc2aa4325013fc`
+
+<a id="MOI-QUIC-NATIVE-GRAPH-001"></a>
+## MOI-QUIC-NATIVE-GRAPH-001 — Remove Tokio from the normal native QUIC graph
+- status: todo
+- priority: architecture
+- milestone: M-async-io-transport
+- needs: MOI-QUIC-RECOVERY-001
+- outcome: Moirai owns native runtime execution and its default/minimal published dependency graphs have no normal Tokio edge. The separately selected Tokio compatibility adapter remains supported where documented.
+- evidence: `cargo tree --locked --offline -p moirai-runtime --no-default-features -e normal -i tokio` and its default-feature counterpart both resolve `moirai-runtime → moirai-quic → quinn 0.11.12 → tokio 1.54.1`. [Moirai's Quinn adapter](moirai-quic/src/runtime.rs) supplies task spawning, timers and UDP through Moirai. This establishes runtime ownership and separately shows the transitive normal dependency.
+- scope: QUIC engine selection and normalized manifests, the native Runtime dependency and compatibility feature boundaries. Keep authenticated stream behavior, public bounds and error/cancellation contracts.
+- acceptance: A clean registry consumer at Rust 1.95 resolves no normal Tokio dependency in native default and minimal builds. Verify the explicitly enabled compatibility adapter separately. The selected engine passes exact-byte, authentication, cancellation, bounded buffering and shutdown contracts, plus the complete 108-pair seeded CUBIC gate on the final candidate.
+- next step: Review whether the supported upstream engine can exclude the dependency or needs a different protocol/runtime boundary in v0.13.0. Move public changes through a minor with migration. Replay the native and controlled transport gates after any change to the engine.
+- basis: `aae9ba6f0e8279a288df04d7958ee53578cb40eb`
 
 <a id="MOI-WASM-COOPERATIVE-EXECUTOR-001"></a>
 ## MOI-WASM-COOPERATIVE-EXECUTOR-001 — Bound browser executor turns
