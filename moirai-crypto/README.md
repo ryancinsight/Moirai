@@ -5,7 +5,7 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![No C dependencies](https://img.shields.io/badge/C%20deps-none-brightgreen.svg)](#zero-c-dependencies)
 
-A **pure-Rust** [`rustls 0.23`](https://docs.rs/rustls) `CryptoProvider` backed entirely by the
+A **pure-Rust** [`rustls 0.23`](https://docs.rs/rustls) `CryptoProvider` backed by Moirai and the
 [RustCrypto](https://github.com/RustCrypto) ecosystem.
 
 **No `cc`, no NASM, no cmake, no `ring`, no `aws-lc-rs`.** Every cryptographic
@@ -73,7 +73,7 @@ resistance primitive.
 
 | Group | Algorithm | Crate |
 |-------|-----------|-------|
-| `X25519` | Curve25519 ECDH (RFC 7748) | `x25519-dalek` |
+| `X25519` | Curve25519 ECDH (RFC 7748) | Moirai ladder and `crypto-bigint` |
 | `secp256r1` (P-256) | NIST P-256 ECDH | `p256` |
 | `secp384r1` (P-384) | NIST P-384 ECDH | `p384` |
 
@@ -89,7 +89,6 @@ resistance primitive.
 | `rsa_pss_rsae_sha256` | RSA-PSS + SHA-256 | `rsa` |
 | `rsa_pss_rsae_sha384` | RSA-PSS + SHA-384 | `rsa` |
 | `rsa_pss_rsae_sha512` | RSA-PSS + SHA-512 | `rsa` |
-| `ed25519` | Ed25519 | `ed25519-dalek` |
 
 ## Usage
 
@@ -163,11 +162,10 @@ cargo build -p moirai-crypto 2>&1 | grep -i 'running.*build.rs\|cc\|cmake\|nasm'
 |-----------|-------|---------|
 | AES-GCM | `aes-gcm` | 0.10 |
 | ChaCha20-Poly1305 | `chacha20poly1305` | 0.10 |
-| X25519 | `x25519-dalek` | 2 |
+| X25519 field arithmetic | `crypto-bigint` | 0.7.11 |
 | P-256 | `p256` | 0.13 |
 | P-384 | `p384` | 0.13 |
 | RSA | `rsa` | 0.9 |
-| Ed25519 | `ed25519-dalek` | 2 |
 | HMAC | `hmac` | 0.12 |
 | HKDF | `hkdf` | 0.12 |
 | SHA-2 | `sha2` | 0.10 |
@@ -175,8 +173,7 @@ cargo build -p moirai-crypto 2>&1 | grep -i 'running.*build.rs\|cc\|cmake\|nasm'
 
 ## Security notes
 
-- All cryptographic implementations come from the [RustCrypto](https://github.com/RustCrypto)
-  project, which undergoes regular security audits.
+- Moirai implements the RFC 7748 X25519 ladder with fixed-width RustCrypto field operations.
 - `X25519` key exchange rejects low-order (non-contributory) points.
 - Private keys are zeroed on drop via `zeroize`.
 - The AEAD confidentiality limit for AES-GCM is set to 2^23 messages per key

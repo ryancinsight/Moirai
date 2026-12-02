@@ -1,12 +1,16 @@
 //! Ephemeral key-exchange groups (X25519 and NIST P-256) implemented with
 //! RustCrypto primitives.
 
-use rustls::crypto::{ActiveKeyExchange, SharedSecret, SupportedKxGroup};
+use rustls::crypto::{ActiveKeyExchange, SecureRandom, SharedSecret, SupportedKxGroup};
 use rustls::{Error, NamedGroup};
 
 use p256::elliptic_curve::Generate;
 use p256::elliptic_curve::sec1::ToSec1Point;
-use rand_core::OsRng;
+use zeroize::Zeroizing;
+
+use crate::{constant_time_eq_32, random::Getrandom};
+
+mod x25519;
 
 /// Ephemeral ECDH on Curve25519 (RFC 7748).
 #[derive(Debug)]
@@ -18,12 +22,10 @@ pub struct P256;
 
 impl SupportedKxGroup for X25519 {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-        let secret = x25519_dalek::EphemeralSecret::random_from_rng(OsRng);
-        let public = x25519_dalek::PublicKey::from(&secret);
-        Ok(Box::new(X25519KeyExchange {
-            secret,
-            pub_key: public.as_bytes().to_vec(),
-        }))
+        let mut secret = Zeroizing::new([0; 32]);
+        Getrandom.fill(&mut *secret)?;
+        let pub_key = x25519::scalar_mult(&secret, x25519::BASEPOINT);
+        Ok(Box::new(X25519KeyExchange { secret, pub_key }))
     }
 
     fn name(&self) -> NamedGroup {
@@ -44,8 +46,8 @@ impl SupportedKxGroup for P256 {
 }
 
 struct X25519KeyExchange {
-    secret: x25519_dalek::EphemeralSecret,
-    pub_key: Vec<u8>,
+    secret: Zeroizing<[u8; 32]>,
+    pub_key: [u8; 32],
 }
 
 impl ActiveKeyExchange for X25519KeyExchange {
@@ -53,13 +55,12 @@ impl ActiveKeyExchange for X25519KeyExchange {
         let peer: [u8; 32] = peer_pub_key
             .try_into()
             .map_err(|_| Error::from(rustls::PeerMisbehaved::InvalidKeyShare))?;
-        let peer = x25519_dalek::PublicKey::from(peer);
-        let shared = self.secret.diffie_hellman(&peer);
+        let shared = Zeroizing::new(x25519::scalar_mult(&self.secret, peer));
         // Reject low-order points which yield an all-zero shared secret.
-        if !shared.was_contributory() {
+        if constant_time_eq_32(&shared, &[0; 32]) {
             return Err(rustls::PeerMisbehaved::InvalidKeyShare.into());
         }
-        Ok(SharedSecret::from(shared.as_bytes().as_slice()))
+        Ok(SharedSecret::from(shared.as_slice()))
     }
 
     fn pub_key(&self) -> &[u8] {
@@ -90,5 +91,29 @@ impl ActiveKeyExchange for P256KeyExchange {
 
     fn group(&self) -> NamedGroup {
         NamedGroup::secp256r1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x25519_rejects_wrong_lengths_and_noncontributory_points() {
+        let mut one = [0; 32];
+        one[0] = 1;
+        let mut noncanonical_zero = [255; 32];
+        noncanonical_zero[0] = 237;
+        noncanonical_zero[31] = 127;
+        for peer in [&[0; 31][..], &[0; 33], &[0; 32], &one, &noncanonical_zero] {
+            let exchange = X25519.start().expect("OS randomness must be available");
+            assert_eq!(exchange.pub_key().len(), 32);
+            assert!(matches!(
+                exchange.complete(peer),
+                Err(Error::PeerMisbehaved(
+                    rustls::PeerMisbehaved::InvalidKeyShare
+                ))
+            ));
+        }
     }
 }

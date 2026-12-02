@@ -5,7 +5,7 @@
 //! The standalone SHA-256, HMAC-SHA256 and fixed-width comparison APIs are
 //! available without enabling the `provider` feature. The default feature
 //! enables the complete provider used by the Moirai TLS stack (`moirai-tls`).
-//! All implementations use [RustCrypto](https://github.com/RustCrypto) with
+//! The provider combines Moirai protocol code with [RustCrypto](https://github.com/RustCrypto) and
 //! **zero C dependencies**.
 //!
 //! With `provider` enabled, the crate supports the three TLS 1.3 cipher suites,

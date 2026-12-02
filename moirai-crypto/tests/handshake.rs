@@ -110,6 +110,13 @@ fn round_trip_with(server_name: &'static str) {
         Some(rustls::ProtocolVersion::TLSv1_3)
     );
 
+    assert_eq!(
+        client
+            .negotiated_key_exchange_group()
+            .map(|group| group.name()),
+        Some(rustls::NamedGroup::X25519)
+    );
+
     // Client -> server encrypted application data.
     client.writer().write_all(b"ping").unwrap();
     transfer(&mut client, &mut server).expect("client->server data");
