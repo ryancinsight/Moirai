@@ -20,6 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   destruction classifies the final state through the existing atomic load; all
   concurrent publication and consumption orderings remain unchanged. See the
   [migration guide](docs/migrations/task-results.md).
+- [patch] Stage `moirai-iter` batching in shared contiguous buffers
+  (`staging::ChannelBuffers` behind `ChannelSplitter::process`,
+  `staging::FlatChunks` behind `execution::hybrid::owned_chunks`) instead of
+  jagged `Vec<Vec<T>>` locals, with no public signature change. A new
+  `channel_splitter` Criterion bench pins the routing behavior for paired
+  comparison; wall-clock medians on a contended host were inconclusive, so the
+  recorded claim is the structural one (constant allocations, no double moves).
+  A rejecting-channel test pins the failed-flush drop count, and the Miri
+  foundation suite now interprets the `channel_fusion` and `owned_chunks`
+  staging tests under both borrow models.
 
 ## [0.11.4] - Unreleased
 

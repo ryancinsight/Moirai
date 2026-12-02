@@ -545,10 +545,18 @@ jobs:
 
       - name: Interpret the iterator slot, adapter, and sorting tests
         if: matrix.suite == 'foundation'
+        # channel_fusion:: plus the owned_chunks staging tests cover the
+        # contiguous staging buffers (ChannelBuffers take/drop paths and the
+        # FlatChunks partition/split materialization). ~2.4 s / ~4.0 s on a
+        # Windows host for those 9 tests; slowest in both models:
+        # test_channel_splitter_load_balanced_covers_every_item_once 0.58 / 0.81.
+        # The executor-backed execution:: context tests stay out: they abort
+        # in the process-wide executor's global init under the interpreter.
         run: >-
           cargo miri test --locked -p moirai-iter --lib --
           stream::slots parallel::adapters
           parallel::sorting::tests::merge_interleaves_two_sorted_runs_stably
+          channel_fusion:: execution::tests::owned_chunks
           -Zunstable-options --report-time --test-threads=1
 
       - name: Interpret the async synchronization tests

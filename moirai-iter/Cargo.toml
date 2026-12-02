@@ -43,5 +43,9 @@ mnemosyne-memory = []
 async = ["moirai-async"]
 metrics = ["moirai-core/metrics"]
 
+[[bench]]
+name = "channel_splitter"
+harness = false
+
 [lints]
 workspace = true
