@@ -254,6 +254,7 @@ embedded_sources![
     "../moirai-iter/src/parallel/traits/folds.rs",
     "../moirai-iter/src/parallel/traits/iterator.rs",
     "../moirai-iter/src/simd_iter.rs",
+    "../moirai-iter/tests/channel_splitter.rs",
     "../moirai-metrics/Cargo.toml",
     "../moirai-metrics/src/collector.rs",
     "../moirai-metrics/src/counter.rs",

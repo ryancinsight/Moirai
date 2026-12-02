@@ -4,6 +4,13 @@
 /// table row, not a new branch.
 const SPLIT_MODULE_ALIASES: &[(&str, &[&str])] = &[
     (
+        "../moirai-iter/src/channel_fusion.rs",
+        &[
+            "../moirai-iter/src/channel_fusion.rs",
+            "../moirai-iter/tests/channel_splitter.rs",
+        ],
+    ),
+    (
         "../moirai-executor/src/schedule/runtime/tests.rs",
         &[
             "../moirai-executor/src/schedule/runtime/tests/mod.rs",

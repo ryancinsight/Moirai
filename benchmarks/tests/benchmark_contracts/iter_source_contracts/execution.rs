@@ -169,8 +169,8 @@ fn execution_context_iter_consumes_owned_chunks_without_clone() {
 
     for required in [
         "fn owned_chunks<T>(items: Vec<T>, chunk_size: usize) -> Vec<Vec<T>>",
-        "let mut iter = items.into_iter();",
-        "chunks.push(iter.by_ref().take(take).collect());",
+        "use crate::staging::FlatChunks;",
+        "FlatChunks::partition(items, chunk_size).into_vec_of_vec()",
         "if items.len() <= chunk_size",
         "return Ok(items.into_iter().map(func).collect());",
         "non_clone_parallel_context_execute_iter_consumes_items",
