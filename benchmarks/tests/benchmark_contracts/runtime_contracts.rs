@@ -249,9 +249,8 @@ fn indexed_reduce_uses_worker_plus_caller_lane() {
 }
 
 #[test]
-fn rayon_tokio_dependencies_stay_out_of_runtime_dependency_sections() {
+fn tokio_test_and_comparison_dependencies_are_opt_in() {
     for relative in [
-        "../moirai/Cargo.toml",
         "../moirai-async/Cargo.toml",
         "../moirai-core/Cargo.toml",
         "../moirai-executor/Cargo.toml",
@@ -274,23 +273,58 @@ fn rayon_tokio_dependencies_stay_out_of_runtime_dependency_sections() {
         }
     }
 
-    let benchmark_manifest = read_benchmark("Cargo.toml");
-    let benchmark_dependencies = manifest_section(&benchmark_manifest, "[dependencies]");
-    for dependency in ["rayon", "tokio"] {
+    for (relative, feature) in [
+        ("../moirai/Cargo.toml", "tokio-comparison"),
+        ("../tests/Cargo.toml", "tokio-compat"),
+        ("Cargo.toml", "tokio-comparison"),
+    ] {
+        let manifest = read_benchmark(relative);
+        let dependencies = manifest_section(&manifest, "[dependencies]");
+        let tokio = dependencies
+            .lines()
+            .find(|line| manifest_section_declares_dependency(line, "tokio"));
         assert!(
-            manifest_section_declares_dependency(benchmark_dependencies, dependency),
-            "benchmark crate must retain {dependency} as a comparison dependency"
+            tokio.is_some_and(|line| line.contains("optional = true")),
+            "{relative} must declare Tokio as optional"
+        );
+        assert!(
+            manifest_section(&manifest, "[features]")
+                .lines()
+                .any(|line| line.starts_with(&format!("{feature} = [\"dep:tokio\"" ))),
+            "{relative} must opt into Tokio through {feature}"
+        );
+        for bundle in ["default", "full"] {
+            assert!(
+                !manifest_section(&manifest, "[features]")
+                    .lines()
+                    .filter(|line| manifest_section_declares_dependency(line, bundle))
+                    .any(|line| line.contains("tokio")),
+                "{relative} must keep Tokio out of {bundle}"
+            );
+        }
+    }
+
+    for relative in ["../moirai/Cargo.toml", "../moirai-iter/Cargo.toml"] {
+        let manifest = read_benchmark(relative);
+        assert!(
+            !manifest_section_declares_dependency(
+                manifest_section(&manifest, "[dev-dependencies]"),
+                "tokio"
+            ),
+            "{relative} must not enable Tokio unconditionally for tests"
         );
     }
 
+    let benchmark_manifest = read_benchmark("Cargo.toml");
     let public_manifest = read_benchmark("../moirai/Cargo.toml");
-    let public_dev_dependencies = manifest_section(&public_manifest, "[dev-dependencies]");
-    for dependency in ["rayon", "tokio"] {
-        assert!(
-            manifest_section_declares_dependency(public_dev_dependencies, dependency),
-            "public crate examples/tests must retain {dependency} only as a dev comparison dependency"
-        );
-    }
+    assert!(manifest_section_declares_dependency(
+        manifest_section(&benchmark_manifest, "[dependencies]"),
+        "rayon"
+    ));
+    assert!(manifest_section_declares_dependency(
+        manifest_section(&public_manifest, "[dev-dependencies]"),
+        "rayon"
+    ));
 }
 
 #[test]
@@ -708,28 +742,30 @@ fn ready_task_comparison_paths_compute_the_same_sum() {
         }
     });
 
-    let tokio = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(WORKER_THREADS)
-        .enable_all()
-        .build()
-        .expect("Tokio runtime must start");
-    let tokio_sum = tokio.block_on(async {
-        let handles = (0..READY_COUNT)
-            .map(|value| tokio::spawn(async move { value.wrapping_add(1) }))
-            .collect::<Vec<_>>();
-
-        let mut sum = 0usize;
-        for handle in handles {
-            sum = sum.wrapping_add(handle.await.expect("Tokio task must complete"));
-        }
-        sum
-    });
-
     let expected = expected_ready_sum(READY_COUNT);
     assert_eq!(moirai_sum.load(Ordering::Relaxed), expected);
     assert_eq!(moirai_indexed_reduce_sum, expected);
     assert_eq!(rayon_sum.load(Ordering::Relaxed), expected);
-    assert_eq!(tokio_sum, expected);
+    #[cfg(feature = "tokio-comparison")]
+    {
+        let tokio = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(WORKER_THREADS)
+            .enable_all()
+            .build()
+            .expect("Tokio runtime must start");
+        let tokio_sum = tokio.block_on(async {
+            let handles = (0..READY_COUNT)
+                .map(|value| tokio::spawn(async move { value.wrapping_add(1) }))
+                .collect::<Vec<_>>();
+
+            let mut sum = 0usize;
+            for handle in handles {
+                sum = sum.wrapping_add(handle.await.expect("Tokio task must complete"));
+            }
+            sum
+        });
+        assert_eq!(tokio_sum, expected);
+    }
 
     moirai.shutdown();
 }
@@ -777,47 +813,49 @@ fn mixed_unified_comparison_paths_compute_the_same_sum() {
         );
     }
 
-    let rayon = rayon::ThreadPoolBuilder::new()
-        .num_threads(WORKER_THREADS)
-        .build()
-        .expect("Rayon pool must start");
-    let tokio = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(WORKER_THREADS)
-        .enable_all()
-        .build()
-        .expect("Tokio runtime must start");
-
-    let tokio_rayon_sum = tokio.block_on(async {
-        let async_handles = (0..MIXED_COUNT)
-            .map(|value| tokio::spawn(async move { value.wrapping_add(1) }))
-            .collect::<Vec<_>>();
-
-        let rayon_scope_sum = AtomicUsize::new(0);
-        rayon.scope(|scope| {
-            for value in 0..MIXED_COUNT {
-                let rayon_scope_sum = &rayon_scope_sum;
-                scope.spawn(move |_| {
-                    rayon_scope_sum.fetch_add(value.wrapping_add(1), Ordering::Relaxed);
-                });
-            }
-        });
-        let mut sum = rayon_scope_sum
-            .load(Ordering::Relaxed)
-            .wrapping_add(rayon.install(|| {
-                (0..MIXED_COUNT)
-                    .into_par_iter()
-                    .map(|value| value.wrapping_add(1))
-                    .sum::<usize>()
-            }));
-        for handle in async_handles {
-            sum = sum.wrapping_add(handle.await.expect("Tokio mixed async task must complete"));
-        }
-        sum
-    });
-
     let expected = expected_ready_sum(MIXED_COUNT).wrapping_mul(3);
     assert_eq!(moirai_sum, expected);
-    assert_eq!(tokio_rayon_sum, expected);
+    #[cfg(feature = "tokio-comparison")]
+    {
+        let rayon = rayon::ThreadPoolBuilder::new()
+            .num_threads(WORKER_THREADS)
+            .build()
+            .expect("Rayon pool must start");
+        let tokio = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(WORKER_THREADS)
+            .enable_all()
+            .build()
+            .expect("Tokio runtime must start");
+
+        let tokio_rayon_sum = tokio.block_on(async {
+            let async_handles = (0..MIXED_COUNT)
+                .map(|value| tokio::spawn(async move { value.wrapping_add(1) }))
+                .collect::<Vec<_>>();
+
+            let rayon_scope_sum = AtomicUsize::new(0);
+            rayon.scope(|scope| {
+                for value in 0..MIXED_COUNT {
+                    let rayon_scope_sum = &rayon_scope_sum;
+                    scope.spawn(move |_| {
+                        rayon_scope_sum.fetch_add(value.wrapping_add(1), Ordering::Relaxed);
+                    });
+                }
+            });
+            let mut sum = rayon_scope_sum
+                .load(Ordering::Relaxed)
+                .wrapping_add(rayon.install(|| {
+                    (0..MIXED_COUNT)
+                        .into_par_iter()
+                        .map(|value| value.wrapping_add(1))
+                        .sum::<usize>()
+                }));
+            for handle in async_handles {
+                sum = sum.wrapping_add(handle.await.expect("Tokio mixed async task must complete"));
+            }
+            sum
+        });
+        assert_eq!(tokio_rayon_sum, expected);
+    }
 
     moirai.shutdown();
 }
