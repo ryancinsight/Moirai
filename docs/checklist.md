@@ -1,5 +1,8 @@
 # Release version contract
 
+[Atlas v1 dependency backlog and release checklist](atlas-v1-handoffs.md)
+
+
 This compatibility document is embedded by the benchmark-contract test. It
 contains no execution state; active work lives in [`../backlog.md`](../backlog.md)
 and unowned risk in [`../gap_audit.md`](../gap_audit.md).

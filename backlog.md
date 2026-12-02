@@ -1,5 +1,8 @@
 # Moirai backlog
 
+[Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
+
+
 <a id="moirai-stable-qualification"></a>
 ## MOIRAI-STABLE-QUALIFICATION — moirai stable-release qualification [patch] — todo
 - priority: verification; milestone: M-async-io-transport; basis: `c24b7ad3e2c1`.
