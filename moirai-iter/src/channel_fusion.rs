@@ -9,6 +9,8 @@
 
 use std::{collections::VecDeque, marker::PhantomData};
 
+use crate::staging::ChannelBuffers;
+
 /// Fused channel iterator that combines iteration with channel communication
 pub struct ChannelFusedIter<T, I, C> {
     iter: I,
@@ -76,6 +78,9 @@ where
     }
 }
 
+/// Staging batch size for splitter channels: a full row ships as one batch.
+const SPLIT_BATCH: usize = 64;
+
 /// Multi-channel splitter for distributing iterator output.
 ///
 /// The channel type is generic so each splitter monomorphizes to direct calls
@@ -120,6 +125,19 @@ where
         self
     }
 
+    /// Flush one channel's staged batch, resetting its staged length.
+    fn flush_channel(
+        channels: &[C],
+        buffers: &mut ChannelBuffers<T>,
+        channel: usize,
+    ) -> Result<(), std::io::Error> {
+        let items = buffers.take_batch(channel);
+        channels[channel].send_batch(items).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Channel closed")
+        })?;
+        Ok(())
+    }
+
     /// Process items through all channels
     pub fn process(self) -> Result<(), std::io::Error> {
         let num_channels = self.channels.len();
@@ -127,48 +145,41 @@ where
             return Ok(());
         }
 
+        let Self { iter, channels, strategy, .. } = self;
         let mut channel_idx = 0;
-        let mut buffers: Vec<Vec<T>> = (0..num_channels).map(|_| Vec::with_capacity(64)).collect();
+        let mut buffers = ChannelBuffers::new(num_channels, SPLIT_BATCH);
 
-        for item in self.iter {
-            match self.strategy {
+        for item in iter {
+            match strategy {
                 SplitStrategy::RoundRobin => {
-                    buffers[channel_idx].push(item);
+                    buffers.push(channel_idx, item);
+                    if buffers.len(channel_idx) >= SPLIT_BATCH {
+                        Self::flush_channel(&channels, &mut buffers, channel_idx)?;
+                    }
                     channel_idx = (channel_idx + 1) % num_channels;
                 }
                 SplitStrategy::Broadcast => {
-                    for buffer in &mut buffers {
-                        buffer.push(item.clone());
+                    buffers.push_broadcast(item);
+                    for channel in 0..num_channels {
+                        if buffers.len(channel) >= SPLIT_BATCH {
+                            Self::flush_channel(&channels, &mut buffers, channel)?;
+                        }
                     }
                 }
                 SplitStrategy::LoadBalanced => {
-                    let min_idx = buffers
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, b)| b.len())
-                        .map(|(i, _)| i)
-                        .unwrap_or(0);
-                    buffers[min_idx].push(item);
-                }
-            }
-
-            // Flush full buffers
-            for (i, buffer) in buffers.iter_mut().enumerate() {
-                if buffer.len() >= 64 {
-                    let items = std::mem::replace(buffer, Vec::with_capacity(64));
-                    self.channels[i].send_batch(items).map_err(|_| {
-                        std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Channel closed")
-                    })?;
+                    let min_idx = buffers.least_loaded();
+                    buffers.push(min_idx, item);
+                    if buffers.len(min_idx) >= SPLIT_BATCH {
+                        Self::flush_channel(&channels, &mut buffers, min_idx)?;
+                    }
                 }
             }
         }
 
         // Flush remaining items
-        for (i, buffer) in buffers.into_iter().enumerate() {
-            if !buffer.is_empty() {
-                self.channels[i].send_batch(buffer).map_err(|_| {
-                    std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Channel closed")
-                })?;
+        for channel in 0..num_channels {
+            if !buffers.is_empty(channel) {
+                Self::flush_channel(&channels, &mut buffers, channel)?;
             }
         }
 
@@ -299,7 +310,10 @@ impl<I: Iterator + Sized> ChannelFusionExt for I {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     struct TestChannel<T> {
         items: Arc<Mutex<Vec<T>>>,
@@ -379,6 +393,96 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(merged, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn test_channel_splitter_flushes_full_batches_before_remainder() {
+        let channel1 = TestChannel { items: Arc::new(Mutex::new(Vec::new())) };
+        let channel2 = TestChannel { items: Arc::new(Mutex::new(Vec::new())) };
+        let items1 = channel1.items.clone();
+        let items2 = channel2.items.clone();
+
+        (0..130)
+            .split_channels(SplitStrategy::RoundRobin)
+            .add_channel(channel1)
+            .add_channel(channel2)
+            .process()
+            .unwrap();
+
+        let evens: Vec<i32> = (0..130).filter(|v| v % 2 == 0).collect();
+        let odds: Vec<i32> = (0..130).filter(|v| v % 2 != 0).collect();
+        assert_eq!(*items1.lock().unwrap(), evens);
+        assert_eq!(*items2.lock().unwrap(), odds);
+    }
+
+    /// Channel that rejects every batch, exercising the splitter's early
+    /// return with staged items still owned by the contiguous store.
+    struct RejectingChannel;
+
+    impl FusableChannel<DropCounted> for RejectingChannel {
+        fn send_batch(&self, items: Vec<DropCounted>) -> Result<(), Vec<DropCounted>> {
+            Err(items)
+        }
+
+        fn recv_batch(&self, _max_items: usize) -> Vec<DropCounted> {
+            Vec::new()
+        }
+
+        fn is_closed(&self) -> bool {
+            false
+        }
+    }
+
+    #[derive(Clone)]
+    struct DropCounted {
+        drops: Arc<AtomicUsize>,
+    }
+
+    impl Drop for DropCounted {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn test_channel_splitter_failed_flush_drops_every_item_once() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let items = (0..200).map(|_| DropCounted { drops: Arc::clone(&drops) });
+
+        let result = items
+            .split_channels(SplitStrategy::RoundRobin)
+            .add_channel(RejectingChannel)
+            .process();
+
+        assert!(result.is_err(), "rejected batch must surface as an error");
+        // Exactly one full batch (64) was staged and flushed; the iterator
+        // never yields the remaining 136, so each materialized item drops once.
+        assert_eq!(drops.load(Ordering::SeqCst), 64);
+    }
+
+    #[test]
+    fn test_channel_splitter_load_balanced_covers_every_item_once() {
+        let channel1 = TestChannel { items: Arc::new(Mutex::new(Vec::new())) };
+        let channel2 = TestChannel { items: Arc::new(Mutex::new(Vec::new())) };
+        let items1 = channel1.items.clone();
+        let items2 = channel2.items.clone();
+
+        (0..200)
+            .split_channels(SplitStrategy::LoadBalanced)
+            .add_channel(channel1)
+            .add_channel(channel2)
+            .process()
+            .unwrap();
+
+        let mut combined: Vec<i32> = items1
+            .lock()
+            .unwrap()
+            .iter()
+            .chain(items2.lock().unwrap().iter())
+            .copied()
+            .collect();
+        combined.sort_unstable();
+        assert_eq!(combined, (0..200).collect::<Vec<_>>());
     }
 
     #[test]

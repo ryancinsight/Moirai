@@ -243,18 +243,13 @@ impl ExecutionBase for HybridContext {
 }
 
 /// Helper function to chunk items
+///
+/// Stages the whole input in one buffer with one offset per boundary
+/// ([`FlatChunks`]), then splits ownership per chunk, so chunking reuses the
+/// input allocation and moves no element twice. The signature is unchanged:
+/// the benchmark contracts pin `Vec<Vec<T>>` as the return shape.
 pub fn owned_chunks<T>(items: Vec<T>, chunk_size: usize) -> Vec<Vec<T>> {
-    let chunk_size = chunk_size.max(1);
-    let item_count = items.len();
-    let mut remaining = item_count;
-    let mut iter = items.into_iter();
-    let mut chunks = Vec::with_capacity(item_count.div_ceil(chunk_size));
+    use crate::staging::FlatChunks;
 
-    while remaining > 0 {
-        let take = remaining.min(chunk_size);
-        chunks.push(iter.by_ref().take(take).collect());
-        remaining -= take;
-    }
-
-    chunks
+    FlatChunks::partition(items, chunk_size).into_vec_of_vec()
 }

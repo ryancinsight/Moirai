@@ -22,6 +22,18 @@ fn owned_chunks_move_values_without_clone_bound() {
 }
 
 #[test]
+fn owned_chunks_keep_uneven_tail_and_empty_input() {
+    let chunks = owned_chunks((0..7).collect::<Vec<_>>(), 3);
+    assert_eq!(chunks, vec![vec![0, 1, 2], vec![3, 4, 5], vec![6]]);
+
+    let empty: Vec<Vec<u64>> = owned_chunks(Vec::new(), 3);
+    assert!(empty.is_empty());
+
+    let singles = owned_chunks((0..3).collect::<Vec<_>>(), 0);
+    assert_eq!(singles, vec![vec![0], vec![1], vec![2]]);
+}
+
+#[test]
 fn non_clone_parallel_context_execute_iter_consumes_items() {
     let data = (0..6).map(NonClone).collect::<Vec<_>>();
 

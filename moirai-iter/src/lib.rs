@@ -28,6 +28,7 @@ pub mod parallel;
 pub mod prefetch;
 pub mod simd_iter;
 pub mod stream;
+pub(crate) mod staging;
 #[cfg(test)]
 mod test_support;
 pub mod windows;
