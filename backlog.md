@@ -427,10 +427,10 @@ belong in [gap_audit.md](gap_audit.md).
 - milestone: M-core-execution
 - needs: none
 - outcome: No tracked blob is an ELF core file, and none ships in the moirai-runtime package.
-- acceptance: `git grep -l -a -P '\A\x7fELF[\x01\x02][\x01\x02]\x01.{9}\x04\x00' HEAD` (ELF header with `e_type` 4) prints no path, where it prints `moirai/core` and `tests/core` at the basis, so a rename cannot pass; `cargo package --list -p moirai-runtime` prints no line equal to `core`; the same scan runs as a CI or pre-push check that exits nonzero when it prints a path. History rewrite is out of scope.
+- acceptance: `python3 scripts/check_core_dumps.py` passes on a clean checkout and rejects an ELF core header at any tracked regular-file path in either byte order. `cargo package --list -p moirai-runtime` lists no entry named `core`. Workspace CI runs the same guard.
 - evidence: `git ls-tree -r -l origin/main` lists `moirai/core` (64,999,424 bytes) in the `moirai-runtime` package root (`moirai/Cargo.toml` has no `exclude` or `include`) and `tests/core` (46,981,120 bytes) in the unpublished `moirai-tests` package. Both blobs name a Linux x86_64 test binary under `/workspace/target/debug/deps/` (`moirai-1b224ad9dc0761da`, `moirai_tests-c9f92fd14581cdaf`) and were added in `fdfeeed6` and `cadd5dd8`. `.gitignore` has no core-dump entry.
-- scope: `moirai/core`, `tests/core`, `.gitignore`, and the CI or pre-push check that runs the scan.
-- next step: `git rm moirai/core tests/core`; add the scan as the regrowth guard. Hypothesis: the kernel `core_pattern` default wrote each file into the working directory of a crashed test binary; confirm on the build image. An ignore entry is optional, anchored (`/moirai/core`, `/tests/core`) with its writer annotation; a bare `core` would ignore new files named `core` under `moirai-pal/src/reactor/core/` (gitignore never affects the 6 files already tracked there).
+- scope: `moirai/core`, `tests/core`, the two anchored ignore entries and the CI guard.
+- next step: Confirm the candidate passes the hosted workspace gate and recheck the Runtime package list on the merged commit.
 - basis: `fb4abdb6af2f0b23e26948178dab1bd301f8fe84`
 
 <a id="MOI-QUIC-HISTORICAL-AUDIT-001"></a>
