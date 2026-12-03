@@ -5,7 +5,7 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## moirai-crypto 0.12.2 and moirai-http 0.12.1 — Unreleased
+## moirai-crypto 0.12.2, moirai-tls 0.12.1, and moirai-http 0.12.1 — Unreleased
 
 ### Fixed
 
@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [patch] Use the generated Curve25519 field operations directly and share
   the public and peer point inversion on the server. Verify borrowed RSA
   signatures and drop the temporary server-side key exchange box.
+- [patch] Share the SHA-2, HMAC, and HKDF versions used by the signature stack,
+  with runtime SHA-2 hardware dispatch. Reuse the zero-input TLS key schedule
+  and compute Finished HMAC on the stack.
+- [patch] Build a default TLS configuration on first connection and share the
+  verifier, trust roots and crypto provider. Independent connectors own separate
+  session caches.
 
 ### Added
 

@@ -6,7 +6,7 @@
 //! provider feature or a TLS dependency in a consumer that only needs protocol
 //! primitives.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256 as Sha256Digest};
 
 const BASE64_ALPHABET: &[u8; 64] =
@@ -289,19 +289,14 @@ impl Sha256 {
     /// Finalizes the state and returns the 32-byte digest.
     #[must_use]
     pub fn finalize(self) -> [u8; 32] {
-        let digest = self.0.finalize();
-        let mut output = [0u8; 32];
-        output.copy_from_slice(&digest);
-        output
+        self.0.finalize().into()
     }
 }
 
 /// Computes a SHA-256 digest in one pass.
 #[must_use]
 pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    hasher.finalize()
+    Sha256Digest::digest(data).into()
 }
 
 /// Computes HMAC-SHA256 according to RFC 2104.
@@ -310,10 +305,7 @@ pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     let mut mac = Hmac::<Sha256Digest>::new_from_slice(key)
         .expect("invariant: HMAC accepts keys of every length");
     mac.update(message);
-    let tag = mac.finalize().into_bytes();
-    let mut output = [0u8; 32];
-    output.copy_from_slice(&tag);
-    output
+    mac.finalize().into_bytes().into()
 }
 
 /// Compares two 32-byte values without a source-level early exit.

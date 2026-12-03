@@ -11,7 +11,9 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
-use rustls::{ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection};
+use rustls::{
+    CipherSuite, ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection,
+};
 
 fn certificate_error(error: rustls::Error) -> rustls::CertificateError {
     let rustls::Error::InvalidCertificate(certificate_error) = error else {
@@ -59,11 +61,15 @@ fn test_material() -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
     (certs, key_der)
 }
 
-fn round_trip_with(server_name: &'static str) {
+fn round_trip_with(suite: CipherSuite) {
     let (certs, key_der) = test_material();
     let root_der = certs.last().expect("root certificate exists").clone();
 
-    let provider = Arc::new(moirai_crypto::provider());
+    let mut provider = moirai_crypto::provider();
+    provider
+        .cipher_suites
+        .retain(|cipher| cipher.suite() == suite);
+    let provider = Arc::new(provider);
 
     let server_config = ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
@@ -82,7 +88,7 @@ fn round_trip_with(server_name: &'static str) {
 
     let mut client: rustls::Connection = ClientConnection::new(
         Arc::new(client_config),
-        ServerName::try_from(server_name).unwrap(),
+        ServerName::try_from("localhost").unwrap(),
     )
     .expect("client connection")
     .into();
@@ -109,6 +115,12 @@ fn round_trip_with(server_name: &'static str) {
         client.protocol_version(),
         Some(rustls::ProtocolVersion::TLSv1_3)
     );
+    assert_eq!(
+        client
+            .negotiated_cipher_suite()
+            .map(|cipher| cipher.suite()),
+        Some(suite)
+    );
 
     assert_eq!(
         client
@@ -134,7 +146,13 @@ fn round_trip_with(server_name: &'static str) {
 
 #[test]
 fn tls13_in_memory_round_trip() {
-    round_trip_with("localhost");
+    for suite in [
+        CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+        CipherSuite::TLS13_AES_128_GCM_SHA256,
+        CipherSuite::TLS13_AES_256_GCM_SHA384,
+    ] {
+        round_trip_with(suite);
+    }
 }
 
 /// A client using the wrong server name must fail certificate validation.

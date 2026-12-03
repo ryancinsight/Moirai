@@ -32,8 +32,6 @@ mod hash;
 #[cfg(feature = "provider")]
 mod hkdf;
 #[cfg(feature = "provider")]
-mod hmac;
-#[cfg(feature = "provider")]
 mod kx;
 #[cfg(feature = "provider")]
 mod random;
@@ -90,7 +88,7 @@ static TLS13_CHACHA20_POLY1305_SHA256_SUITE: Tls13CipherSuite = Tls13CipherSuite
         hash_provider: &hash::SHA256,
         confidentiality_limit: u64::MAX,
     },
-    hkdf_provider: &hkdf::HKDF_SHA256,
+    hkdf_provider: hkdf::HKDF_SHA256,
     aead_alg: &aead::ChaCha20Poly1305,
     quic: None,
 };
@@ -102,7 +100,7 @@ static TLS13_AES_128_GCM_SHA256_SUITE: Tls13CipherSuite = Tls13CipherSuite {
         hash_provider: &hash::SHA256,
         confidentiality_limit: 1 << 23,
     },
-    hkdf_provider: &hkdf::HKDF_SHA256,
+    hkdf_provider: hkdf::HKDF_SHA256,
     aead_alg: &aead::Aes128Gcm,
     quic: None,
 };
@@ -114,7 +112,7 @@ static TLS13_AES_256_GCM_SHA384_SUITE: Tls13CipherSuite = Tls13CipherSuite {
         hash_provider: &hash::SHA384,
         confidentiality_limit: 1 << 23,
     },
-    hkdf_provider: &hkdf::HKDF_SHA384,
+    hkdf_provider: hkdf::HKDF_SHA384,
     aead_alg: &aead::Aes256Gcm,
     quic: None,
 };
