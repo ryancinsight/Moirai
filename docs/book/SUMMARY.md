@@ -25,6 +25,7 @@
 # Part IV — The Atlas Stack
 
 - [10. Position in the Stack](stack_position.md)
+  - [Async and diagnostics dependency migration](async_dependency_migration.md)
 
 
 # Part IV — Routing and Transport

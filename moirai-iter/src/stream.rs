@@ -17,8 +17,8 @@
 //! Two ordering disciplines, same dispatch:
 //!
 //! - [`concurrent_map`](ConcurrentStreamExt::concurrent_map) yields in
-//!   **completion order** ([`StreamExt::buffer_unordered`]) — no head-of-line
-//!   blocking, maximum throughput.
+//!   **completion order** through retained bounded future slots, avoiding
+//!   head-of-line blocking.
 //! - [`concurrent_map_ordered`](ConcurrentStreamExt::concurrent_map_ordered)
 //!   yields in **input order** through retained bounded future slots — a slow
 //!   early item delays later-completed items, but order is preserved without a
@@ -88,9 +88,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use futures::channel::oneshot;
-use futures::future::Either;
-use futures::stream::{Stream, StreamExt};
+use futures_channel::oneshot;
+use futures_core::Stream;
+use futures_util::StreamExt;
+use futures_util::future::Either;
 use moirai_core::executor::TaskSpawner;
 
 mod slots;
@@ -201,7 +202,7 @@ pub trait ConcurrentStreamExt: Stream + Sized {
         R: Send + 'static,
     {
         let limit = limit.max(1);
-        dispatch_items(self, limit, f).buffer_unordered(limit)
+        retained_unordered(dispatch_items(self, limit, f), limit)
     }
 
     /// Map each item through the async `f`, keeping up to `limit` item futures

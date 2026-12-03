@@ -20,14 +20,15 @@ moirai-transport = { workspace = true }
 moirai-utils = { workspace = true }
 moirai-pal = { workspace = true }
 moirai-async-macros = { workspace = true }
-futures = "0.3"
-tracing = { workspace = true }
+tracing = { workspace = true, optional = true }
 tokio_dep = { package = "tokio", version = "1.0", features = ["io-util"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
+futures = "0.3"
+tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 criterion = { workspace = true }
 mnemosyne = { workspace = true }
@@ -42,13 +43,14 @@ tempfile = "3.0"
 loom = { workspace = true }
 
 [features]
-default = ["parallel", "mnemosyne-memory"]
+default = ["parallel", "mnemosyne-memory", "tracing-compat"]
 parallel = []
 mnemosyne-memory = []
 io = []
 timers = []
 metrics = ["moirai-core/metrics"]
 tokio-compat = ["dep:tokio_dep"]
+tracing-compat = ["dep:tracing"]
 
 # Register the `loom` cfg so the -D warnings gate stays clean (it is set via
 # `RUSTFLAGS="--cfg loom"`, not a Cargo feature).
