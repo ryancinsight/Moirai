@@ -19,6 +19,9 @@ and unowned risk in [`../gap_audit.md`](../gap_audit.md).
 - [patch] `moirai-http 0.12.3` reuses response ingress storage and keeps the
   vectored transport dependency floors. Check fixed-length, chunked, and
   EOF-delimited responses at and above the configured wire-byte limit.
+- [patch] The same HTTP release shares vectored writes among requests,
+  responses, and WebSocket frames. Check wire lengths, partial writes,
+  control frames, and HEAD response body suppression.
 
 - [x] [patch] Fourteen real Chrome contracts, strict WASM/Windows compilation, and 1,310 native workspace tests.
 - [x] [patch] Checked native method admission, registration compensation and exact callback lifetime.

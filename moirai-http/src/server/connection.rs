@@ -2,13 +2,13 @@
 
 use std::io;
 
-use moirai_async::io::AsyncWriteExt;
 use moirai_async::net::TcpStream;
 use moirai_async::timer::timeout;
 
 use super::config::ServerConfig;
 use super::response::{HttpResponse, encode_response_head};
 use crate::request::{HttpRequestHead, read_request_head};
+use crate::wire::write_head_and_body;
 
 /// A connection that has not read its request yet.
 #[derive(Debug)]
@@ -156,11 +156,12 @@ impl HttpConnection<AwaitingResponse> {
             return Err(invalid_data("HTTP response exceeds configured byte bound"));
         }
 
-        stream.write_all(&head).await?;
-        if !state.suppress_body && !response.body.is_empty() {
-            stream.write_all(&response.body).await?;
-        }
-        stream.flush().await?;
+        let body = if state.suppress_body {
+            &[][..]
+        } else {
+            response.body.as_slice()
+        };
+        write_head_and_body(&mut stream, &head, body).await?;
         stream.shutdown().await
     }
 }

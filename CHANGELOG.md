@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receive buffer for larger EOF-delimited bodies.
 - [patch] Read chunk metadata in place and compare response header names
   without allocating lowercase copies during lookup.
+- [patch] Share vectored writes across HTTP requests, server responses, and
+  WebSocket frames. WebSocket sends borrow their payload and use inline
+  storage for frame headers and control payloads. Receive drops prefetched
+  upgrade storage once its last byte is consumed.
 
 ### Fixed
 

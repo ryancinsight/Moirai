@@ -1,9 +1,11 @@
 //! HTTP/1.1 request serialization and response parsing (status line, headers,
 //! and body framing: Content-Length, chunked transfer-encoding, or EOF-delimited).
 
-use std::io::{self, IoSlice, Write as _};
+use std::io::{self, Write as _};
 
-use moirai_async::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use moirai_async::io::{AsyncReadExt, AsyncWrite};
+
+use crate::wire::write_head_and_body;
 
 mod response_buffer;
 use response_buffer::{ResponseBuffer, eof};
@@ -77,20 +79,7 @@ pub async fn write_request<S: AsyncWrite + Unpin>(
         write!(&mut req, "Content-Length: {}\r\n", b.len())?;
     }
     req.extend_from_slice(b"\r\n");
-    if let Some(body) = body.filter(|body| !body.is_empty()) {
-        // Winsock represents slice lengths and the total written count as u32.
-        if cfg!(windows) && u32::try_from(req.len().saturating_add(body.len())).is_err() {
-            stream.write_all(&req).await?;
-            stream.write_all(body).await?;
-        } else {
-            stream
-                .write_all_vectored(&mut [IoSlice::new(&req), IoSlice::new(body)])
-                .await?;
-        }
-    } else {
-        stream.write_all(&req).await?;
-    }
-    stream.flush().await
+    write_head_and_body(stream, &req, body.unwrap_or_default()).await
 }
 
 /// Parse a full HTTP response from `stream`. `is_head` suppresses body reading.
@@ -193,6 +182,7 @@ pub async fn read_response<S: AsyncReadExt + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::IoSlice;
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
