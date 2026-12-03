@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use moirai_async::io::AsyncWriteExt;
 use moirai_async::timer::timeout;
-use moirai_crypto::{Sha1, base64_decode, base64_encode};
+use moirai_crypto::{Sha1, base64_decode_array, base64_encode};
 
 use crate::request::{HttpRequestHead, read_request_head};
 use crate::websocket::WebSocketStream;
@@ -206,12 +206,8 @@ fn validate_upgrade(request: &HttpRequestHead) -> io::Result<&str> {
     let key = request
         .header("sec-websocket-key")
         .ok_or_else(|| invalid_upgrade("Sec-WebSocket-Key is required"))?;
-    let decoded = base64_decode(key.as_bytes())
-        .filter(|bytes| bytes.len() == 16)
+    base64_decode_array::<16>(key.as_bytes())
         .ok_or_else(|| invalid_upgrade("Sec-WebSocket-Key must encode 16 bytes"))?;
-    if decoded.len() != 16 {
-        return Err(invalid_upgrade("Sec-WebSocket-Key length is invalid"));
-    }
     Ok(key)
 }
 

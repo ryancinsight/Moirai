@@ -1,6 +1,6 @@
 [package]
 name = "moirai-crypto"
-version = "0.12.1"
+version = "0.12.2"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ readme = "README.md"
 homepage.workspace = true
 documentation = "https://docs.rs/moirai-crypto"
 rust-version.workspace = true
-description = "Pure-Rust TLS crypto provider for Moirai — zero C dependencies (RustCrypto backend for rustls)"
+description = "Pure-Rust TLS crypto provider for Moirai with no C dependencies"
 keywords = ["tls", "rustls", "crypto", "pure-rust", "no-c"]
 categories = ["cryptography", "network-programming", "no-std"]
 publish = true
@@ -22,7 +22,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 default = ["provider"]
 provider = [
     "dep:rustls",
-    "dep:crypto-bigint",
+    "dep:fiat-crypto",
     "dep:p256",
     "dep:p384",
     "dep:aes-gcm",
@@ -40,7 +40,7 @@ provider = [
 rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging"], optional = true }
 
 # Key exchange
-crypto-bigint   = { version = "0.7.11", default-features = false, features = ["zeroize"], optional = true }
+fiat-crypto     = { version = "0.3", default-features = false, optional = true }
 p256            = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "pkcs8", "alloc", "getrandom"], optional = true }
 p384            = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "pkcs8", "alloc", "getrandom"], optional = true }
 

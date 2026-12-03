@@ -5,12 +5,12 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## moirai-crypto 0.12.2 and moirai-http 0.12.1 — Unreleased
 
 ### Fixed
 
 - [patch] Clear RUSTSEC-2026-0620 from the workspace dependency graph by
-  implementing TLS X25519 in `moirai-crypto` using RustCrypto field arithmetic
+  implementing TLS X25519 in `moirai-crypto` using Fiat Crypto field arithmetic
   and removing the unused Ed25519 dependency. The provider still negotiates
   X25519 with existing TLS peers.
 - [patch] Refresh the workspace and fuzz lockfiles to use `pin-project-lite`
@@ -24,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   storage. Keep P-256 public points inline and borrow the RSA key during signing.
 - [patch] Use a 16-word SHA-1 schedule, reserve the exact Base64 output length,
   and stream the WebSocket upgrade digest without a concatenation buffer.
+- [patch] Use the generated Curve25519 field operations directly and share
+  the public and peer point inversion on the server. Verify borrowed RSA
+  signatures and drop the temporary server-side key exchange box.
+
+### Added
+
+- Decode canonical Base64 into a fixed-size array without allocating.
+  WebSocket upgrade validation uses the exact 16-byte decoder.
 
 ## moirai-crypto 0.12.1 — 2026-11-22
 

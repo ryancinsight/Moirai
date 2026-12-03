@@ -1,11 +1,11 @@
-use super::{BASEPOINT, scalar_mult};
-use crypto_bigint::U256;
+use super::{BASEPOINT, public_and_shared, scalar_mult};
 
 const ALICE: &str = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
 const BOB: &str = "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb";
 
 fn bytes(hex: &str) -> [u8; 32] {
-    U256::from_le_hex(hex).to_le_bytes().into()
+    assert_eq!(hex.len(), 64);
+    std::array::from_fn(|index| u8::from_str_radix(&hex[index * 2..][..2], 16).unwrap())
 }
 
 #[test]
@@ -25,6 +25,9 @@ fn rfc_7748_key_exchange() {
     let expected = bytes("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
     assert_eq!(scalar_mult(&alice, bob_public), expected);
     assert_eq!(scalar_mult(&bob, alice_public), expected);
+    let (public, shared) = public_and_shared(&alice, bob_public);
+    assert_eq!(public, alice_public);
+    assert_eq!(*shared, expected);
 }
 
 #[test]
@@ -47,15 +50,18 @@ fn rfc_7748_repeated_multiplication() {
 
 #[test]
 fn accepts_high_bit_and_noncanonical_aliases() {
-    let mut high_bit = BASEPOINT;
-    high_bit[31] = 128;
-    let mut noncanonical = [255; 32];
-    noncanonical[0] = 246; // p + 9
-    noncanonical[31] = 127;
     let alice = bytes(ALICE);
-    let expected = scalar_mult(&alice, BASEPOINT);
-    assert_eq!(scalar_mult(&alice, high_bit), expected);
-    assert_eq!(scalar_mult(&alice, noncanonical), expected);
+    for offset in 0..19 {
+        let mut canonical = [0; 32];
+        canonical[0] = offset;
+        let expected = scalar_mult(&alice, canonical);
+
+        let mut alias = [255; 32];
+        alias[0] = 237 + offset; // p + offset
+        assert_eq!(scalar_mult(&alice, alias), expected);
+        alias[31] = 127;
+        assert_eq!(scalar_mult(&alice, alias), expected);
+    }
 }
 
 #[test]

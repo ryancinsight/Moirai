@@ -62,20 +62,13 @@ resistance primitive.
 | `0x1303` | `TLS_CHACHA20_POLY1305_SHA256` | ChaCha20-Poly1305 | SHA-256 |
 | `0x1301` | `TLS_AES_128_GCM_SHA256` | AES-128-GCM | SHA-256 |
 | `0x1302` | `TLS_AES_256_GCM_SHA384` | AES-256-GCM | SHA-384 |
-| `0xC02B` | `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` (TLS 1.2) | AES-128-GCM | SHA-256 |
-| `0xC02F` | `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256` (TLS 1.2) | AES-128-GCM | SHA-256 |
-| `0xC02C` | `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` (TLS 1.2) | AES-256-GCM | SHA-384 |
-| `0xC030` | `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` (TLS 1.2) | AES-256-GCM | SHA-384 |
-| `0xCCA9` | `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256` (TLS 1.2) | ChaCha20-Poly1305 | SHA-256 |
-| `0xCCA8` | `TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256` (TLS 1.2) | ChaCha20-Poly1305 | SHA-256 |
 
 ### Key exchange groups
 
 | Group | Algorithm | Crate |
 |-------|-----------|-------|
-| `X25519` | Curve25519 ECDH (RFC 7748) | Moirai ladder and `crypto-bigint` |
+| `X25519` | Curve25519 ECDH (RFC 7748) | Moirai ladder and `fiat-crypto` field arithmetic |
 | `secp256r1` (P-256) | NIST P-256 ECDH | `p256` |
-| `secp384r1` (P-384) | NIST P-384 ECDH | `p384` |
 
 ### Certificate signature verification
 
@@ -85,10 +78,10 @@ resistance primitive.
 | `ecdsa_secp384r1_sha384` | ECDSA + P-384 + SHA-384 | `p384` |
 | `rsa_pkcs1_sha256` | RSA-PKCS1 + SHA-256 | `rsa` |
 | `rsa_pkcs1_sha384` | RSA-PKCS1 + SHA-384 | `rsa` |
-| `rsa_pkcs1_sha512` | RSA-PKCS1 + SHA-512 | `rsa` |
 | `rsa_pss_rsae_sha256` | RSA-PSS + SHA-256 | `rsa` |
 | `rsa_pss_rsae_sha384` | RSA-PSS + SHA-384 | `rsa` |
-| `rsa_pss_rsae_sha512` | RSA-PSS + SHA-512 | `rsa` |
+
+RSA signing also supports SHA-512 for PKCS#1 v1.5 and RSA-PSS.
 
 ## Usage
 

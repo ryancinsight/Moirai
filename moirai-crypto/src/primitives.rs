@@ -182,54 +182,75 @@ fn base64_triplet([first, second, third]: [u8; 3]) -> [u8; 4] {
 ///
 /// Returns `None` for non-ASCII, malformed, or unpadded input.
 pub fn base64_decode(input: &[u8]) -> Option<Vec<u8>> {
-    if input.is_empty() {
-        return Some(Vec::new());
-    }
-    if !input.len().is_multiple_of(4) {
+    let quads = base64_quads(input)?;
+    let mut output = Vec::with_capacity(base64_decoded_len(quads));
+    decode_base64(quads, |bytes| output.extend_from_slice(bytes))?;
+    Some(output)
+}
+
+/// Decodes padded standard RFC 4648 Base64 into an array without allocating.
+///
+/// Returns `None` if the encoding is malformed or does not decode to exactly
+/// `N` bytes.
+pub fn base64_decode_array<const N: usize>(input: &[u8]) -> Option<[u8; N]> {
+    let quads = base64_quads(input)?;
+    if base64_decoded_len(quads) != N {
         return None;
     }
-    let groups = input.len() / 4;
-    let padding = input.last().is_some_and(|last| *last == b'=') as usize
-        + input
-            .get(input.len().checked_sub(2)?)
-            .is_some_and(|second_last| *second_last == b'=') as usize;
-    let output_len = groups.checked_mul(3)?.checked_sub(padding)?;
-    let mut output = Vec::with_capacity(output_len);
-    for (group_index, chunk) in input.chunks_exact(4).enumerate() {
-        let last_group = group_index + 1 == groups;
-        let a = base64_value(chunk[0])?;
-        let b = base64_value(chunk[1])?;
-        let c = if chunk[2] == b'=' {
-            if !last_group || chunk[3] != b'=' {
-                return None;
-            }
-            0
-        } else {
-            base64_value(chunk[2])?
-        };
-        let d = if chunk[3] == b'=' {
-            if !last_group {
-                return None;
-            }
-            0
-        } else {
-            base64_value(chunk[3])?
-        };
-        if chunk[2] == b'=' && (b & 0x0f) != 0 {
-            return None;
-        }
-        if chunk[3] == b'=' && chunk[2] != b'=' && (c & 0x03) != 0 {
-            return None;
-        }
-        output.push((a << 2) | (b >> 4));
-        if chunk[2] != b'=' {
-            output.push((b << 4) | (c >> 2));
-        }
-        if chunk[3] != b'=' {
-            output.push((c << 6) | d);
-        }
-    }
+    let mut output = [0; N];
+    let mut written = 0;
+    decode_base64(quads, |bytes| {
+        output[written..][..bytes.len()].copy_from_slice(bytes);
+        written += bytes.len();
+    })?;
     Some(output)
+}
+
+fn base64_quads(input: &[u8]) -> Option<&[[u8; 4]]> {
+    let (quads, remainder) = input.as_chunks::<4>();
+    remainder.is_empty().then_some(quads)
+}
+
+fn base64_decoded_len(quads: &[[u8; 4]]) -> usize {
+    quads.last().map_or(0, |last| {
+        quads.len() * 3 - usize::from(last[3] == b'=') - usize::from(last[2] == b'=')
+    })
+}
+
+fn decode_base64(quads: &[[u8; 4]], mut emit: impl FnMut(&[u8])) -> Option<()> {
+    let Some((&last, full)) = quads.split_last() else {
+        return Some(());
+    };
+    for &[a, b, c, d] in full {
+        let (a, b, c, d) = (
+            base64_value(a)?,
+            base64_value(b)?,
+            base64_value(c)?,
+            base64_value(d)?,
+        );
+        emit(&[(a << 2) | (b >> 4), (b << 4) | (c >> 2), (c << 6) | d]);
+    }
+    let [a, b, c, d] = last;
+    let (a, b) = (base64_value(a)?, base64_value(b)?);
+    let first = (a << 2) | (b >> 4);
+    if c == b'=' {
+        if d != b'=' || b & 0x0f != 0 {
+            return None;
+        }
+        emit(&[first]);
+        return Some(());
+    }
+    let c = base64_value(c)?;
+    let second = (b << 4) | (c >> 2);
+    if d == b'=' {
+        if c & 0x03 != 0 {
+            return None;
+        }
+        emit(&[first, second]);
+    } else {
+        emit(&[first, second, (c << 6) | base64_value(d)?]);
+    }
+    Some(())
 }
 
 fn base64_value(value: u8) -> Option<u8> {
@@ -370,6 +391,13 @@ mod tests {
         assert_eq!(base64_decode(b"Zm8"), None);
         assert_eq!(base64_decode(b"Zm=8"), None);
         assert_eq!(base64_decode(b"Zh=="), None);
+        assert_eq!(base64_decode_array::<0>(b""), Some([]));
+        assert_eq!(base64_decode_array::<1>(b"Zg=="), Some(*b"f"));
+        assert_eq!(base64_decode_array::<2>(b"Zm8="), Some(*b"fo"));
+        assert_eq!(base64_decode_array::<3>(b"Zm9v"), Some(*b"foo"));
+        assert_eq!(base64_decode_array::<2>(b"Zg=="), None);
+        assert_eq!(base64_decode_array::<1>(b"Zh=="), None);
+        assert_eq!(base64_decode_array::<6>(b"Zg==Zm9v"), None);
     }
 
     #[test]
