@@ -1,7 +1,7 @@
 //! HTTP/1.1 request serialization and response parsing (status line, headers,
 //! and body framing: Content-Length, chunked transfer-encoding, or EOF-delimited).
 
-use std::io;
+use std::io::{self, IoSlice, Write as _};
 
 use moirai_async::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -59,22 +59,35 @@ pub async fn write_request<S: AsyncWrite + Unpin>(
 
     let has = |n: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(n));
     if !has("host") {
-        req.extend_from_slice(format!("Host: {host}\r\n").as_bytes());
+        req.extend_from_slice(b"Host: ");
+        req.extend_from_slice(host.as_bytes());
+        req.extend_from_slice(b"\r\n");
     }
     for (k, v) in headers {
-        req.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
+        req.extend_from_slice(k.as_bytes());
+        req.extend_from_slice(b": ");
+        req.extend_from_slice(v.as_bytes());
+        req.extend_from_slice(b"\r\n");
     }
     if let Some(b) = body
         && !has("content-length")
     {
-        req.extend_from_slice(format!("Content-Length: {}\r\n", b.len()).as_bytes());
+        write!(&mut req, "Content-Length: {}\r\n", b.len())?;
     }
     req.extend_from_slice(b"\r\n");
-    if let Some(b) = body {
-        req.extend_from_slice(b);
+    if let Some(body) = body.filter(|body| !body.is_empty()) {
+        // Winsock represents slice lengths and the total written count as u32.
+        if cfg!(windows) && u32::try_from(req.len().saturating_add(body.len())).is_err() {
+            stream.write_all(&req).await?;
+            stream.write_all(body).await?;
+        } else {
+            stream
+                .write_all_vectored(&mut [IoSlice::new(&req), IoSlice::new(body)])
+                .await?;
+        }
+    } else {
+        stream.write_all(&req).await?;
     }
-
-    stream.write_all(&req).await?;
     stream.flush().await
 }
 
@@ -346,6 +359,86 @@ mod tests {
     use std::task::{Context, Poll};
 
     use moirai_async::io::AsyncRead;
+
+    #[test]
+    fn request_borrows_body_across_partial_vectored_writes() {
+        const BODY: &[u8] = b"request body";
+        const HEAD: &[u8] =
+            b"POST /submit HTTP/1.1\r\nHost: example.com\r\nX-Test: value\r\nContent-Length: 12\r\n\r\n";
+
+        #[derive(Default)]
+        struct Writer {
+            output: Vec<u8>,
+            attempts: usize,
+            flushes: usize,
+        }
+
+        impl AsyncWrite for Writer {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                _: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                panic!("request body must use the vectored path");
+            }
+
+            fn poll_write_vectored(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                bufs: &[IoSlice<'_>],
+            ) -> Poll<io::Result<usize>> {
+                self.attempts += 1;
+                match self.attempts {
+                    1 => {
+                        let [head, body] = bufs else {
+                            panic!("expected separate header and body slices");
+                        };
+                        assert_eq!(&**head, HEAD);
+                        assert!(std::ptr::eq(&**body, BODY));
+                        let (prefix, _) = body.split_at(2);
+                        self.output.extend_from_slice(head);
+                        self.output.extend_from_slice(prefix);
+                        Poll::Ready(Ok(head.len() + prefix.len()))
+                    }
+                    2 => Poll::Ready(Err(io::ErrorKind::Interrupted.into())),
+                    3 => {
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    }
+                    4 => {
+                        let [rest] = bufs else {
+                            panic!("expected only the unwritten body");
+                        };
+                        self.output.extend_from_slice(rest);
+                        Poll::Ready(Ok(rest.len()))
+                    }
+                    _ => panic!("request was already written"),
+                }
+            }
+
+            fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                self.flushes += 1;
+                Poll::Ready(Ok(()))
+            }
+
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                panic!("writing one request must keep the connection open");
+            }
+        }
+
+        let mut writer = Writer::default();
+        moirai::block_on(write_request(
+            &mut writer,
+            "POST",
+            "example.com",
+            "/submit",
+            &[("X-Test", "value")],
+            Some(BODY),
+        ))
+        .expect("write request");
+        assert_eq!(writer.output, [HEAD, BODY].concat());
+        assert_eq!((writer.attempts, writer.flushes), (4, 1));
+    }
 
     /// In-memory reader that yields a fixed byte script, then EOF. Never returns
     /// `Pending`, so the response future resolves on a single poll.

@@ -5,6 +5,23 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-pal 0.12.1, moirai-async 0.12.1, moirai-tls 0.12.2, and moirai-http 0.12.2 — Unreleased
+
+### Added
+
+- [patch] Native TCP supports vectored writes through the existing readiness
+  registration. Moirai async writers can drain borrowed slices with
+  `write_all_vectored`, including partial writes across slice boundaries.
+
+### Changed
+
+- [patch] The optional `futures-io-compat` feature in `moirai-async` owns the
+  transparent, generic I/O adapters used by TLS. TLS re-exports the existing
+  adapter names. Both directions forward vectored writes and buffered reads.
+- [patch] HTTP/1.1 uploads send the serialized header and borrowed body
+  separately, eliminating the body-sized request buffer and intermediate
+  header string allocations.
+
 ## moirai-crypto 0.12.2, moirai-tls 0.12.1, and moirai-http 0.12.1 — Unreleased
 
 ### Fixed

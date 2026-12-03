@@ -26,6 +26,7 @@ future must not leave kernel-visible references to user memory.
    - `tokio` is an optional dependency with the `io-util` feature only; the default build has no Tokio dependency.
    - Mapped in both directions: read, write, vectored write with `is_write_vectored`, flush, shutdown, and buffered reads (`poll_fill_buf`, `consume`). `TokioCompat` hands Tokio's `ReadBuf` to the Moirai reader as its initialized unfilled slice and advances by the returned count; `MoiraiCompat` wraps the caller's slice in a `ReadBuf` and reports the filled length.
    - Moirai's `AsyncWrite` carries defaulted `poll_write_vectored` (the first non-empty slice through `poll_write`) and `is_write_vectored` (`false`), so a writer without a scatter-gather primitive needs no code and a vectored one overrides both. Not mapped: `AsyncSeek`, because Moirai defines no async seek trait (`File::seek` is an inherent method); MOI-ASYNC-SEEK-001 tracks it.
+   - The `futures-io-compat` feature provides `ToFuturesIo<S>` and `ToMoiraiIo<S>` in the same compatibility module. TLS re-exports both types. The generic, transparent wrappers forward the task context, reads, writes, vectored writes, buffered reads, flushing, and close or shutdown. `futures-io` has no vectored capability hint, so `ToMoiraiIo` retains Moirai's default hint while forwarding the operation.
 2. **Files and readiness.** ADR 0014 owns them: file syscalls run on a bounded
    blocking pool, sockets register wakers with the reactor after `WouldBlock`.
    Completion-based file I/O (Windows overlapped, io_uring) is not built;
@@ -43,6 +44,10 @@ future must not leave kernel-visible references to user memory.
    `WouldBlock` and registers for writability; the bound is the kernel socket
    buffer. No reactor-side write queue or water mark exists. File operations
    are admitted through the blocking pool's bounded queue with an async wait.
+   Native TCP shares one write waiter for scalar and vectored writes.
+   `write_all_vectored` advances the borrowed slices by the accepted prefix on
+   each poll. HTTP uses it to send headers and request bodies through plain
+   TCP and TLS.
 
 ## Rationale
 
@@ -58,6 +63,11 @@ future must not leave kernel-visible references to user memory.
 - EOF after shutdown, `BrokenPipe` after close, and zero-length reads and writes are asserted in both directions.
 - `compat/tests/buffered.rs` compares the windows `poll_fill_buf` exposes, line reads through `read_until`, the registering context, and `consume` progress across the native and wrapped paths.
 - `compat/tests/vectored.rs` compares vectored writes against a native gather and the `Vec<u8>` writer, asserts the default's first-non-empty-slice behavior, and asserts that `is_write_vectored` follows the wrapped writer.
+- `compat/tests/futures_io.rs` exercises both futures-io adapters with the
+  shared bounded pipe, replacement wakers, a buffered cursor, and a gather
+  writer. The HTTP codec test verifies a borrowed body across a partial
+  write, an interrupt, and backpressure. The socket test verifies slice
+  order over a real TCP connection.
 - `io::tests` keeps the native-reader and Tokio-duplex value tests; `async_io_compat_comparison` measures the wrappers against native extension futures.
 - File offload and cancellation: `moirai-async/src/fs/tests/`.
 - Socket readiness, drop, and loopback behavior: `moirai-async/src/net/tests/`

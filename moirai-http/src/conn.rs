@@ -1,7 +1,7 @@
 //! Transport connection: a plain or TLS-wrapped Moirai TCP stream, unified as a
 //! single Moirai async stream via a static enum (no `dyn` on the hot path).
 
-use std::io;
+use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -90,6 +90,26 @@ impl AsyncWrite for Conn {
         match self.get_mut() {
             Conn::Plain(s) => AsyncWrite::poll_write(Pin::new(s), cx, buf),
             Conn::Tls(s) => AsyncWrite::poll_write(Pin::new(s.as_mut()), cx, buf),
+        }
+    }
+
+    #[inline]
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Conn::Plain(s) => AsyncWrite::poll_write_vectored(Pin::new(s), cx, bufs),
+            Conn::Tls(s) => AsyncWrite::poll_write_vectored(Pin::new(s.as_mut()), cx, bufs),
+        }
+    }
+
+    #[inline]
+    fn is_write_vectored(&self) -> bool {
+        match self {
+            Conn::Plain(s) => s.is_write_vectored(),
+            Conn::Tls(s) => s.is_write_vectored(),
         }
     }
 
