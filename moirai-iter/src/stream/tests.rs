@@ -127,6 +127,40 @@ fn concurrent_map_with_limit_one_runs_inline_and_sequentially() {
 }
 
 #[test]
+fn both_inline_maps_accept_pinned_futures_and_stay_exhausted() {
+    fn source() -> impl futures::Stream<Item = u64> {
+        let mut items = Some(0..3);
+        futures::stream::poll_fn(move |_| {
+            let next = items
+                .as_mut()
+                .expect("source polled after exhaustion")
+                .next();
+            if next.is_none() {
+                items = None;
+            }
+            std::task::Poll::Ready(next)
+        })
+    }
+
+    async fn assert_inline(mut stream: impl futures::Stream<Item = u64> + Unpin) {
+        for item in 0..3 {
+            assert_eq!(stream.next().await, Some(item * 2));
+        }
+        assert_eq!(stream.next().await, None);
+        assert_eq!(stream.next().await, None);
+    }
+
+    for limit in [0, 1] {
+        let map = |item| async move {
+            yield_now_times(1).await;
+            item * 2
+        };
+        futures::executor::block_on(assert_inline(source().concurrent_map(limit, map)));
+        futures::executor::block_on(assert_inline(source().concurrent_map_ordered(limit, map)));
+    }
+}
+
+#[test]
 fn concurrent_map_ordered_preserves_input_order() {
     const ITEMS: u64 = 64;
 

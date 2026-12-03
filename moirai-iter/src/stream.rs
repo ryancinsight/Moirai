@@ -5,7 +5,7 @@
 //!
 //! - `limit == 1` — the work does not warrant concurrency: each item future runs
 //!   **inline and sequentially** on the consuming thread, with no spawn, no
-//!   cross-thread hop, and no channel. This is the zero-overhead path.
+//!   cross-thread hop, no channel, and no retained concurrent buffer.
 //! - `limit > 1` — items are **distributed across the scheduler's worker
 //!   threads**, up to `limit` in flight, so the hybrid `ThreadScheduler` runs
 //!   them in parallel.
@@ -43,16 +43,16 @@
 //!   never unbounded.
 //! - **Monomorphized, zero-cost.** Generic over the stream, the closure, and the
 //!   item future; the spawned result is a named [`ScheduledItem`] future and the
-//!   sequential/distributed split is a [`Either`], so there is no `Box<dyn>` on
-//!   the data path.
+//!   sequential/distributed split is a [`Either`] chosen once per stream.
+//!   The sequential path pins the source and single item future together.
 //!
 //! # Performance — sizing `limit`
 //!
 //! The distributed path (`limit > 1`) pays a per-item dispatch cost: the spawn,
 //! the one-shot hand-back, and a cross-thread wake. Measured on a 24-core
 //! x86-64 box with identity item work (`tests/stream_overhead.rs`): ~0.8 µs per
-//! item distributed, versus ~70 ns per item on the `limit == 1` inline path
-//! (~12× cheaper).
+//! item distributed. The `limit == 1` path polls the active future directly
+//! with the consumer's waker.
 //!
 //! Of that ~0.8 µs the one-shot is only ~0.1 µs (~1/8); the scheduler dispatch —
 //! task allocation, enqueue, and cross-thread wake — dominates the rest. So the
@@ -146,16 +146,21 @@ where
     ScheduledItem { rx }
 }
 
-/// Shared dispatch: turn a stream of items into a stream of per-item futures,
-/// each either run inline (`limit == 1`, no concurrency requested) or spawned on
-/// the scheduler (`limit > 1`). The caller applies the bound through its
-/// ordered or completion-order buffering policy; this is the single place the
-/// inline/distributed choice is made, so both combinators share it.
-fn dispatch_items<S, F, Fut, R>(
-    stream: S,
-    limit: usize,
-    mut f: F,
-) -> impl Stream<Item = Either<ScheduledItem<R>, Fut>> + Send
+/// Pin the source and one in-flight future together, keeping the returned
+/// stream movable even when either needs pinning. Fuse the source so callers
+/// can continue polling after exhaustion as with the retained streams.
+fn inline_items<S, F, Fut>(stream: S, f: F) -> impl Stream<Item = Fut::Output> + Send + Unpin
+where
+    S: Stream + Send + 'static,
+    F: FnMut(S::Item) -> Fut + Send + 'static,
+    Fut: Future + Send + 'static,
+{
+    Box::pin(stream.then(f).fuse())
+}
+
+/// Produce each item future on the consumer and spawn it on the scheduler.
+/// The caller bounds dispatch through its retained buffering policy.
+fn dispatch_items<S, F, Fut, R>(stream: S, mut f: F) -> impl Stream<Item = ScheduledItem<R>> + Send
 where
     S: Stream + Send + 'static,
     S::Item: Send + 'static,
@@ -163,17 +168,7 @@ where
     Fut: Future<Output = R> + Send + 'static,
     R: Send + 'static,
 {
-    // `f` runs sequentially here to *produce* each item future; whether that
-    // future then runs inline (Right) or on a worker (Left) is the only
-    // difference between the sequential and distributed paths.
-    stream.map(move |item| {
-        let fut = f(item);
-        if limit == 1 {
-            Either::Right(fut)
-        } else {
-            Either::Left(spawn_on_scheduler(fut))
-        }
-    })
+    stream.map(move |item| spawn_on_scheduler(f(item)))
 }
 
 /// Concurrent [`Stream`] combinators dispatched through the unified hybrid
@@ -199,8 +194,11 @@ pub trait ConcurrentStreamExt: Stream + Sized {
         Fut: Future<Output = R> + Send + 'static,
         R: Send + 'static,
     {
-        let limit = limit.max(1);
-        retained_unordered(dispatch_items(self, limit, f), limit)
+        if limit <= 1 {
+            Either::Left(inline_items(self, f))
+        } else {
+            Either::Right(retained_unordered(dispatch_items(self, f), limit))
+        }
     }
 
     /// Map each item through the async `f`, keeping up to `limit` item futures
@@ -218,8 +216,11 @@ pub trait ConcurrentStreamExt: Stream + Sized {
         Fut: Future<Output = R> + Send + 'static,
         R: Send + 'static,
     {
-        let limit = limit.max(1);
-        retained_buffered(dispatch_items(self, limit, f), limit)
+        if limit <= 1 {
+            Either::Left(inline_items(self, f))
+        } else {
+            Either::Right(retained_buffered(dispatch_items(self, f), limit))
+        }
     }
 
     /// Run the async `f` for every item with up to `limit` futures in flight,
