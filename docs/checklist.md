@@ -22,6 +22,9 @@ and unowned risk in [`../gap_audit.md`](../gap_audit.md).
 - [patch] The same HTTP release shares vectored writes among requests,
   responses, and WebSocket frames. Check wire lengths, partial writes,
   control frames, and HEAD response body suppression.
+- [patch] Server ingress shares bounded body-window reads with the response
+  decoder. Check fragmented uploads, premature EOF, prefetched byte bounds,
+  and request-head delimiters split across reads.
 
 - [x] [patch] Fourteen real Chrome contracts, strict WASM/Windows compilation, and 1,310 native workspace tests.
 - [x] [patch] Checked native method admission, registration compensation and exact callback lifetime.

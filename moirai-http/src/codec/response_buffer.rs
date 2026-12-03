@@ -2,7 +2,7 @@ use std::io;
 
 use moirai_async::io::AsyncReadExt;
 
-const BLOCK_BYTES: usize = 8192;
+use crate::wire::{READ_BLOCK_BYTES, append_exact};
 
 /// Bounded response ingress. Consumed framing bytes can leave the buffer while
 /// still counting against the total wire budget.
@@ -64,7 +64,7 @@ impl<'a, S: AsyncReadExt + Unpin> ResponseBuffer<'a, S> {
         }
         self.compact();
         if self.end == self.bytes.len() {
-            let window = self.end.saturating_add(budget.min(BLOCK_BYTES));
+            let window = self.end.saturating_add(budget.min(READ_BLOCK_BYTES));
             let capacity = self.bytes.capacity();
             self.bytes.resize(
                 if self.end < capacity {
@@ -132,14 +132,11 @@ impl<'a, S: AsyncReadExt + Unpin> ResponseBuffer<'a, S> {
     /// advertised length alone cannot trigger a body-sized allocation.
     pub(super) async fn append_body(&mut self, output: &mut Vec<u8>, len: usize) -> io::Result<()> {
         self.check_available(len)?;
-        let mut remaining = len;
-        while remaining != 0 {
-            let count = remaining.min(BLOCK_BYTES);
-            let start = output.len();
-            output.resize(start.saturating_add(count), 0);
-            self.read_exact(output.split_at_mut(start).1).await?;
-            remaining = remaining.saturating_sub(count);
-        }
+        let prefetched = len.min(self.pending().len());
+        let prefix = self.bytes.split_at(self.start).1.split_at(prefetched).0;
+        append_exact(self.stream, output, prefix, len, self.limit).await?;
+        self.consume(prefetched);
+        self.received = self.received.saturating_add(len.saturating_sub(prefetched));
         Ok(())
     }
 
@@ -189,7 +186,7 @@ impl<'a, S: AsyncReadExt + Unpin> ResponseBuffer<'a, S> {
         if self.remaining() == 0 && self.stream.read(&mut [0]).await? != 0 {
             return Err(over_limit());
         }
-        if self.pending().len() < BLOCK_BYTES / 2 {
+        if self.pending().len() < READ_BLOCK_BYTES / 2 {
             return Ok(self.pending().to_vec());
         }
         self.compact();

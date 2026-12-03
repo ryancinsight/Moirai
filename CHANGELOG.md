@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WebSocket frames. WebSocket sends borrow their payload and use inline
   storage for frame headers and control payloads. Receive drops prefetched
   upgrade storage once its last byte is consumed.
+- [patch] Server requests reuse their prefetched body and share incremental,
+  bounded reads with the response decoder. Request headers scan only new
+  bytes across fragments and look up names without a temporary allocation.
 
 ### Fixed
 

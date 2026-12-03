@@ -57,7 +57,6 @@ impl HttpServer {
         Ok(HttpConnection {
             stream,
             config: self.config,
-            prefix: Vec::new(),
             state: AwaitingRequest,
         })
     }
