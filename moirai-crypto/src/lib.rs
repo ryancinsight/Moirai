@@ -5,8 +5,8 @@
 //! The standalone SHA-256, HMAC-SHA256 and fixed-width comparison APIs are
 //! available without enabling the `provider` feature. The default feature
 //! enables the complete provider used by the Moirai TLS stack (`moirai-tls`).
-//! All implementations use [RustCrypto](https://github.com/RustCrypto) with
-//! **zero C dependencies**.
+//! The provider combines Moirai protocol code with [RustCrypto](https://github.com/RustCrypto)
+//! and [Fiat Crypto](https://github.com/mit-plv/fiat-crypto), with **zero C dependencies**.
 //!
 //! With `provider` enabled, the crate supports the three TLS 1.3 cipher suites,
 //! X25519 and P-256 key exchange, and the ECDSA/RSA signature verification
@@ -32,8 +32,6 @@ mod hash;
 #[cfg(feature = "provider")]
 mod hkdf;
 #[cfg(feature = "provider")]
-mod hmac;
-#[cfg(feature = "provider")]
 mod kx;
 #[cfg(feature = "provider")]
 mod random;
@@ -43,7 +41,8 @@ mod sign;
 mod verify;
 
 pub use primitives::{
-    Sha1, Sha256, base64_decode, base64_encode, constant_time_eq_32, hmac_sha256, sha1, sha256,
+    Sha1, Sha256, base64_decode, base64_decode_array, base64_encode, constant_time_eq_32,
+    hmac_sha256, sha1, sha256,
 };
 
 #[cfg(feature = "provider")]
@@ -59,7 +58,7 @@ use rustls::sign::SigningKey;
 use rustls::{CipherSuite, CipherSuiteCommon, Error, SupportedCipherSuite, Tls13CipherSuite};
 
 #[cfg(feature = "provider")]
-/// Construct a [`CryptoProvider`] backed by RustCrypto (no C dependencies).
+/// Construct a Pure-Rust [`CryptoProvider`].
 ///
 /// The returned provider offers:
 /// - Cipher suites: `TLS13_CHACHA20_POLY1305_SHA256`, `TLS13_AES_128_GCM_SHA256`,
@@ -89,7 +88,7 @@ static TLS13_CHACHA20_POLY1305_SHA256_SUITE: Tls13CipherSuite = Tls13CipherSuite
         hash_provider: &hash::SHA256,
         confidentiality_limit: u64::MAX,
     },
-    hkdf_provider: &hkdf::HKDF_SHA256,
+    hkdf_provider: hkdf::HKDF_SHA256,
     aead_alg: &aead::ChaCha20Poly1305,
     quic: None,
 };
@@ -101,7 +100,7 @@ static TLS13_AES_128_GCM_SHA256_SUITE: Tls13CipherSuite = Tls13CipherSuite {
         hash_provider: &hash::SHA256,
         confidentiality_limit: 1 << 23,
     },
-    hkdf_provider: &hkdf::HKDF_SHA256,
+    hkdf_provider: hkdf::HKDF_SHA256,
     aead_alg: &aead::Aes128Gcm,
     quic: None,
 };
@@ -113,7 +112,7 @@ static TLS13_AES_256_GCM_SHA384_SUITE: Tls13CipherSuite = Tls13CipherSuite {
         hash_provider: &hash::SHA384,
         confidentiality_limit: 1 << 23,
     },
-    hkdf_provider: &hkdf::HKDF_SHA384,
+    hkdf_provider: hkdf::HKDF_SHA384,
     aead_alg: &aead::Aes256Gcm,
     quic: None,
 };
