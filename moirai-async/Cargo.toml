@@ -1,6 +1,6 @@
 [package]
 name = "moirai-async"
-version.workspace = true
+version = "0.12.1"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -21,6 +21,7 @@ moirai-utils = { workspace = true }
 moirai-pal = { workspace = true }
 moirai-async-macros = { workspace = true }
 futures = "0.3"
+futures-io = { workspace = true, optional = true }
 tracing = { workspace = true }
 tokio_dep = { package = "tokio", version = "1.0", features = ["io-util"], optional = true }
 
@@ -49,6 +50,7 @@ io = []
 timers = []
 metrics = ["moirai-core/metrics"]
 tokio-compat = ["dep:tokio_dep"]
+futures-io-compat = ["dep:futures-io"]
 
 # Register the `loom` cfg so the -D warnings gate stays clean (it is set via
 # `RUSTFLAGS="--cfg loom"`, not a Cargo feature).

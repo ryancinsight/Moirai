@@ -8,6 +8,7 @@
 - [x] [patch] Release [moirai-crypto 0.12.1](https://crates.io/crates/moirai-crypto/0.12.1) and verify the unwaived dependency audit, archive provenance, six RSA signature schemes and independent TLS consumer at the supported Rust floor. Downstream adoption is tracked in [Metis #589](https://github.com/ryancinsight/metis/pull/589) and [RITK #1107](https://github.com/ryancinsight/ritk/pull/1107).
 - [ ] [patch] Qualify the Moirai-owned X25519 candidate in [#744](https://github.com/ryancinsight/Moirai/pull/744). The draft uses Fiat Crypto's 32- and 64-bit field operations and shares the server's X25519 inversion. Review the optimized ladder and field operations for secret-dependent control flow and memory access on supported release targets. Reproduce the same-host X25519 and handshake benchmarks on the release hosts, then run the hosted dependency audit and transport gates at the candidate revision.
 - [ ] [patch] Release `moirai-crypto 0.12.2`, then `moirai-tls 0.12.1`, then `moirai-http 0.12.1`. The new HTTP WebSocket upgrade requires the fixed-array decoder and corrected streaming SHA-1 from the crypto patch. Verify the named versions in a clean registry consumer after publication.
+- [ ] [patch] Qualify vectored transport in [MOI-FUTURES-IO-COMPAT-001](#MOI-FUTURES-IO-COMPAT-001). Publish `moirai-pal 0.12.1`, `moirai-async 0.12.1`, `moirai-tls 0.12.2`, and `moirai-http 0.12.2` in dependency order. Verify HTTP over plain TCP and TLS from a clean registry consumer.
 - [ ] [patch] Follow the existing QUIC evidence work ([#716](https://github.com/ryancinsight/moirai/pull/716) and [#703](https://github.com/ryancinsight/moirai/pull/703)). Replay loss, cancellation, bounded buffering and shutdown tests under the declared native hosts. Record the measured recovery and fairness results.
 - [ ] [patch] Establish the distribution plan for moirai-webview 0.12.0. Verify the normalized published dependency graph or document its owner-approved disposition before counting the public cohort.
 - [ ] [major] Close the core execution and async transport exits against the actual runtime, with network and process tests in Metis and a clean independent consumer.
@@ -134,9 +135,10 @@ belong in [gap_audit.md](gap_audit.md).
 - priority: architecture
 - milestone: M-async-io-transport
 - outcome: One wrapper family in `moirai-async::io::compat` maps Moirai I/O onto every external trait family it supports, and `moirai-tls` consumes it.
-- acceptance: `ToFuturesIo` and `ToMoiraiIo` leave `moirai-tls`; the replacement wrappers are `#[repr(transparent)]`, forward the task context and vectored writes, and pass the duplex, wake, EOF, and large-transfer scenarios of `io/compat/tests.rs`.
-- scope: `moirai-tls/src/lib.rs` wrappers, `moirai-async/src/io/compat.rs`, their callers, and ADR 0006.
-- next step: Search the workspace for `ToFuturesIo` and `ToMoiraiIo` callers, then extend the compat module with the `futures::io` traits and migrate them.
+- acceptance: The optional `futures-io-compat` feature owns both transparent adapters. The TLS exports retain their names. The adapters pass bounded duplex, wake, EOF, buffered-read and vectored-write tests. A request reaches native TCP without copying its body into the header buffer.
+- scope: Async I/O compatibility, native TCP readiness and write metrics, HTTP request serialization, and ADR 0006.
+- evidence: A release build on arm64 macOS measured HTTP serialization into an in-memory sink. A 1 MiB upload used one 256-byte allocation, down from 10 allocation or reallocation calls requesting 1,049,148 bytes cumulatively, with identical serialized byte counts. The partial-write test checks exact wire bytes and the original body pointer.
+- next step: Verify native loopback on hosted Linux and Windows, then verify the published dependency chain with a clean registry consumer.
 - basis: `3bf9b07808fd2326033f308eacbc2aa4325013fc`
 
 <a id="MOI-WASM-PROMISE-FUTURE-001"></a>

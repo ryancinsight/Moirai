@@ -12,6 +12,10 @@ and unowned risk in [`../gap_audit.md`](../gap_audit.md).
 - [patch] `moirai-http 0.12.1` requires `moirai-crypto 0.12.2` for its
   allocation-free WebSocket key validation and streaming SHA-1, and
   `moirai-tls 0.12.1` for the shared default verifier.
+- [patch] Vectored uploads require `moirai-pal 0.12.1`, then
+  `moirai-async 0.12.1`, `moirai-tls 0.12.2`, and `moirai-http 0.12.2`.
+  TLS enables `futures-io-compat` in Async and retains its adapter exports.
+  HTTP also requires `moirai-crypto 0.12.2`.
 
 - [x] [patch] Fourteen real Chrome contracts, strict WASM/Windows compilation, and 1,310 native workspace tests.
 - [x] [patch] Checked native method admission, registration compensation and exact callback lifetime.

@@ -1,5 +1,5 @@
 use moirai_pal::net::AsyncTcpStream;
-use std::io;
+use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -93,11 +93,16 @@ impl TcpStream {
     /// Write data to the stream
     pub async fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let bytes_written = self.inner.write(buf).await?;
+        self.record_write(bytes_written);
+        Ok(bytes_written)
+    }
+
+    fn record_write(&self, bytes: usize) {
+        let bytes = bytes as u64;
         self.stats
             .bytes_sent
-            .fetch_add(bytes_written as u64, std::sync::atomic::Ordering::Relaxed);
-        self.record_io(0, bytes_written as u64);
-        Ok(bytes_written)
+            .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        self.record_io(0, bytes);
     }
 
     /// Flush the stream
@@ -168,16 +173,27 @@ impl AsyncWrite for TcpStream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        match self.inner.poll_write(cx, buf) {
-            Poll::Ready(Ok(n)) => {
-                self.stats
-                    .bytes_sent
-                    .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
-                self.record_io(0, n as u64);
-                Poll::Ready(Ok(n))
-            }
-            res => res,
+        let result = self.inner.poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = result {
+            self.record_write(n);
         }
+        result
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let result = self.inner.poll_write_vectored(cx, bufs);
+        if let Poll::Ready(Ok(n)) = result {
+            self.record_write(n);
+        }
+        result
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        true
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
