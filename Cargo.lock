@@ -1347,6 +1347,9 @@ version = "0.12.0"
 dependencies = [
  "criterion",
  "futures",
+ "futures-channel",
+ "futures-core",
+ "futures-util",
  "libc",
  "loom",
  "moirai-async",

@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use core::task::{RawWaker, RawWakerVTable, Waker};
 use std::sync::{Arc, OnceLock};
 
-use futures::task::AtomicWaker;
+use futures_util::task::AtomicWaker;
 
 const WORD_BITS: usize = usize::BITS as usize;
 

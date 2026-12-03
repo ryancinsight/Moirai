@@ -139,11 +139,11 @@ impl<T: Send + 'static> MoiraiIterator<T> {
     }
 
     /// Convert to async stream for streaming processing.
-    pub fn into_async_stream(self) -> impl futures::Stream<Item = T> + Send + 'static
+    pub fn into_async_stream(self) -> impl futures_core::Stream<Item = T> + Send + 'static
     where
         T: 'static,
     {
-        futures::stream::iter(self.data)
+        futures_util::stream::iter(self.data)
     }
 }
 

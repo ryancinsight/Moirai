@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
+use crate::timer::diagnostics;
 use crate::timer::registration::TimerRegistration;
 
 pub(super) struct ScheduledTimer {
@@ -207,15 +208,7 @@ impl TimerDriver {
                 timer.registration.clear_in_heap();
                 drop(state);
                 if !timer.registration.is_cancelled() {
-                    // A disabled trace evaluates no clock/field arguments.
-                    // Observe the shared driver's wake point, including QUIC,
-                    // operation and probe timers; protocol execution follows.
-                    tracing::trace!(
-                        lateness_ns = Instant::now()
-                            .saturating_duration_since(timer.deadline)
-                            .as_nanos(),
-                        "timer driver wakes registration"
-                    );
+                    diagnostics::wake(timer.deadline);
                     wake_registration(&timer.registration);
                 }
                 state = self.state.lock().unwrap();
@@ -245,10 +238,7 @@ fn wake_registration(registration: &TimerRegistration) {
             true
         }
     };
-    tracing::error!(
-        payload_drop_panicked,
-        "timer waker panicked; process-wide timer driver continues"
-    );
+    diagnostics::waker_panicked(payload_drop_panicked);
 }
 
 /// The process-wide timer driver, started on first use.

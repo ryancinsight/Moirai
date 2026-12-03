@@ -1,6 +1,6 @@
 //! Parallel async operations with controlled concurrency.
 
-use futures::stream::{self, StreamExt};
+use futures_util::stream::{self, StreamExt};
 use std::future::Future;
 
 use super::traits::AsyncIterator;
@@ -36,7 +36,7 @@ where
         let concurrency = self.concurrency.max(1);
         let map_fn = self.map_fn;
         let items = self.iter.into_vec();
-        futures::executor::block_on(async move {
+        moirai_executor::block_on(async move {
             let futures = stream::iter(items).map(|item| {
                 let map_fn = &map_fn;
                 async move { map_fn(item).await }
@@ -75,7 +75,7 @@ where
         let concurrency = self.concurrency.max(1);
         let filter_fn = self.filter_fn;
         let items = self.iter.into_vec();
-        futures::executor::block_on(async move {
+        moirai_executor::block_on(async move {
             let futures = stream::iter(items).map(|item| {
                 let filter_fn = &filter_fn;
                 async move {

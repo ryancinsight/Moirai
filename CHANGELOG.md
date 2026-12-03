@@ -438,7 +438,19 @@ establish those runtime outcomes.
 
 ## [Unreleased]
 
+### Changed
+
+- Moirai's async iterator adapters use its executor and retained stream buffers.
+  The iterator API continues to accept and return the ecosystem's `Stream`
+  trait. The `moirai-async` crate uses Futures only for tests.
+
 ### Added
+
+- The shared timer driver exposes a bounded subscription for typed wake and
+  panic events. The default `tracing-compat` feature preserves existing timer
+  tracing outputs. Enable it explicitly when disabling default features if a
+  tracing subscriber consumes those events.
+
 
 - Independent `moirai-webview` 0.1.0 crate: one packaged resource policy and
   WKWebView implementation with AppKit/UIKit lifecycle adapters (ADR 0068).

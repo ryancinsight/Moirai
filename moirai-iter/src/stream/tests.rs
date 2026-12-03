@@ -57,7 +57,7 @@ fn concurrent_map_bounds_in_flight_concurrency_to_limit() {
                 let peak = Arc::clone(&peak_for_items);
                 async move {
                     // The decrement happens before the result is yielded, so
-                    // `buffer_unordered` cannot start a replacement item until an
+                    // the retained buffer cannot start a replacement item until an
                     // active one has left — `now` therefore never exceeds LIMIT.
                     let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                     peak.fetch_max(now, Ordering::SeqCst);
