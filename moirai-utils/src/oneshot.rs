@@ -30,6 +30,38 @@ impl<T> SharedState<T> {
             OneshotState::Empty => unreachable!(),
         }
     }
+
+    fn poll(channel: &Mutex<Self>, cx: &mut Context<'_>) -> Poll<Result<T, ()>> {
+        {
+            let mut shared = channel.lock().unwrap();
+            let result = shared.take_result();
+            if result.is_ready()
+                || shared
+                    .rx_waker
+                    .as_ref()
+                    .is_some_and(|waker| waker.will_wake(cx.waker()))
+            {
+                return result;
+            }
+        }
+
+        // Clone and drop wakers outside the lock: their callbacks can reenter
+        // the channel. Recheck the result after cloning, in case a producer
+        // completed while no waker had been registered.
+        let waker = cx.waker().clone();
+        let (result, previous) = {
+            let mut shared = channel.lock().unwrap();
+            let result = shared.take_result();
+            let previous = if result.is_pending() {
+                shared.rx_waker.replace(waker)
+            } else {
+                None
+            };
+            (result, previous)
+        };
+        drop(previous);
+        result
+    }
 }
 
 /// Sending half; consumed by the single send.
@@ -99,7 +131,9 @@ impl<T> Drop for Sender<T> {
 
 /// Receiving half of the single-value channel.
 pub struct Receiver<T> {
-    shared: Arc<Mutex<SharedState<T>>>,
+    // Terminal reads already close the channel. Retire the receiver's share
+    // immediately so dropping a completed receiver never locks again.
+    shared: Option<Arc<Mutex<SharedState<T>>>>,
 }
 
 impl<T> Receiver<T> {
@@ -114,50 +148,33 @@ impl<T> Receiver<T> {
     /// Poll for the value, registering `cx`'s waker while it is not yet
     /// sent. Resolves `Err(())` when the sender dropped without sending.
     pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Result<T, ()>> {
-        {
-            let mut shared = self.shared.lock().unwrap();
-            let result = shared.take_result();
-            if result.is_ready()
-                || shared
-                    .rx_waker
-                    .as_ref()
-                    .is_some_and(|waker| waker.will_wake(cx.waker()))
-            {
-                return result;
-            }
-        }
-
-        // Clone and drop wakers outside the lock: their callbacks can reenter
-        // the channel. Recheck the result after cloning, in case a producer
-        // completed while no waker had been registered.
-        let waker = cx.waker().clone();
-        let (result, previous) = {
-            let mut shared = self.shared.lock().unwrap();
-            let result = shared.take_result();
-            let previous = if result.is_pending() {
-                shared.rx_waker.replace(waker)
-            } else {
-                None
-            };
-            (result, previous)
+        let Some(shared) = self.shared.as_ref() else {
+            return Poll::Ready(Err(()));
         };
-        drop(previous);
+        let result = SharedState::poll(shared, cx);
+        if result.is_ready() {
+            self.shared = None;
+        }
         result
     }
 
     /// Take the value without waiting; `None` when not yet sent.
     pub fn try_recv(&mut self) -> Option<T> {
-        let mut shared = self.shared.lock().unwrap();
-        match shared.take_result() {
-            Poll::Ready(Ok(value)) => Some(value),
-            Poll::Pending | Poll::Ready(Err(())) => None,
-        }
+        let result = self.shared.as_ref()?.lock().unwrap().take_result();
+        let Poll::Ready(result) = result else {
+            return None;
+        };
+        self.shared = None;
+        result.ok()
     }
 
     /// Close the channel and discard any buffered value.
     pub fn close(&mut self) {
+        let Some(channel) = self.shared.take() else {
+            return;
+        };
         let discarded = {
-            let mut shared = self.shared.lock().unwrap();
+            let mut shared = channel.lock().unwrap();
             (
                 std::mem::replace(&mut shared.state, OneshotState::Closed),
                 shared.rx_waker.take(),
@@ -183,8 +200,8 @@ impl<T> Drop for RecvFuture<'_, T> {
         let registered = self
             .receiver
             .shared
-            .lock()
-            .ok()
+            .as_ref()
+            .and_then(|channel| channel.lock().ok())
             .and_then(|mut state| state.rx_waker.take());
         drop(registered);
     }
@@ -209,7 +226,9 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
         Sender {
             shared: Some(Arc::clone(&shared)),
         },
-        Receiver { shared },
+        Receiver {
+            shared: Some(shared),
+        },
     )
 }
 
@@ -278,6 +297,21 @@ mod tests {
         let mut recv = rx.recv();
         assert!(matches!(poll_future(&mut recv), Poll::Ready(Ok(7))));
     }
+
+    #[test]
+    fn terminal_receive_releases_channel_before_receiver_is_dropped() {
+        let (sender, mut receiver) = channel();
+        let shared = Arc::downgrade(receiver.shared.as_ref().unwrap());
+        sender.send(42).unwrap();
+
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(receiver.poll_recv(&mut cx), Poll::Ready(Ok(42)));
+        assert!(shared.upgrade().is_none());
+        assert_eq!(receiver.poll_recv(&mut cx), Poll::Ready(Err(())));
+        assert!(receiver.try_recv().is_none());
+        receiver.close();
+    }
+
     struct ReentrantWaker {
         channel: std::sync::Weak<Mutex<SharedState<u32>>>,
         wakes: Arc<std::sync::atomic::AtomicUsize>,
@@ -313,7 +347,7 @@ mod tests {
         let wakes = Arc::new(AtomicUsize::new(0));
         let dropped = Arc::new(AtomicBool::new(false));
         let waker = Waker::from(Arc::new(ReentrantWaker {
-            channel: Arc::downgrade(&receiver.shared),
+            channel: Arc::downgrade(receiver.shared.as_ref().unwrap()),
             wakes: Arc::clone(&wakes),
             dropped: Arc::clone(&dropped),
         }));
@@ -343,7 +377,7 @@ mod tests {
         let wakes = Arc::new(AtomicUsize::new(0));
         let dropped = Arc::new(AtomicBool::new(false));
         let waker = Waker::from(Arc::new(ReentrantWaker {
-            channel: Arc::downgrade(&receiver.shared),
+            channel: Arc::downgrade(receiver.shared.as_ref().unwrap()),
             wakes: Arc::clone(&wakes),
             dropped: Arc::clone(&dropped),
         }));
