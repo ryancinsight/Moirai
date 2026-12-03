@@ -4,8 +4,8 @@
 //! [`futures_rustls`] adapter) over a Moirai async socket — **no Tokio**. Moirai's
 //! [`moirai_async::io::AsyncRead`]/[`AsyncWrite`](moirai_async::io::AsyncWrite)
 //! traits are signature-identical to `futures_io`, so the bridge is two zero-cost
-//! newtypes; all TLS cryptography and record framing are delegated to the audited
-//! `rustls` stack (ADR-015 — moirai owns transport, not crypto reimplementation).
+//! newtypes. Rustls handles record framing and delegates cryptography to
+//! `moirai-crypto`.
 //!
 //! ```no_run
 //! # async fn ex<S: moirai_async::io::AsyncRead + moirai_async::io::AsyncWrite + Unpin>(sock: S) {
@@ -21,11 +21,13 @@
 
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::task::{Context, Poll};
 
 use futures_rustls::TlsConnector as RustlsConnector;
-use futures_rustls::rustls::{ClientConfig, RootCertStore};
+use futures_rustls::rustls::client::WebPkiServerVerifier;
+use futures_rustls::rustls::crypto::CryptoProvider;
+use futures_rustls::rustls::{ClientConfig, ConfigBuilder, RootCertStore, WantsVerifier};
 use moirai_async::io::{AsyncRead as MoiraiRead, AsyncWrite as MoiraiWrite};
 
 /// Re-export of the underlying `rustls` types (config, crypto, errors).
@@ -124,26 +126,44 @@ pub type TlsStream<S> = ToMoiraiIo<futures_rustls::client::TlsStream<ToFuturesIo
 /// Client TLS connector wrapping a shared [`rustls::ClientConfig`].
 #[derive(Clone)]
 pub struct TlsConnector {
-    inner: RustlsConnector,
+    inner: Connector,
 }
+
+#[derive(Clone)]
+enum Connector {
+    Configured(RustlsConnector),
+    WebPki(Arc<OnceLock<RustlsConnector>>),
+}
+
+static PROVIDER: LazyLock<Arc<CryptoProvider>> =
+    LazyLock::new(|| Arc::new(moirai_crypto::provider()));
+
+static WEBPKI_VERIFIER: LazyLock<Arc<WebPkiServerVerifier>> = LazyLock::new(|| {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&PROVIDER))
+        .build()
+        .expect("embedded Mozilla root store is non-empty")
+});
 
 impl TlsConnector {
     /// Build a connector from an existing `rustls` client configuration.
     #[must_use]
     pub fn from_config(config: Arc<ClientConfig>) -> Self {
         Self {
-            inner: RustlsConnector::from(config),
+            inner: Connector::Configured(RustlsConnector::from(config)),
         }
     }
 
     /// Build a connector trusting the Mozilla root CA set ([`webpki_roots`]),
-    /// using the pure-Rust RustCrypto provider and safe default protocol versions.
-    /// No C toolchain dependency — all cryptography is implemented in Rust.
+    /// using the pure-Rust Moirai provider and safe default protocol versions.
+    /// The first connection initializes the configuration. Clones share its
+    /// session cache, while independently created connectors have separate caches.
     #[must_use]
     pub fn with_webpki_roots() -> Self {
-        let mut roots = RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        Self::from_config(Arc::new(client_config_with_roots(roots)))
+        Self {
+            inner: Connector::WebPki(Arc::new(OnceLock::new())),
+        }
     }
 
     /// Perform the TLS handshake over `stream`, validating the peer certificate
@@ -159,20 +179,61 @@ impl TlsConnector {
     where
         S: MoiraiRead + MoiraiWrite + Unpin,
     {
-        let raw = self.inner.connect(domain, ToFuturesIo(stream)).await?;
+        let raw = self
+            .connector()
+            .connect(domain, ToFuturesIo(stream))
+            .await?;
         Ok(ToMoiraiIo(raw))
+    }
+
+    fn connector(&self) -> &RustlsConnector {
+        match &self.inner {
+            Connector::Configured(connector) => connector,
+            Connector::WebPki(connector) => connector.get_or_init(|| {
+                let config = client_builder()
+                    .with_webpki_verifier(Arc::clone(&WEBPKI_VERIFIER))
+                    .with_no_client_auth();
+                RustlsConnector::from(Arc::new(config))
+            }),
+        }
     }
 }
 
-/// Construct a pure-Rust RustCrypto-backed [`ClientConfig`] with safe default
+/// Construct a pure-Rust Moirai-backed [`ClientConfig`] with safe default
 /// protocol versions trusting `roots`. Uses [`moirai_crypto::provider`] instead
 /// of `ring` — zero C dependencies. Shared by [`TlsConnector::with_webpki_roots`]
 /// and tests that supply a custom root (self-signed) store.
 #[must_use]
 pub fn client_config_with_roots(roots: RootCertStore) -> ClientConfig {
-    ClientConfig::builder_with_provider(Arc::new(moirai_crypto::provider()))
-        .with_safe_default_protocol_versions()
-        .expect("moirai-crypto provider supports safe default protocol versions")
+    client_builder()
         .with_root_certificates(roots)
         .with_no_client_auth()
+}
+
+fn client_builder() -> ConfigBuilder<ClientConfig, WantsVerifier> {
+    ClientConfig::builder_with_provider(Arc::clone(&PROVIDER))
+        .with_safe_default_protocol_versions()
+        .expect("moirai-crypto provider supports safe default protocol versions")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Connector, TlsConnector};
+
+    #[test]
+    fn webpki_connectors_build_lazily_and_clones_share_their_configuration() {
+        let first = TlsConnector::with_webpki_roots();
+        let second = TlsConnector::with_webpki_roots();
+        let clone = first.clone();
+        let Connector::WebPki(first_cell) = &first.inner else {
+            panic!("expected the default WebPKI connector");
+        };
+        let Connector::WebPki(second_cell) = &second.inner else {
+            panic!("expected an independent default WebPKI connector");
+        };
+        assert!(first_cell.get().is_none());
+        assert!(std::ptr::eq(first.connector(), clone.connector()));
+        assert!(second_cell.get().is_none());
+        assert!(!std::ptr::eq(first.connector(), second.connector()));
+    }
 }

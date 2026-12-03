@@ -12,7 +12,7 @@ use rustls::{Error, SignatureAlgorithm, SignatureScheme};
 
 use p256::pkcs8::DecodePrivateKey as _;
 use rsa::pkcs1::DecodeRsaPrivateKey as _;
-use rsa::signature::{SignatureEncoding, Signer as _};
+use rsa::signature::Signer as _;
 
 /// Parse any supported private key (ECDSA P-256/P-384 or RSA) from DER.
 pub fn any_supported_type(der: &PrivateKeyDer<'static>) -> Result<Arc<dyn SigningKey>, Error> {
@@ -186,32 +186,21 @@ struct RsaSigner {
 
 impl Signer for RsaSigner {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
-        let key = (*self.key).clone();
+        // These borrowed-key APIs retain RustCrypto's OS randomness and
+        // blinding, and return the signature buffer directly.
         let sig = match self.scheme {
             SignatureScheme::RSA_PKCS1_SHA256 => {
-                rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(key)
-                    .try_sign(message)
-                    .map(|s| s.to_vec())
+                self.key.pkcs1v15_sign::<rsa::sha2::Sha256>(message)
             }
             SignatureScheme::RSA_PKCS1_SHA384 => {
-                rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha384>::new(key)
-                    .try_sign(message)
-                    .map(|s| s.to_vec())
+                self.key.pkcs1v15_sign::<rsa::sha2::Sha384>(message)
             }
             SignatureScheme::RSA_PKCS1_SHA512 => {
-                rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha512>::new(key)
-                    .try_sign(message)
-                    .map(|s| s.to_vec())
+                self.key.pkcs1v15_sign::<rsa::sha2::Sha512>(message)
             }
-            SignatureScheme::RSA_PSS_SHA256 => rsa::pss::SigningKey::<rsa::sha2::Sha256>::new(key)
-                .try_sign(message)
-                .map(|s| s.to_vec()),
-            SignatureScheme::RSA_PSS_SHA384 => rsa::pss::SigningKey::<rsa::sha2::Sha384>::new(key)
-                .try_sign(message)
-                .map(|s| s.to_vec()),
-            SignatureScheme::RSA_PSS_SHA512 => rsa::pss::SigningKey::<rsa::sha2::Sha512>::new(key)
-                .try_sign(message)
-                .map(|s| s.to_vec()),
+            SignatureScheme::RSA_PSS_SHA256 => self.key.pss_sign::<rsa::sha2::Sha256>(message),
+            SignatureScheme::RSA_PSS_SHA384 => self.key.pss_sign::<rsa::sha2::Sha384>(message),
+            SignatureScheme::RSA_PSS_SHA512 => self.key.pss_sign::<rsa::sha2::Sha512>(message),
             other => {
                 return Err(Error::General(format!(
                     "moirai-crypto: unsupported RSA scheme {other:?}"
