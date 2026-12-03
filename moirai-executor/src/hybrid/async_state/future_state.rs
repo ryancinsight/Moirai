@@ -70,13 +70,13 @@ where
         scheduler: S,
         future: F,
         lifecycle: TaskLifecycleToken<L>,
-        result_sender: TaskResultSender<F::Output>,
+        result_sender: Option<TaskResultSender<F::Output>>,
         metrics: Arc<ExecutorMetrics>,
     ) -> Arc<Self> {
         Arc::new(Self {
             lifecycle: UnsafeCell::new(AsyncLifecycle::Registered(lifecycle)),
             future: UnsafeCell::new(MaybeUninit::new(future)),
-            result_sender: UnsafeCell::new(Some(result_sender)),
+            result_sender: UnsafeCell::new(result_sender),
             metrics,
             state: AtomicU8::new(ASYNC_IDLE),
             future_present: UnsafeCell::new(true),

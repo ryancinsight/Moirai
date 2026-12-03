@@ -206,3 +206,12 @@ fn scheduled_item_surfaces_cancellation() {
     drop(sender);
     let _ = moirai_executor::block_on(super::ScheduledItem { rx });
 }
+
+#[test]
+#[should_panic(expected = "concurrent-stream item dropped before completing")]
+fn distributed_item_panic_reaches_consumer() {
+    moirai_executor::block_on(
+        futures::stream::iter(0..2)
+            .concurrent_for_each(2, |item| async move { assert_eq!(item, 0) }),
+    );
+}

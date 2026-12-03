@@ -36,12 +36,12 @@
 //! - **Unified scheduler.** At `limit > 1` each item future is spawned on
 //!   [`moirai_executor::global()`] — the same work-stealing scheduler that backs
 //!   `spawn_async` and the parallel iterators. The result is handed back through
-//!   a one-shot channel ([`ScheduledItem`]) so the consuming stream awaits it
-//!   *cooperatively*; it never blocks a worker the way `TaskHandle::join` would.
+//!   a one-shot channel ([`ScheduledItem`]) using a detached async spawn.
+//!   The consuming stream awaits that channel cooperatively.
 //! - **Bounded by construction.** `limit` caps in-flight item futures — the
 //!   central lesson from `parallel-stream`: stream fan-out must be bounded,
 //!   never unbounded.
-//! - **Monomorphized, zero-cost.** Generic over the stream, the closure, and the
+//! - **Static dispatch.** Generic over the stream, the closure, and the
 //!   item future; the spawned result is a named [`ScheduledItem`] future and the
 //!   sequential/distributed split is a [`Either`] chosen once per stream.
 //!   The sequential path pins the source and single item future together.
@@ -49,19 +49,12 @@
 //! # Performance — sizing `limit`
 //!
 //! The distributed path (`limit > 1`) pays a per-item dispatch cost: the spawn,
-//! the one-shot hand-back, and a cross-thread wake. Measured on a 24-core
-//! x86-64 box with identity item work (`tests/stream_overhead.rs`): ~0.8 µs per
-//! item distributed. The `limit == 1` path polls the active future directly
-//! with the consumer's waker.
+//! the one-shot hand-back, and a cross-thread wake. The `limit == 1` path
+//! polls the active future directly with the consumer's waker.
 //!
-//! Of that ~0.8 µs the one-shot is only ~0.1 µs (~1/8); the scheduler dispatch —
-//! task allocation, enqueue, and cross-thread wake — dominates the rest. So the
-//! per-item overhead is intrinsic to handing one item to another worker, not an
-//! artifact this layer can cheaply shave.
-//!
-//! Consequence: distribution is a net win only when **per-item work exceeds
-//! roughly a microsecond**. Below that the dispatch overhead dominates, and the
-//! right tool depends on the shape of the work:
+//! For cheap item work the dispatch overhead can dominate. Run
+//! `tests/stream_overhead.rs` to measure it on the target host and choose
+//! the combinator based on the workload:
 //!
 //! - **Lazy, item-at-a-time, latency-bound (I/O):** prefer `limit == 1` or the
 //!   inline [`StreamExt`] combinators — the work, when it is real, amortizes the
@@ -91,7 +84,6 @@ use std::task::{Context, Poll};
 use futures_core::Stream;
 use futures_util::StreamExt;
 use futures_util::future::Either;
-use moirai_core::executor::TaskSpawner;
 use moirai_utils::oneshot;
 
 mod slots;
@@ -101,8 +93,7 @@ pub(crate) use slots::{retained_buffered, retained_unordered};
 /// A future resolving to the output of an item spawned on the unified scheduler.
 ///
 /// Awaiting it is *cooperative*: it registers the task waker on a one-shot
-/// channel and yields the worker, rather than blocking it the way
-/// `TaskHandle::join` would. Zero-cost — a single channel receiver, no `Box`.
+/// channel and yields the worker. The future stores only the channel receiver.
 #[must_use = "a ScheduledItem does nothing unless polled to completion"]
 pub struct ScheduledItem<R> {
     rx: oneshot::Receiver<R>,
@@ -133,11 +124,9 @@ where
     R: Send + 'static,
 {
     let (tx, rx) = oneshot::channel();
-    // `spawn_async` runs `fut` on a scheduler worker. The only failure is the
-    // runtime shutting down, in which case the un-spawned future — and `tx` with
-    // it — is dropped, so the consumer observes a cancelled item (handled in
-    // `ScheduledItem::poll`): the failure is surfaced, not masked.
-    let _ = moirai_executor::global().spawn_async(async move {
+    // A rejected spawn drops the future and its sender, so the consumer
+    // observes cancellation through ScheduledItem::poll.
+    let _ = moirai_executor::global().spawn_async_detached(async move {
         let output = fut.await;
         // Ignored only when the consumer has already dropped the stream (no
         // receiver wants the value).

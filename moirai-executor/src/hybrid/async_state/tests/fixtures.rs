@@ -133,7 +133,7 @@ fn register_pending_async_state<S: WorkSubmit>(
             first_poll_sender,
         },
         lifecycle,
-        result_sender,
+        Some(result_sender),
         Arc::new(ExecutorMetrics::new()),
     );
     PendingTask {
