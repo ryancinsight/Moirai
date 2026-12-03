@@ -20,9 +20,7 @@
 #![deny(missing_docs)]
 
 use std::io;
-use std::pin::Pin;
 use std::sync::{Arc, LazyLock, OnceLock};
-use std::task::{Context, Poll};
 
 use futures_rustls::TlsConnector as RustlsConnector;
 use futures_rustls::rustls::client::WebPkiServerVerifier;
@@ -35,86 +33,7 @@ pub use futures_rustls::rustls;
 /// Server name used for SNI and certificate validation.
 pub use rustls_pki_types::ServerName;
 
-/// Zero-cost adapter exposing a Moirai async stream as a [`futures_io`] stream.
-///
-/// Requires `S: Unpin` (Moirai sockets and the `rustls` stream are `Unpin`), which
-/// keeps the projection safe without `unsafe`.
-#[derive(Debug)]
-pub struct ToFuturesIo<S>(
-    /// The wrapped Moirai async stream.
-    pub S,
-);
-
-impl<S: MoiraiRead + Unpin> futures_io::AsyncRead for ToFuturesIo<S> {
-    #[inline]
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut [u8],
-    ) -> Poll<io::Result<usize>> {
-        MoiraiRead::poll_read(Pin::new(&mut self.get_mut().0), cx, buf)
-    }
-}
-
-impl<S: MoiraiWrite + Unpin> futures_io::AsyncWrite for ToFuturesIo<S> {
-    #[inline]
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        MoiraiWrite::poll_write(Pin::new(&mut self.get_mut().0), cx, buf)
-    }
-
-    #[inline]
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        MoiraiWrite::poll_flush(Pin::new(&mut self.get_mut().0), cx)
-    }
-
-    #[inline]
-    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        MoiraiWrite::poll_shutdown(Pin::new(&mut self.get_mut().0), cx)
-    }
-}
-
-/// Zero-cost adapter exposing a [`futures_io`] stream as a Moirai async stream.
-#[derive(Debug)]
-pub struct ToMoiraiIo<S>(
-    /// The wrapped `futures_io` stream.
-    pub S,
-);
-
-impl<S: futures_io::AsyncRead + Unpin> MoiraiRead for ToMoiraiIo<S> {
-    #[inline]
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut [u8],
-    ) -> Poll<io::Result<usize>> {
-        futures_io::AsyncRead::poll_read(Pin::new(&mut self.get_mut().0), cx, buf)
-    }
-}
-
-impl<S: futures_io::AsyncWrite + Unpin> MoiraiWrite for ToMoiraiIo<S> {
-    #[inline]
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        futures_io::AsyncWrite::poll_write(Pin::new(&mut self.get_mut().0), cx, buf)
-    }
-
-    #[inline]
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        futures_io::AsyncWrite::poll_flush(Pin::new(&mut self.get_mut().0), cx)
-    }
-
-    #[inline]
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        futures_io::AsyncWrite::poll_close(Pin::new(&mut self.get_mut().0), cx)
-    }
-}
+pub use moirai_async::io::compat::{ToFuturesIo, ToMoiraiIo};
 
 /// A negotiated client-side TLS stream over a Moirai async socket `S`.
 ///

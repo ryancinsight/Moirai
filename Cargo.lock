@@ -1207,10 +1207,11 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "criterion",
  "futures",
+ "futures-io",
  "libc",
  "loom",
  "mnemosyne-memory",
@@ -1328,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.12.1"
+version = "0.12.3"
 dependencies = [
  "http",
  "httparse",
@@ -1374,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-pal"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -1509,9 +1510,8 @@ dependencies = [
 
 [[package]]
 name = "moirai-tls"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
- "futures-io",
  "futures-rustls",
  "moirai-async",
  "moirai-crypto",

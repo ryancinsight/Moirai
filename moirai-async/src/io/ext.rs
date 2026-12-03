@@ -1,5 +1,5 @@
-use std::future::Future;
-use std::io;
+use std::future::{Future, poll_fn};
+use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -97,6 +97,37 @@ pub trait AsyncWriteExt: AsyncWrite {
             buf,
             written: 0,
         }
+    }
+
+    /// Write all slices in order without concatenating them.
+    ///
+    /// The future may modify the slices and write a prefix before returning an
+    /// error or being dropped, just as a partial write can precede an error
+    /// from [`Self::write_all`].
+    fn write_all_vectored<'a>(
+        &'a mut self,
+        mut bufs: &'a mut [IoSlice<'_>],
+    ) -> impl Future<Output = io::Result<()>> + 'a
+    where
+        Self: Unpin,
+    {
+        poll_fn(move |cx| {
+            IoSlice::advance_slices(&mut bufs, 0);
+            while !bufs.is_empty() {
+                match std::task::ready!(Pin::new(&mut *self).poll_write_vectored(cx, bufs)) {
+                    Ok(0) => {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::WriteZero,
+                            "failed to write all vectored buffers",
+                        )));
+                    }
+                    Ok(n) => IoSlice::advance_slices(&mut bufs, n),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) => return Poll::Ready(Err(error)),
+                }
+            }
+            Poll::Ready(Ok(()))
+        })
     }
 
     /// Flush pending writes asynchronously.

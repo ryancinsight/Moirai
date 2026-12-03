@@ -6,10 +6,11 @@ mod close;
 pub use close::WebSocketPeerClosed;
 use close::{parse_close_payload, protocol_error};
 
-use moirai_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use moirai_async::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use moirai_async::timer::timeout;
 
 use crate::upgrade::WebSocketConfig;
+use crate::wire::write_head_and_body;
 
 const FIN: u8 = 0x80;
 const RSV_MASK: u8 = 0x70;
@@ -19,6 +20,7 @@ const CLOSE: u8 = 0x8;
 const PING: u8 = 0x9;
 const PONG: u8 = 0xa;
 const BINARY: u8 = 0x2;
+const MAX_CONTROL_PAYLOAD: usize = 125;
 
 /// A bounded, message-oriented RFC 6455 stream.
 pub struct WebSocketStream<S> {
@@ -109,21 +111,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocketStream<S> {
         if self.closed {
             return Ok(());
         }
-        if reason.len() > 123 || std::str::from_utf8(reason).is_err() {
+        if reason.len() > MAX_CONTROL_PAYLOAD.saturating_sub(2)
+            || std::str::from_utf8(reason).is_err()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "WebSocket close reason must be valid UTF-8 and at most 123 bytes",
             ));
         }
-        let capacity = reason.len().checked_add(2).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "close reason is too large")
-        })?;
-        let mut payload = Vec::with_capacity(capacity);
-        payload.extend_from_slice(&code.to_be_bytes());
-        payload.extend_from_slice(reason);
-        parse_close_payload(&payload)?;
+        let mut payload = [0; MAX_CONTROL_PAYLOAD];
+        let (status, tail) = payload.split_at_mut(2);
+        status.copy_from_slice(&code.to_be_bytes());
+        tail.split_at_mut(reason.len()).0.copy_from_slice(reason);
+        let payload = payload.split_at(reason.len().saturating_add(2)).0;
+        parse_close_payload(payload)?;
         let timeout_duration = self.config.frame_timeout;
-        let result = match timeout(timeout_duration, self.send_frame(CLOSE, &payload)).await {
+        let result = match timeout(timeout_duration, self.send_frame(CLOSE, payload)).await {
             Ok(result) => result,
             Err(_) => Err(timed_out("WebSocket close send")),
         };
@@ -154,7 +157,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocketStream<S> {
             }
             let control = opcode >= CLOSE;
             if control {
-                if !final_frame || payload_length > 125 {
+                if !final_frame || payload_length > MAX_CONTROL_PAYLOAD {
                     return Err(protocol_error("WebSocket control frame is invalid"));
                 }
             } else if !final_frame {
@@ -179,25 +182,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocketStream<S> {
                         "WebSocket message exceeds configured byte bound",
                     ));
                 }
-                return self.read_payload(payload_length, mask).await;
+                let mut payload = vec![0; payload_length];
+                self.read_masked_payload(&mut payload, mask).await?;
+                return Ok(payload);
             }
-            if opcode == PING {
-                let payload = self.read_payload(payload_length, mask).await?;
-                self.send_frame(PONG, &payload).await?;
-                continue;
+            let mut control_payload = [0; MAX_CONTROL_PAYLOAD];
+            let payload = control_payload.split_at_mut(payload_length).0;
+            self.read_masked_payload(payload, mask).await?;
+            match opcode {
+                PING => self.send_frame(PONG, payload).await?,
+                PONG => {}
+                CLOSE => {
+                    let peer_close = WebSocketPeerClosed::from(parse_close_payload(payload)?);
+                    self.closed = true;
+                    self.send_frame(CLOSE, payload).await?;
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, peer_close));
+                }
+                _ => return Err(protocol_error("WebSocket frame opcode is not supported")),
             }
-            if opcode == PONG {
-                let _ = self.read_payload(payload_length, mask).await?;
-                continue;
-            }
-            if opcode == CLOSE {
-                let payload = self.read_payload(payload_length, mask).await?;
-                let peer_close = WebSocketPeerClosed::from(parse_close_payload(&payload)?);
-                self.closed = true;
-                self.send_frame(CLOSE, &payload).await?;
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, peer_close));
-            }
-            return Err(protocol_error("WebSocket frame opcode is not supported"));
         }
     }
 
@@ -235,13 +237,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocketStream<S> {
         Ok(mask)
     }
 
-    async fn read_payload(&mut self, length: usize, mask: [u8; 4]) -> io::Result<Vec<u8>> {
-        let mut payload = vec![0u8; length];
-        self.read_exact(&mut payload).await?;
+    async fn read_masked_payload(&mut self, payload: &mut [u8], mask: [u8; 4]) -> io::Result<()> {
+        self.read_exact(payload).await?;
         for (byte, mask_byte) in payload.iter_mut().zip(mask.iter().cycle()) {
             *byte ^= *mask_byte;
         }
-        Ok(payload)
+        Ok(())
     }
 
     async fn read_exact(&mut self, output: &mut [u8]) -> io::Result<()> {
@@ -260,7 +261,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocketStream<S> {
                 .get_mut(..from_prefix)
                 .ok_or_else(|| io::Error::other("WebSocket output bounds are inconsistent"))?;
             destination.copy_from_slice(source);
-            self.prefix_position = end;
+            if end == self.prefix.len() {
+                self.prefix = Vec::new();
+                self.prefix_position = 0;
+            } else {
+                self.prefix_position = end;
+            }
         }
         let mut filled = from_prefix;
         while filled < output.len() {
@@ -282,31 +288,34 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocketStream<S> {
     }
 
     async fn send_frame(&mut self, opcode: u8, payload: &[u8]) -> io::Result<()> {
-        let capacity = payload
-            .len()
-            .checked_add(10)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "message is too large"))?;
-        let mut frame = Vec::with_capacity(capacity);
-        frame.push(FIN | opcode);
-        match payload.len() {
-            length @ 0..=125 => frame.push(u8::try_from(length).expect("invariant: length <= 125")),
+        let mut header = [0; 10];
+        let [first, length_code, extended @ ..] = &mut header;
+        *first = FIN | opcode;
+        let header_len = match payload.len() {
+            length @ 0..=125 => {
+                *length_code = u8::try_from(length).expect("invariant: length <= 125");
+                2
+            }
             length @ 126..=65_535 => {
-                frame.push(126);
+                *length_code = 126;
                 let length =
                     u16::try_from(length).expect("invariant: extended WebSocket length fits u16");
-                frame.extend_from_slice(&length.to_be_bytes());
+                extended
+                    .split_at_mut(2)
+                    .0
+                    .copy_from_slice(&length.to_be_bytes());
+                4
             }
             length => {
-                frame.push(127);
+                *length_code = 127;
                 let length = u64::try_from(length).map_err(|_| {
                     io::Error::new(io::ErrorKind::InvalidInput, "message is too large")
                 })?;
-                frame.extend_from_slice(&length.to_be_bytes());
+                extended.copy_from_slice(&length.to_be_bytes());
+                10
             }
-        }
-        frame.extend_from_slice(payload);
-        self.stream.write_all(&frame).await?;
-        self.stream.flush().await
+        };
+        write_head_and_body(&mut self.stream, header.split_at(header_len).0, payload).await
     }
 
     #[cfg(test)]
