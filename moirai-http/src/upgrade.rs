@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use moirai_async::io::AsyncWriteExt;
 use moirai_async::timer::timeout;
-use moirai_crypto::{base64_decode, base64_encode, sha1};
+use moirai_crypto::{Sha1, base64_decode, base64_encode};
 
 use crate::request::{HttpRequestHead, read_request_head};
 use crate::websocket::WebSocketStream;
@@ -216,10 +216,10 @@ fn validate_upgrade(request: &HttpRequestHead) -> io::Result<&str> {
 }
 
 fn websocket_accept_key(key: &str) -> String {
-    let mut input = Vec::with_capacity(key.len());
-    input.extend_from_slice(key.as_bytes());
-    input.extend_from_slice(WEBSOCKET_GUID);
-    base64_encode(&sha1(&input))
+    let mut digest = Sha1::new();
+    digest.update(key.as_bytes());
+    digest.update(WEBSOCKET_GUID);
+    base64_encode(&digest.finalize())
 }
 
 fn invalid_upgrade(message: &str) -> io::Error {

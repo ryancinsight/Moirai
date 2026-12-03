@@ -57,3 +57,13 @@ fn accepts_high_bit_and_noncanonical_aliases() {
     assert_eq!(scalar_mult(&alice, high_bit), expected);
     assert_eq!(scalar_mult(&alice, noncanonical), expected);
 }
+
+#[test]
+fn ignores_the_scalar_bits_overwritten_by_clamping() {
+    let scalar = bytes(ALICE);
+    let peer = scalar_mult(&bytes(BOB), BASEPOINT);
+    let mut alias = scalar;
+    alias[0] ^= 0b0000_0111;
+    alias[31] ^= 0b1100_0000;
+    assert_eq!(scalar_mult(&alias, peer), scalar_mult(&scalar, peer));
+}

@@ -63,17 +63,15 @@ impl Sha1 {
             self.buffer[self.buffered..self.buffered + copied].copy_from_slice(&input[..copied]);
             self.buffered += copied;
             input = &input[copied..];
-            if self.buffered == 64 {
-                let block = self.buffer;
-                self.process_block(&block);
-                self.buffered = 0;
+            if self.buffered < 64 {
+                return;
             }
+            Self::process_block(&mut self.state, &self.buffer);
         }
-        let mut blocks = input.chunks_exact(64);
-        for block in &mut blocks {
-            self.process_block(block);
+        let (blocks, remainder) = input.as_chunks::<64>();
+        for block in blocks {
+            Self::process_block(&mut self.state, block);
         }
-        let remainder = blocks.remainder();
         self.buffer[..remainder.len()].copy_from_slice(remainder);
         self.buffered = remainder.len();
     }
@@ -86,14 +84,12 @@ impl Sha1 {
         self.buffered += 1;
         if self.buffered > 56 {
             self.buffer[self.buffered..].fill(0);
-            let block = self.buffer;
-            self.process_block(&block);
+            Self::process_block(&mut self.state, &self.buffer);
             self.buffered = 0;
         }
         self.buffer[self.buffered..56].fill(0);
         self.buffer[56..].copy_from_slice(&bit_length.to_be_bytes());
-        let block = self.buffer;
-        self.process_block(&block);
+        Self::process_block(&mut self.state, &self.buffer);
 
         let mut output = [0u8; 20];
         for (chunk, word) in output.chunks_exact_mut(4).zip(self.state) {
@@ -102,22 +98,21 @@ impl Sha1 {
         output
     }
 
-    fn process_block(&mut self, block: &[u8]) {
-        let mut words = [0u32; 80];
-        for (index, chunk) in block.chunks_exact(4).enumerate() {
-            let bytes: [u8; 4] = chunk
-                .try_into()
-                .expect("invariant: chunks_exact yields four-byte words");
-            words[index] = u32::from_be_bytes(bytes);
-        }
-        for index in 16..80 {
-            words[index] =
-                (words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16])
+    fn process_block(state: &mut [u32; 5], block: &[u8; 64]) {
+        let (encoded, _) = block.as_chunks::<4>();
+        let mut words: [u32; 16] = std::array::from_fn(|i| u32::from_be_bytes(encoded[i]));
+        let [mut a, mut b, mut c, mut d, mut e] = *state;
+        for index in 0..80 {
+            // Keep only the previous 16 schedule words. The oldest word
+            // occupies the slot where the new word will be written.
+            let slot = index & 15;
+            if index >= 16 {
+                words[slot] = (words[(index - 3) & 15]
+                    ^ words[(index - 8) & 15]
+                    ^ words[(index - 14) & 15]
+                    ^ words[slot])
                     .rotate_left(1);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e] = self.state;
-        for (index, word) in words.into_iter().enumerate() {
+            }
             let (function, constant) = match index {
                 0..=19 => ((b & c) | ((!b) & d), 0x5a82_7999),
                 20..=39 => (b ^ c ^ d, 0x6ed9_eba1),
@@ -129,18 +124,16 @@ impl Sha1 {
                 .wrapping_add(function)
                 .wrapping_add(e)
                 .wrapping_add(constant)
-                .wrapping_add(word);
+                .wrapping_add(words[slot]);
             e = d;
             d = c;
             c = b.rotate_left(30);
             b = a;
             a = next;
         }
-        self.state[0] = self.state[0].wrapping_add(a);
-        self.state[1] = self.state[1].wrapping_add(b);
-        self.state[2] = self.state[2].wrapping_add(c);
-        self.state[3] = self.state[3].wrapping_add(d);
-        self.state[4] = self.state[4].wrapping_add(e);
+        for (state, word) in state.iter_mut().zip([a, b, c, d, e]) {
+            *state = state.wrapping_add(word);
+        }
     }
 }
 
@@ -155,27 +148,34 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
 /// Encodes bytes as standard RFC 4648 Base64 with padding.
 #[must_use]
 pub fn base64_encode(data: &[u8]) -> String {
-    let mut output = String::new();
-    for chunk in data.chunks(3) {
-        let first = chunk[0];
-        let second = chunk.get(1).copied().unwrap_or(0);
-        let third = chunk.get(2).copied().unwrap_or(0);
-        output.push(char::from(BASE64_ALPHABET[usize::from(first >> 2)]));
-        output.push(char::from(
-            BASE64_ALPHABET[usize::from(((first & 0x03) << 4) | (second >> 4))],
-        ));
-        output.push(if chunk.len() > 1 {
-            char::from(BASE64_ALPHABET[usize::from(((second & 0x0f) << 2) | (third >> 6))])
-        } else {
-            '='
-        });
-        output.push(if chunk.len() > 2 {
-            char::from(BASE64_ALPHABET[usize::from(third & 0x3f)])
-        } else {
-            '='
-        });
+    let mut output = Vec::with_capacity(data.len().div_ceil(3) * 4);
+    let (triplets, remainder) = data.as_chunks::<3>();
+    for &triplet in triplets {
+        output.extend_from_slice(&base64_triplet(triplet));
     }
-    output
+    match remainder {
+        [first, second] => {
+            let mut encoded = base64_triplet([*first, *second, 0]);
+            encoded[3] = b'=';
+            output.extend_from_slice(&encoded);
+        }
+        [first] => {
+            let mut encoded = base64_triplet([*first, 0, 0]);
+            encoded[2..].fill(b'=');
+            output.extend_from_slice(&encoded);
+        }
+        _ => {}
+    }
+    String::from_utf8(output).expect("Base64 alphabet and padding are ASCII")
+}
+
+fn base64_triplet([first, second, third]: [u8; 3]) -> [u8; 4] {
+    [
+        BASE64_ALPHABET[usize::from(first >> 2)],
+        BASE64_ALPHABET[usize::from(((first & 0x03) << 4) | (second >> 4))],
+        BASE64_ALPHABET[usize::from(((second & 0x0f) << 2) | (third >> 6))],
+        BASE64_ALPHABET[usize::from(third & 0x3f)],
+    ]
 }
 
 /// Decodes padded standard RFC 4648 Base64.
@@ -393,6 +393,16 @@ mod tests {
                 state.update(&input[..split]);
                 state.update(&input[split..]);
                 assert_eq!(state.finalize(), sha256(&input));
+
+                let mut state = Sha1::new();
+                state.update(&input[..split]);
+                state.update(b"");
+                state.update(&input[split..]);
+                assert_eq!(
+                    state.finalize(),
+                    sha1(&input),
+                    "length {length}, split {split}"
+                );
             }
         }
     }

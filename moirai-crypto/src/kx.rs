@@ -36,7 +36,7 @@ impl SupportedKxGroup for X25519 {
 impl SupportedKxGroup for P256 {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
         let secret = p256::ecdh::EphemeralSecret::generate();
-        let pub_key = secret.public_key().to_sec1_point(false).as_bytes().to_vec();
+        let pub_key = secret.public_key().to_sec1_point(false);
         Ok(Box::new(P256KeyExchange { secret, pub_key }))
     }
 
@@ -74,7 +74,7 @@ impl ActiveKeyExchange for X25519KeyExchange {
 
 struct P256KeyExchange {
     secret: p256::ecdh::EphemeralSecret,
-    pub_key: Vec<u8>,
+    pub_key: p256::Sec1Point,
 }
 
 impl ActiveKeyExchange for P256KeyExchange {
@@ -86,7 +86,7 @@ impl ActiveKeyExchange for P256KeyExchange {
     }
 
     fn pub_key(&self) -> &[u8] {
-        &self.pub_key
+        self.pub_key.as_bytes()
     }
 
     fn group(&self) -> NamedGroup {
@@ -97,6 +97,19 @@ impl ActiveKeyExchange for P256KeyExchange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn p256_exchanges_uncompressed_sec1_points() {
+        let alice = P256.start().unwrap();
+        let bob = P256.start().unwrap();
+        let alice_public: [u8; 65] = alice.pub_key().try_into().unwrap();
+        let bob_public: [u8; 65] = bob.pub_key().try_into().unwrap();
+        assert_eq!(alice_public[0], 0x04);
+        assert_eq!(bob_public[0], 0x04);
+        let alice_shared = alice.complete(&bob_public).unwrap();
+        let bob_shared = bob.complete(&alice_public).unwrap();
+        assert_eq!(alice_shared.secret_bytes(), bob_shared.secret_bytes());
+    }
 
     #[test]
     fn x25519_rejects_wrong_lengths_and_noncontributory_points() {

@@ -14,7 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and removing the unused Ed25519 dependency. The provider still negotiates
   X25519 with existing TLS peers.
 - [patch] Refresh the workspace and fuzz lockfiles to use `pin-project-lite`
-  0.2.18 after 0.2.17 was yanked.
+  0.2.19 after 0.2.17 and 0.2.18 were yanked.
+- [patch] Retain partial blocks across short and empty updates to streaming
+  SHA-1.
+
+### Changed
+
+- [patch] Reduce X25519 ladder work at the fixed scalar bits and reuse swap
+  storage. Keep P-256 public points inline and borrow the RSA key during signing.
+- [patch] Use a 16-word SHA-1 schedule, reserve the exact Base64 output length,
+  and stream the WebSocket upgrade digest without a concatenation buffer.
 
 ## moirai-crypto 0.12.1 — 2026-11-22
 
