@@ -17,6 +17,7 @@ pub mod fs;
 pub mod io;
 #[cfg(any(unix, windows))]
 pub mod net;
+mod pin;
 pub mod sync;
 pub mod timer;
 
