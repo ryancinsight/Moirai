@@ -22,6 +22,7 @@ pub mod request;
 pub mod server;
 pub mod upgrade;
 pub mod websocket;
+mod wire;
 
 pub use client::HttpClient;
 pub use codec::Response;

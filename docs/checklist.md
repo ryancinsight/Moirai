@@ -16,6 +16,15 @@ and unowned risk in [`../gap_audit.md`](../gap_audit.md).
   `moirai-async 0.12.1`, `moirai-tls 0.12.2`, and `moirai-http 0.12.2`.
   TLS enables `futures-io-compat` in Async and retains its adapter exports.
   HTTP also requires `moirai-crypto 0.12.2`.
+- [patch] `moirai-http 0.12.3` reuses response ingress storage and keeps the
+  vectored transport dependency floors. Check fixed-length, chunked, and
+  EOF-delimited responses at and above the configured wire-byte limit.
+- [patch] The same HTTP release shares vectored writes among requests,
+  responses, and WebSocket frames. Check wire lengths, partial writes,
+  control frames, and HEAD response body suppression.
+- [patch] Server ingress shares bounded body-window reads with the response
+  decoder. Check fragmented uploads, premature EOF, prefetched byte bounds,
+  and request-head delimiters split across reads.
 
 - [x] [patch] Fourteen real Chrome contracts, strict WASM/Windows compilation, and 1,310 native workspace tests.
 - [x] [patch] Checked native method admission, registration compensation and exact callback lifetime.
