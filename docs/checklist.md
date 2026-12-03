@@ -25,6 +25,9 @@ and unowned risk in [`../gap_audit.md`](../gap_audit.md).
 - [patch] Server ingress shares bounded body-window reads with the response
   decoder. Check fragmented uploads, premature EOF, prefetched byte bounds,
   and request-head delimiters split across reads.
+- [patch] `moirai-http 0.12.4` preflights server response size and writes
+  the head into one allocation. Verify exact wire bytes at the inclusive
+  limit, one-byte-over rejection, and HEAD response body suppression.
 
 - [x] [patch] Fourteen real Chrome contracts, strict WASM/Windows compilation, and 1,310 native workspace tests.
 - [x] [patch] Checked native method admission, registration compensation and exact callback lifetime.

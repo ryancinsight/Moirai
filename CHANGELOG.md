@@ -5,6 +5,15 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-http 0.12.4 — Unreleased
+
+### Changed
+
+- [patch] Size the server response head and validate the total wire budget
+  before allocating. Encode status and length directly into one header buffer.
+- [patch] Share HTTP field formatting and validation. Check response framing
+  names case-insensitively without allocating a lowercase copy.
+
 ## moirai-http 0.12.3 — Unreleased
 
 ### Changed

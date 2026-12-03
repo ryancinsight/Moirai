@@ -110,13 +110,6 @@ impl HttpConnection<AwaitingResponse> {
             ));
         }
         let head = encode_response_head(&response, config.max_response_bytes)?;
-        let total_size = head
-            .len()
-            .checked_add(response.body.len())
-            .ok_or_else(|| invalid_data("HTTP response size overflows its bound"))?;
-        if total_size > config.max_response_bytes {
-            return Err(invalid_data("HTTP response exceeds configured byte bound"));
-        }
 
         let body = if state.suppress_body {
             &[][..]

@@ -1,8 +1,53 @@
-use std::io::{self, IoSlice};
+use std::io::{self, IoSlice, Write as _};
 
 use moirai_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub(crate) const READ_BLOCK_BYTES: usize = 8192;
+pub(crate) const CRLF: &[u8] = b"\r\n";
+
+const FIELD_SEPARATOR: &[u8] = b": ";
+const CONTENT_LENGTH: &str = "Content-Length";
+
+pub(crate) fn field_line_len(name: &str, value_len: usize) -> Option<usize> {
+    name.len()
+        .checked_add(FIELD_SEPARATOR.len())?
+        .checked_add(value_len)?
+        .checked_add(CRLF.len())
+}
+
+pub(crate) fn append_field(head: &mut Vec<u8>, name: &str, value: &str) {
+    head.extend_from_slice(name.as_bytes());
+    head.extend_from_slice(FIELD_SEPARATOR);
+    head.extend_from_slice(value.as_bytes());
+    head.extend_from_slice(CRLF);
+}
+
+pub(crate) fn content_length_line_len(len: usize) -> usize {
+    let digits = len.checked_ilog10().map_or(1, |log| log.saturating_add(1));
+    let digits = usize::try_from(digits).expect("a usize decimal width fits usize");
+    field_line_len(CONTENT_LENGTH, digits).expect("a Content-Length field fits usize")
+}
+
+pub(crate) fn append_content_length(head: &mut Vec<u8>, len: usize) -> io::Result<()> {
+    head.extend_from_slice(CONTENT_LENGTH.as_bytes());
+    head.extend_from_slice(FIELD_SEPARATOR);
+    write!(head, "{len}")?;
+    head.extend_from_slice(CRLF);
+    Ok(())
+}
+
+pub(crate) fn is_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+}
+
+pub(crate) fn valid_field_value(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| byte == b'\t' || byte >= 0x20 && byte != 0x7f)
+}
 
 /// Extend the output by exactly `len` bytes, consuming prefetched bytes first.
 /// Grow geometrically as the output fills, up to the caller's admitted capacity.

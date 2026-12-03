@@ -1,11 +1,11 @@
 //! HTTP/1.1 request serialization and response parsing (status line, headers,
 //! and body framing: Content-Length, chunked transfer-encoding, or EOF-delimited).
 
-use std::io::{self, Write as _};
+use std::io;
 
 use moirai_async::io::{AsyncReadExt, AsyncWrite};
 
-use crate::wire::write_head_and_body;
+use crate::wire::{CRLF, append_content_length, append_field, write_head_and_body};
 
 mod response_buffer;
 use response_buffer::{ResponseBuffer, eof};
@@ -63,22 +63,17 @@ pub async fn write_request<S: AsyncWrite + Unpin>(
 
     let has = |n: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(n));
     if !has("host") {
-        req.extend_from_slice(b"Host: ");
-        req.extend_from_slice(host.as_bytes());
-        req.extend_from_slice(b"\r\n");
+        append_field(&mut req, "Host", host);
     }
     for (k, v) in headers {
-        req.extend_from_slice(k.as_bytes());
-        req.extend_from_slice(b": ");
-        req.extend_from_slice(v.as_bytes());
-        req.extend_from_slice(b"\r\n");
+        append_field(&mut req, k, v);
     }
     if let Some(b) = body
         && !has("content-length")
     {
-        write!(&mut req, "Content-Length: {}\r\n", b.len())?;
+        append_content_length(&mut req, b.len())?;
     }
-    req.extend_from_slice(b"\r\n");
+    req.extend_from_slice(CRLF);
     write_head_and_body(stream, &req, body.unwrap_or_default()).await
 }
 
