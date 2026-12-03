@@ -4,6 +4,8 @@ use std::io;
 
 use moirai_async::io::AsyncReadExt;
 
+use crate::wire::{is_token, valid_field_value};
+
 pub(crate) const MAX_HEADER_SLOTS: usize = 128;
 
 /// A validated HTTP request line and header block.
@@ -177,10 +179,7 @@ fn parse_request_head(
         validate_header_name(header.name)?;
         let value = std::str::from_utf8(header.value)
             .map_err(|_| invalid_request("HTTP header value is not ASCII UTF-8"))?;
-        if value
-            .bytes()
-            .any(|byte| byte < 0x20 && byte != b'\t' || byte == 0x7f)
-        {
+        if !valid_field_value(value) {
             return Err(invalid_request("HTTP header value contains a control byte"));
         }
         let name = header.name.to_ascii_lowercase();
@@ -202,11 +201,7 @@ fn parse_request_head(
 }
 
 fn validate_token(value: &str, what: &str) -> io::Result<()> {
-    if value.is_empty()
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
-    {
+    if !is_token(value) {
         return Err(invalid_request(what));
     }
     Ok(())
