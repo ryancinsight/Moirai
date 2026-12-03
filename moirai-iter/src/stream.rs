@@ -88,11 +88,11 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use futures_channel::oneshot;
 use futures_core::Stream;
 use futures_util::StreamExt;
 use futures_util::future::Either;
 use moirai_core::executor::TaskSpawner;
+use moirai_utils::oneshot;
 
 mod slots;
 
@@ -112,14 +112,12 @@ impl<R> Future for ScheduledItem<R> {
     type Output = R;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<R> {
-        // `oneshot::Receiver` is `Unpin`, so `ScheduledItem` is too — poll the
-        // receiver directly.
-        match Pin::new(&mut self.get_mut().rx).poll(cx) {
+        match self.get_mut().rx.poll_recv(cx) {
             Poll::Ready(Ok(value)) => Poll::Ready(value),
             // Cancellation means the spawned task's sender was dropped without
             // sending: the runtime shut down before running it, or the item
             // future panicked (the spawn layer caught it). Surface it.
-            Poll::Ready(Err(oneshot::Canceled)) => panic!(
+            Poll::Ready(Err(())) => panic!(
                 "concurrent-stream item dropped before completing (runtime shut down or item panicked)"
             ),
             Poll::Pending => Poll::Pending,

@@ -164,3 +164,11 @@ fn concurrent_for_each_visits_every_item_exactly_once() {
 
     assert_eq!(count.load(Ordering::Relaxed), 150);
 }
+
+#[test]
+#[should_panic(expected = "concurrent-stream item dropped before completing")]
+fn scheduled_item_surfaces_cancellation() {
+    let (sender, rx) = moirai_utils::oneshot::channel::<u32>();
+    drop(sender);
+    let _ = moirai_executor::block_on(super::ScheduledItem { rx });
+}
