@@ -5,6 +5,21 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-http 0.12.3 — Unreleased
+
+### Changed
+
+- [patch] Decode fixed-length and chunked responses into the output buffer
+  through bounded reads. Reclaim consumed framing storage and reuse the
+  receive buffer for larger EOF-delimited bodies.
+- [patch] Read chunk metadata in place and compare response header names
+  without allocating lowercase copies during lookup.
+
+### Fixed
+
+- [patch] Accept EOF-delimited bodies at the exact response wire-byte limit.
+  Headers, chunk delimiters and trailers count against the same limit.
+
 ## moirai-pal 0.12.1, moirai-async 0.12.1, moirai-tls 0.12.2, and moirai-http 0.12.2 — Unreleased
 
 ### Added
