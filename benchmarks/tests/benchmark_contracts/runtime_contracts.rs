@@ -1,24 +1,39 @@
 #[test]
 fn timeout_combinator_stores_future_inline() {
-    let source = read_benchmark("../moirai-async/src/timer.rs");
+    let timeout = read_benchmark("../moirai-async/src/timer/timeout.rs");
+    let projection = read_benchmark("../moirai-async/src/pin.rs");
 
     for required in [
+        "pin_future!",
         "pub struct Timeout<F>",
+        "#[pin]",
         "future: F",
-        "future,",
-        "Pin::new_unchecked(&mut this.future)",
-        "preserves support for",
+        "let (future, delay) = self.project()",
+        "projects_address_sensitive_future_across_polls_and_drop",
     ] {
         assert!(
-            source.contains(required),
-            "timeout combinator must retain inline generic future storage through {required}"
+            timeout.contains(required),
+            "timeout must retain the inline projection contract through {required}"
+        );
+    }
+    for required in [
+        "$future: $future_ty",
+        "Pin::new_unchecked(&mut this.$future)",
+    ] {
+        assert!(
+            projection.contains(required),
+            "the projection must borrow the inline generic field through {required}"
         );
     }
 
-    for prohibited in ["future: Pin<Box<F>>", "Box::pin(future)"] {
+    for prohibited in [
+        "future: Pin<Box<F>>",
+        "Box::pin(future)",
+        "Box::pin(this.$future)",
+    ] {
         assert!(
-            !source.contains(prohibited),
-            "timeout combinator must not reintroduce heap-pinned generic future storage through {prohibited}"
+            !timeout.contains(prohibited) && !projection.contains(prohibited),
+            "timeout projection must keep generic future storage inline, found {prohibited}"
         );
     }
 }
@@ -197,9 +212,7 @@ fn saturated_admission_benchmark_compares_bounded_rejection_paths() {
 
 #[test]
 fn local_queue_capacity_benchmark_preserves_payload_and_workloads() {
-    let source = read_benchmark(
-        "benches/thread_schedule_comparison/local_queue_capacity.rs",
-    );
+    let source = read_benchmark("benches/thread_schedule_comparison/local_queue_capacity.rs");
     let source = source.split_whitespace().collect::<String>();
 
     for required in [
@@ -223,8 +236,7 @@ fn local_queue_capacity_benchmark_preserves_payload_and_workloads() {
 #[test]
 fn indexed_reduce_uses_worker_plus_caller_lane() {
     let worker = read_benchmark("../moirai-executor/src/schedule/runtime/worker.rs");
-    let indexed =
-        read_benchmark("../moirai-executor/src/schedule/runtime/worker/indexed.rs");
+    let indexed = read_benchmark("../moirai-executor/src/schedule/runtime/worker/indexed.rs");
 
     assert!(
         worker.contains("mod indexed;"),

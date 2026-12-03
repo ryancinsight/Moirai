@@ -5,6 +5,45 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-http 0.12.3 — Unreleased
+
+### Changed
+
+- [patch] Decode fixed-length and chunked responses into the output buffer
+  through bounded reads. Reclaim consumed framing storage and reuse the
+  receive buffer for larger EOF-delimited bodies.
+- [patch] Read chunk metadata in place and compare response header names
+  without allocating lowercase copies during lookup.
+- [patch] Share vectored writes across HTTP requests, server responses, and
+  WebSocket frames. WebSocket sends borrow their payload and use inline
+  storage for frame headers and control payloads. Receive drops prefetched
+  upgrade storage once its last byte is consumed.
+- [patch] Server requests reuse their prefetched body and share incremental,
+  bounded reads with the response decoder. Request headers scan only new
+  bytes across fragments and look up names without a temporary allocation.
+
+### Fixed
+
+- [patch] Accept EOF-delimited bodies at the exact response wire-byte limit.
+  Headers, chunk delimiters and trailers count against the same limit.
+
+## moirai-pal 0.12.1, moirai-async 0.12.1, moirai-tls 0.12.2, and moirai-http 0.12.2 — Unreleased
+
+### Added
+
+- [patch] Native TCP supports vectored writes through the existing readiness
+  registration. Moirai async writers can drain borrowed slices with
+  `write_all_vectored`, including partial writes across slice boundaries.
+
+### Changed
+
+- [patch] The optional `futures-io-compat` feature in `moirai-async` owns the
+  transparent, generic I/O adapters used by TLS. TLS re-exports the existing
+  adapter names. Both directions forward vectored writes and buffered reads.
+- [patch] HTTP/1.1 uploads send the serialized header and borrowed body
+  separately, eliminating the body-sized request buffer and intermediate
+  header string allocations.
+
 ## moirai-crypto 0.12.2, moirai-tls 0.12.1, and moirai-http 0.12.1 — Unreleased
 
 ### Fixed
