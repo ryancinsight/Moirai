@@ -76,6 +76,7 @@ embedded_sources![
     "../moirai-async/src/sync/rwlock.rs",
     "../moirai-async/src/sync/semaphore.rs",
     "../moirai-async/src/sync/watch.rs",
+    "../moirai-async/src/pin.rs",
     "../moirai-async/src/timer/delay.rs",
     "../moirai-async/src/timer/driver.rs",
     "../moirai-async/src/timer/interval.rs",
