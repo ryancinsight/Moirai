@@ -2,7 +2,8 @@
 fn async_io_extension_futures_are_zero_copy_and_value_semantic() {
     let io_source = read_benchmark("../moirai-async/src/io.rs");
     let io_tests = read_benchmark("../moirai-async/src/io/tests.rs");
-    let compat_tests = read_benchmark("../moirai-async/src/io/compat/tests.rs");
+    let compat_tests = read_benchmark("../moirai-async/src/io/compat/tests.rs")
+        + &read_benchmark("../moirai-async/src/io/compat/tests/wakers.rs");
     let buffered_tests = read_benchmark("../moirai-async/src/io/compat/tests/buffered.rs");
     let vectored_tests = read_benchmark("../moirai-async/src/io/compat/tests/vectored.rs");
     let tcp_benchmark = read_benchmark("benches/async_tcp_comparison.rs");
