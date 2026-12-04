@@ -89,13 +89,11 @@ fn redirect_headers_remove_destination_and_connection_specific_fields() {
         ("X-Private", "drop"),
         ("X-Test", "keep"),
     ];
+    let mut same_origin = RedirectHeaders::new(&headers);
+    same_origin.follow(false, false);
     assert_eq!(
-        forwarded_headers(&headers, true, true),
-        vec![("X-Test", "keep")]
-    );
-    assert_eq!(
-        forwarded_headers(&headers, false, false),
-        vec![
+        same_origin.as_slice(),
+        &[
             ("Authorization", "secret"),
             ("Cookie", "session"),
             ("Content-Type", "text/plain"),
@@ -103,6 +101,50 @@ fn redirect_headers_remove_destination_and_connection_specific_fields() {
             ("X-Test", "keep"),
         ]
     );
+    same_origin.follow(true, true);
+    assert_eq!(same_origin.as_slice(), &[("X-Test", "keep")]);
+
+    let mut cross_origin = RedirectHeaders::new(&headers);
+    cross_origin.follow(true, true);
+    assert_eq!(cross_origin.as_slice(), same_origin.as_slice());
+}
+
+#[test]
+fn redirects_borrow_unchanged_fields_and_reuse_filtered_storage() {
+    let original = [
+        ("X-Test", "one"),
+        ("Authorization", "secret"),
+        ("Content-Type", "text/plain"),
+    ];
+    let mut headers = RedirectHeaders::new(&original);
+    headers.follow(false, false);
+    assert!(std::ptr::eq(headers.as_slice(), original.as_slice()));
+    headers.follow(true, false);
+    let address = headers.as_slice().as_ptr();
+    assert_eq!(
+        headers.as_slice(),
+        &[("X-Test", "one"), ("Content-Type", "text/plain")]
+    );
+    headers.follow(false, true);
+    headers.follow(false, false);
+    assert_eq!(headers.as_slice(), &[("X-Test", "one")]);
+    assert_eq!(headers.as_slice().as_ptr(), address);
+}
+
+#[test]
+fn redirect_preserves_nominated_field_removal_across_hops() {
+    let original = [
+        ("Connection", "a, b, c, d"),
+        ("connection", "e, F "),
+        ("e", "nomination from overflow"),
+        ("f", "mixed case"),
+        ("X-Keep", "one"),
+        ("X-Keep", "two"),
+    ];
+    let mut headers = RedirectHeaders::new(&original);
+    headers.follow(false, false);
+    headers.follow(true, true);
+    assert_eq!(headers.as_slice(), &[("X-Keep", "one"), ("X-Keep", "two")]);
 }
 
 #[test]

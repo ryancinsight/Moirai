@@ -35,6 +35,9 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 - [patch] `moirai-http 0.12.6` keeps one validated URI per redirect hop.
   Verify relative and absolute targets, default-port equivalence, fragment
   removal, method changes, and header filtering across origins.
+- [patch] The same release borrows unchanged redirect fields and reuses a
+  filtered buffer. Verify repeated Connection fields, preservation of field
+  order, and removal of credentials and body headers across successive hops.
 
 - [x] [patch] Fourteen real Chrome contracts, strict WASM/Windows compilation, and 1,310 native workspace tests.
 - [x] [patch] Checked native method admission, registration compensation and exact callback lifetime.
