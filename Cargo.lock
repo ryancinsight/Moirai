@@ -1329,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.12.7"
+version = "0.12.8"
 dependencies = [
  "http",
  "httparse",

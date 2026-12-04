@@ -5,6 +5,14 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-http 0.12.8 — Unreleased
+
+### Changed
+
+- [patch] Size outgoing HTTP request heads through the shared header wire
+  helpers and encode them into one allocation. Preserve explicit Host and
+  Content-Length fields and continue to borrow upload bodies.
+
 ## moirai-http 0.12.7 — Unreleased
 
 ### Changed
