@@ -52,7 +52,7 @@ fn wake_refused_by_shutdown_completes_the_task_as_cancelled() {
             first_poll_sender: None,
         },
         lifecycle,
-        result_sender,
+        Some(result_sender),
         Arc::clone(&metrics),
     );
 
@@ -103,7 +103,7 @@ fn reschedule_refused_by_shutdown_completes_the_running_task_as_cancelled() {
             polls: Arc::clone(&polls),
         },
         lifecycle,
-        result_sender,
+        Some(result_sender),
         Arc::clone(&metrics),
     );
 

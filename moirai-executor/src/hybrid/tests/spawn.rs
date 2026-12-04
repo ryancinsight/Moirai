@@ -112,6 +112,45 @@ fn spawn_async_uses_unified_scheduler() {
 }
 
 #[test]
+fn spawn_async_detached_recovers_from_panic_and_drains_self_wake() {
+    use std::{
+        future::poll_fn,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        task::Poll,
+    };
+
+    let executor = HybridExecutor::new(ExecutorConfig {
+        worker_threads: 1,
+        ..ExecutorConfig::default()
+    })
+    .unwrap();
+
+    executor
+        .spawn_async_detached(async { panic!("detached future panic") })
+        .unwrap();
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let future_polls = Arc::clone(&polls);
+    executor
+        .spawn_async_detached(poll_fn(move |cx| {
+            if future_polls.fetch_add(1, Ordering::Relaxed) == 0 {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        }))
+        .unwrap();
+
+    executor.shutdown();
+    assert_eq!(polls.load(Ordering::Relaxed), 2);
+    assert!(executor.spawn_async_detached(async {}).is_err());
+}
+
+#[test]
 fn spawn_async_requeues_after_wake_without_blocking_worker() {
     use std::sync::{
         Arc, Mutex,

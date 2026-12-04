@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -5,13 +6,55 @@ use moirai_core::{
     Priority,
     error::ExecutorResult,
     executor::TaskSpawner,
-    task::{Task, TaskHandle},
+    task::{Task, TaskHandle, TaskId, TaskResultSender},
 };
 
 use super::{HybridExecutor, MetricsRef, async_state::AsyncFutureState};
 use crate::schedule::{BlockingTask, SyncTask, WorkScheduler};
 
 impl<S: WorkScheduler> HybridExecutor<S> {
+    /// Spawn a future whose completion needs no task handle.
+    ///
+    /// The future runs on the same scheduler as [`TaskSpawner::spawn_async`]
+    /// with the same task tracking, panic isolation, and shutdown behavior.
+    /// A future can publish its own result without allocating a blocking
+    /// task result slot as well.
+    ///
+    /// # Errors
+    ///
+    /// Returns the scheduler's admission error if shutdown or queue
+    /// saturation prevents the first poll from being queued.
+    pub fn spawn_async_detached<F>(&self, future: F) -> ExecutorResult<()>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.spawn_async_job(future, |_| ((), None))
+    }
+
+    fn spawn_async_job<F, H>(
+        &self,
+        future: F,
+        result: impl FnOnce(TaskId) -> (H, Option<TaskResultSender<F::Output>>),
+    ) -> ExecutorResult<H>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let (task_id, lifecycle) = self.register_scheduled_task(Priority::Normal)?;
+        let (handle, result_sender) = result(task_id);
+        AsyncFutureState::new(
+            self.scheduler.clone(),
+            future,
+            lifecycle,
+            result_sender,
+            Arc::clone(&self.metrics),
+        )
+        .schedule()?;
+
+        self.metrics.record_task_spawned();
+        Ok(handle)
+    }
+
     /// `Task`-typed adapter over the canonical closure-based
     /// [`HybridExecutor::spawn_result`] path, shared by `spawn` and
     /// `spawn_with_priority`: the task executes inside the same
@@ -43,23 +86,13 @@ impl<S: WorkScheduler> TaskSpawner for HybridExecutor<S> {
 
     fn spawn_async<F>(&self, future: F) -> ExecutorResult<TaskHandle<F::Output>>
     where
-        F: core::future::Future + Send + 'static,
+        F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let (task_id, lifecycle) = self.register_scheduled_task(Priority::Normal)?;
-
-        let (handle, result_sender) = TaskHandle::new_pending(task_id);
-        let state = AsyncFutureState::new(
-            self.scheduler.clone(),
-            future,
-            lifecycle,
-            result_sender,
-            Arc::clone(&self.metrics),
-        );
-        Arc::clone(&state).schedule()?;
-
-        self.metrics.record_task_spawned();
-        Ok(handle)
+        self.spawn_async_job(future, |task_id| {
+            let (handle, sender) = TaskHandle::new_pending(task_id);
+            (handle, Some(sender))
+        })
     }
 
     fn spawn_blocking<F, R>(&self, func: F) -> ExecutorResult<TaskHandle<R>>

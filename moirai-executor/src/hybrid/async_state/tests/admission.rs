@@ -69,7 +69,7 @@ fn repeated_self_wake_reports_saturated_reschedule_without_recursion() {
             polls: Arc::clone(&polls),
         },
         lifecycle,
-        result_sender,
+        Some(result_sender),
         Arc::new(ExecutorMetrics::new()),
     );
 
@@ -102,7 +102,7 @@ fn cross_task_wake_respects_inline_poll_depth_bound() {
             peer_waker: Arc::clone(&follower.waker),
         },
         leader_lifecycle,
-        leader_sender,
+        Some(leader_sender),
         Arc::new(ExecutorMetrics::new()),
     );
 
