@@ -1,5 +1,6 @@
 //! Allocation-stable wake routing for retained future slots.
 
+use core::mem::size_of;
 use core::ptr::NonNull;
 use core::task::{RawWaker, RawWakerVTable, Waker};
 use std::sync::{Arc, OnceLock};
@@ -41,11 +42,11 @@ impl WakeBlock {
         let raw_owner = Arc::into_raw(Arc::clone(&block));
         let owner = NonNull::new(raw_owner.cast_mut())
             .expect("invariant: Arc allocation pointer is non-null");
-        for (index, token) in tokens.iter_mut().enumerate() {
-            token.write(WakeToken { index, owner });
+        for token in &mut tokens {
+            token.write(WakeToken { owner });
         }
-        // SAFETY: the loop writes every token exactly once before this slice is
-        // exposed, and `enumerate` visits the complete allocated slice.
+        // SAFETY: the loop writes every token exactly once before this slice
+        // is exposed.
         let tokens = unsafe { tokens.assume_init() };
         let initialized = block.tokens.set(tokens).is_ok();
         // SAFETY: `raw_owner` was produced by the matching `Arc::into_raw`
@@ -87,6 +88,13 @@ impl WakeBlock {
         }
     }
 
+    pub(super) fn take_parent(&self) -> Option<Waker> {
+        match &self.parent {
+            ParentWaker::Root(parent) => parent.take(),
+            ParentWaker::Shared(_) => None,
+        }
+    }
+
     pub(super) fn mark_ready(&self, index: usize) {
         self.set(index);
         match &self.parent {
@@ -111,10 +119,22 @@ impl WakeBlock {
     }
 }
 
-/// Stable wake identity stored inline in one [`WakeBlock`] token allocation.
+/// Stable wake identity stored in its owning [`WakeBlock`].
 struct WakeToken {
-    index: usize,
     owner: NonNull<WakeBlock>,
+}
+
+impl WakeToken {
+    fn mark_ready(&self, owner: &WakeBlock) {
+        let tokens = owner
+            .tokens
+            .get()
+            .expect("invariant: retained wake tokens are initialized");
+        // Each exposed token lies within this owner's immutable token array.
+        // Its element address therefore identifies its slot.
+        let offset = core::ptr::from_ref(self).addr() - tokens.as_ptr().addr();
+        owner.mark_ready(offset / size_of::<Self>());
+    }
 }
 
 #[cfg(test)]
@@ -125,7 +145,7 @@ pub(super) const WAKE_TOKEN_BYTES: usize = core::mem::size_of::<WakeToken>();
 // cannot outlive or race destruction of its owner.
 unsafe impl Send for WakeToken {}
 
-// SAFETY: `index` and `owner` are immutable after unique construction. Shared
+// SAFETY: `owner` is immutable after unique construction. Shared
 // access reaches only atomic ready words and `AtomicWaker` synchronization.
 unsafe impl Sync for WakeToken {}
 
@@ -154,11 +174,10 @@ unsafe fn wake(data: *const ()) {
     // owns one strong count on its containing block.
     let token = unsafe { &*data.cast::<WakeToken>() };
     let owner = token.owner;
-    let index = token.index;
     let _owned = OwnedWakeBlock(owner);
     // SAFETY: `_owned` keeps the allocation alive through readiness
     // publication and any parent wake it triggers.
-    unsafe { owner.as_ref() }.mark_ready(index);
+    token.mark_ready(unsafe { owner.as_ref() });
 }
 
 unsafe fn wake_by_ref(data: *const ()) {
@@ -167,7 +186,7 @@ unsafe fn wake_by_ref(data: *const ()) {
     let token = unsafe { &*data.cast::<WakeToken>() };
     // SAFETY: the caller's raw waker retains ownership through this borrowed
     // callback, so the block remains alive through parent notification.
-    unsafe { token.owner.as_ref() }.mark_ready(token.index);
+    token.mark_ready(unsafe { token.owner.as_ref() });
 }
 
 unsafe fn drop_waker(data: *const ()) {

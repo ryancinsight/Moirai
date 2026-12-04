@@ -27,14 +27,14 @@ fn retained_slot_metadata_word_is_overlapped() {
     let optional_output = core::mem::size_of::<Option<u64>>();
     let retained_output = core::mem::size_of::<core::mem::MaybeUninit<u64>>();
 
-    assert_eq!(WAKE_TOKEN_BYTES, 2 * word);
+    assert_eq!(WAKE_TOKEN_BYTES, word);
     assert_eq!(slot, future + 2 * word);
     assert!(optional_output >= retained_output);
     #[cfg(target_pointer_width = "64")]
     {
         assert_eq!(future, 24);
         assert_eq!(slot, 40);
-        assert_eq!(WAKE_TOKEN_BYTES, 16);
+        assert_eq!(WAKE_TOKEN_BYTES, 8);
         assert_eq!(optional_output, 16);
         assert_eq!(retained_output, 8);
     }
@@ -231,7 +231,7 @@ fn unknown_stream_preserves_values_across_geometric_blocks() {
 
 #[test]
 fn stale_wake_on_completed_output_is_not_repolled() {
-    let mut slots = RetainedSlots::new(1, 1, true);
+    let mut slots = RetainedSlots::new(1, true);
     let slot = slots.insert(core::future::ready(17));
     let stale = WakeBlock::waker(&slots.block(slot.block).wake, slot.slot);
     assert_eq!(slots.poll(slot), Poll::Ready(17));
@@ -253,7 +253,7 @@ fn repeated_tail_slot_refill_uses_one_word_and_head_probe() {
     const CAPACITY: usize = 64;
     const REPLACEMENTS: usize = 128;
 
-    let mut slots = RetainedSlots::new(CAPACITY, CAPACITY, true);
+    let mut slots = RetainedSlots::new(CAPACITY, true);
     for index in 0..CAPACITY {
         slots.insert(core::future::ready(index));
     }
@@ -286,7 +286,7 @@ fn repeated_tail_slot_refill_uses_one_word_and_head_probe() {
 
 #[test]
 fn zero_sized_futures_refill_every_physical_slot() {
-    let mut slots = RetainedSlots::new(3, 3, true);
+    let mut slots = RetainedSlots::new(3, true);
 
     for _ in 0..3 {
         slots.insert(ReadyZst);
@@ -296,7 +296,7 @@ fn zero_sized_futures_refill_every_physical_slot() {
         let Poll::Ready(()) = slots.poll(key) else {
             panic!("ready zero-sized future returned Pending");
         };
-        first.push(slots.global_index(key));
+        first.push(key.global_index());
         slots.return_vacant(key);
     }
     first.sort_unstable();
@@ -310,7 +310,7 @@ fn zero_sized_futures_refill_every_physical_slot() {
         let Poll::Ready(()) = slots.poll(key) else {
             panic!("refilled zero-sized future returned Pending");
         };
-        refill.push(slots.global_index(key));
+        refill.push(key.global_index());
         slots.return_vacant(key);
     }
     refill.sort_unstable();
@@ -319,7 +319,7 @@ fn zero_sized_futures_refill_every_physical_slot() {
 
 #[test]
 fn ready_blocks_rotate_after_lazy_growth() {
-    let mut slots = RetainedSlots::new(8, 1, false);
+    let mut slots = RetainedSlots::new(8, false);
     assert_eq!(slots.take_ready(), None);
     for value in 0..8 {
         slots.insert(core::future::ready(value));
@@ -327,7 +327,7 @@ fn ready_blocks_rotate_after_lazy_growth() {
 
     for expected in [0, 1, 2, 4, 3, 5, 6, 7] {
         let key = slots.take_ready().expect("slot is ready");
-        assert_eq!(slots.global_index(key), expected);
+        assert_eq!(key.global_index(), expected);
         assert_eq!(slots.poll(key), Poll::Ready(expected));
         slots.return_vacant(key);
     }
@@ -340,6 +340,19 @@ fn unordered_slots_complete_every_value_once() {
     let mut values = futures::executor::block_on(retained_unordered(stream, 5).collect::<Vec<_>>());
     values.sort_unstable();
     assert_eq!(values, (0..37).collect::<Vec<_>>());
+}
+
+#[test]
+fn ordered_slot_indices_round_trip_in_fixed_and_growing_buffers() {
+    for eager in [true, false] {
+        let mut slots = RetainedSlots::new(130, eager);
+        for global in 0..130 {
+            let key = slots.insert(core::future::ready(global));
+            assert_eq!(key.global_index(), global);
+            assert_eq!(slots.key_from_global(global), key);
+        }
+        assert_eq!(slots.capacity(), 130);
+    }
 }
 
 #[test]
@@ -357,6 +370,61 @@ fn retained_slots_route_cross_thread_wakes() {
     }));
     let values = futures::executor::block_on(retained_buffered(stream, 5).collect::<Vec<_>>());
     assert_eq!(values, (0..37).collect::<Vec<_>>());
+}
+
+#[test]
+fn wake_during_admission_routes_to_the_current_parent() {
+    use core::cell::{Cell, RefCell};
+
+    let ready = Cell::new(false);
+    let saved = RefCell::new(None::<core::task::Waker>);
+    let mut future = Some(core::future::poll_fn(|context| {
+        if ready.get() {
+            Poll::Ready(5)
+        } else {
+            saved.replace(Some(context.waker().clone()));
+            Poll::Pending
+        }
+    }));
+    let mut source_polls = 0;
+    let source = futures::stream::poll_fn(|_| {
+        source_polls += 1;
+        match source_polls {
+            1 => Poll::Ready(future.take()),
+            2 => Poll::Pending,
+            3 => {
+                ready.set(true);
+                saved.take().expect("first poll registered a waker").wake();
+                Poll::Pending
+            }
+            _ => Poll::Ready(None),
+        }
+    });
+    let mut stream = retained_unordered(source, 2);
+    let old_parent = Arc::new(ParentWake {
+        wakes: AtomicUsize::new(0),
+    });
+    let old_waker = waker(Arc::clone(&old_parent));
+    assert!(
+        Pin::new(&mut stream)
+            .poll_next(&mut Context::from_waker(&old_waker))
+            .is_pending()
+    );
+    let new_parent = Arc::new(ParentWake {
+        wakes: AtomicUsize::new(0),
+    });
+    let new_waker = waker(Arc::clone(&new_parent));
+    let mut context = Context::from_waker(&new_waker);
+    assert_eq!(
+        Pin::new(&mut stream).poll_next(&mut context),
+        Poll::Ready(Some(5))
+    );
+    assert_eq!(old_parent.wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(new_parent.wakes.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        Pin::new(&mut stream).poll_next(&mut context),
+        Poll::Ready(None)
+    );
 }
 
 #[test]
@@ -388,14 +456,118 @@ fn cloned_slot_wakers_keep_the_shared_block_alive() {
 }
 
 #[test]
+fn terminal_buffers_release_the_parent_with_a_stale_slot_waker_alive() {
+    use core::cell::RefCell;
+    use futures::future::Either;
+
+    for (ordered, exhaust) in [(true, true), (true, false), (false, true), (false, false)] {
+        let saved = RefCell::new(None);
+        // An unknown-length source admits these futures into distinct blocks.
+        let mut futures = core::iter::repeat_with(|| {
+            core::future::poll_fn(|context| {
+                saved.replace(Some(context.waker().clone()));
+                if exhaust {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+        })
+        .take(2);
+        let source = futures::stream::poll_fn(|_| Poll::Ready(futures.next()));
+        let mut stream = if ordered {
+            Either::Left(retained_buffered(source, 2))
+        } else {
+            Either::Right(retained_unordered(source, 2))
+        };
+        let parent = Arc::new(ParentWake {
+            wakes: AtomicUsize::new(0),
+        });
+        let parent_waker = waker(Arc::clone(&parent));
+        let mut context = Context::from_waker(&parent_waker);
+        let first = Pin::new(&mut stream).poll_next(&mut context);
+        assert_eq!(
+            first,
+            if exhaust {
+                Poll::Ready(Some(()))
+            } else {
+                Poll::Pending
+            }
+        );
+        assert_eq!(Arc::strong_count(&parent), 3);
+        if exhaust {
+            assert_eq!(
+                Pin::new(&mut stream).poll_next(&mut context),
+                Poll::Ready(Some(()))
+            );
+            assert_eq!(
+                Pin::new(&mut stream).poll_next(&mut context),
+                Poll::Ready(None)
+            );
+            assert_eq!(Arc::strong_count(&parent), 2);
+            assert_eq!(
+                Pin::new(&mut stream).poll_next(&mut context),
+                Poll::Ready(None)
+            );
+        }
+        drop(stream);
+        assert_eq!(Arc::strong_count(&parent), 2);
+
+        saved.take().expect("slot waker escaped").wake();
+        assert_eq!(parent.wakes.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn terminal_buffers_release_the_source_after_delivering_pending_outputs() {
+    use futures::future::Either;
+
+    for ordered in [true, false] {
+        let resource = Arc::new(());
+        let live = Arc::downgrade(&resource);
+        let mut next = Some(pending_once(42));
+        let source = futures::stream::poll_fn(move |_| {
+            let _ = &resource;
+            Poll::Ready(next.take())
+        });
+        let mut stream = if ordered {
+            Either::Left(retained_buffered(source, 2))
+        } else {
+            Either::Right(retained_unordered(source, 2))
+        };
+        let mut context = Context::from_waker(core::task::Waker::noop());
+
+        assert!(Pin::new(&mut stream).poll_next(&mut context).is_pending());
+        assert!(live.upgrade().is_some());
+        assert_eq!(
+            Pin::new(&mut stream).poll_next(&mut context),
+            Poll::Ready(Some(42))
+        );
+        assert!(live.upgrade().is_some());
+        assert_eq!(
+            Pin::new(&mut stream).poll_next(&mut context),
+            Poll::Ready(None)
+        );
+        assert!(live.upgrade().is_none());
+        assert_eq!(
+            Pin::new(&mut stream).poll_next(&mut context),
+            Poll::Ready(None)
+        );
+    }
+}
+
+#[test]
 fn recreated_slot_wakers_preserve_identity() {
-    let block = WakeBlock::new_root(2);
+    let block = WakeBlock::new_root(67);
     let first = WakeBlock::waker(&block, 0);
     let recreated = WakeBlock::waker(&block, 0);
-    let other = WakeBlock::waker(&block, 1);
+    let other = WakeBlock::waker(&block, 66);
 
     assert!(first.will_wake(&recreated));
     assert!(!first.will_wake(&other));
+    other.wake();
+    let mut cursor = 0;
+    assert_eq!(block.take_one(&mut cursor), Some(66));
 }
 
 #[test]

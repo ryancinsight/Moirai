@@ -1,7 +1,7 @@
 //! Retained bounded storage for in-flight futures.
 
 use core::future::Future;
-use core::task::{Context, Poll};
+use core::task::{Context, Poll, Waker};
 
 use std::sync::Arc;
 
@@ -32,6 +32,18 @@ const _: () = assert!(
 struct SlotKey {
     block: usize,
     slot: usize,
+}
+
+impl SlotKey {
+    const fn global_index(self) -> usize {
+        if self.block == 0 {
+            self.slot
+        } else {
+            // Growing buffers start with one slot and double thereafter.
+            // The block's start is the top bit of each of its global indices.
+            (1 << (self.block - 1)) | self.slot
+        }
+    }
 }
 
 /// One independently pinned block in a lazily growing slot set.
@@ -132,7 +144,6 @@ struct RetainedSlots<Fut> {
     overflow: Vec<SlotBlock<Fut>>,
     capacity: usize,
     limit: usize,
-    initial_block_len: usize,
     vacant_blocks: [usize; VACANT_BLOCK_WORDS],
     ready_block_cursor: usize,
     #[cfg(test)]
@@ -142,19 +153,13 @@ struct RetainedSlots<Fut> {
 }
 
 impl<Fut> RetainedSlots<Fut> {
-    fn new(limit: usize, initial_block_len: usize, eager: bool) -> Self {
+    fn new(limit: usize, eager: bool) -> Self {
         debug_assert!(limit > 0, "retained future limit must be positive");
-        debug_assert!(initial_block_len > 0, "initial slot block must be positive");
-        debug_assert!(
-            initial_block_len <= limit,
-            "initial slot block cannot exceed the retained limit"
-        );
         let mut slots = Self {
             first: None,
             overflow: Vec::new(),
             capacity: 0,
             limit,
-            initial_block_len,
             vacant_blocks: [0; VACANT_BLOCK_WORDS],
             ready_block_cursor: 0,
             #[cfg(test)]
@@ -163,7 +168,7 @@ impl<Fut> RetainedSlots<Fut> {
             vacancy_head_probes: 0,
         };
         if eager {
-            slots.grow();
+            slots.add_block(limit);
         }
         slots
     }
@@ -183,6 +188,24 @@ impl<Fut> RetainedSlots<Fut> {
             // coalesce into one parent scheduling edge.
             first.wake.register(context.waker());
         }
+    }
+
+    /// Release storage once the exhausted stream has yielded every value.
+    fn retire(&mut self) {
+        if self.first.is_none() {
+            return;
+        }
+        let parent = self.take_parent();
+        self.capacity = 0;
+        self.ready_block_cursor = 0;
+        self.vacant_blocks = [0; VACANT_BLOCK_WORDS];
+        self.first = None;
+        self.overflow = Vec::new();
+        drop(parent);
+    }
+
+    fn take_parent(&self) -> Option<Waker> {
+        self.first.as_ref()?.wake.take_parent()
     }
 
     fn block_count(&self) -> usize {
@@ -213,46 +236,30 @@ impl<Fut> RetainedSlots<Fut> {
         }
     }
 
-    fn block_start(&self, block: usize) -> usize {
-        if block == 0 {
-            return 0;
-        }
-        self.initial_block_len
-            .checked_shl(
-                u32::try_from(block - 1)
-                    .expect("invariant: geometric block index fits a shift count"),
-            )
-            .expect("invariant: an existing geometric block start fits usize")
-    }
-
     fn key_from_global(&self, global: usize) -> SlotKey {
         debug_assert!(global < self.capacity);
-        let block = if global < self.initial_block_len {
-            0
-        } else {
-            let quotient = global / self.initial_block_len;
-            usize::try_from(quotient.ilog2())
-                .expect("invariant: geometric block logarithm fits usize")
-                + 1
-        };
-        let slot = global - self.block_start(block);
-        debug_assert!(slot < self.block(block).slots.len());
-        SlotKey { block, slot }
-    }
-
-    fn global_index(&self, key: SlotKey) -> usize {
-        self.block_start(key.block) + key.slot
+        // An eager source fits in its first block. A growing source begins
+        // with a single slot, so the highest set bit selects each later block.
+        if global == 0 || self.overflow.is_empty() {
+            return SlotKey {
+                block: 0,
+                slot: global,
+            };
+        }
+        let top = global.ilog2() as usize;
+        SlotKey {
+            block: top + 1,
+            slot: global ^ (1 << top),
+        }
     }
 
     fn grow(&mut self) {
-        debug_assert!(self.capacity < self.limit, "retained slot limit is full");
-        let remaining = self.limit - self.capacity;
-        let block_len = if self.capacity == 0 {
-            self.initial_block_len
-        } else {
-            self.capacity
-        }
-        .min(remaining);
+        self.add_block(self.capacity.max(1).min(self.limit - self.capacity));
+    }
+
+    fn add_block(&mut self, block_len: usize) {
+        debug_assert!(block_len > 0 && block_len <= self.limit - self.capacity);
+        debug_assert!(self.capacity == 0 || self.capacity.is_power_of_two());
         let block_index = self.block_count();
         if let Some(first) = &self.first {
             self.overflow
@@ -377,6 +384,14 @@ impl<Fut> RetainedSlots<Fut> {
             block = next;
         }
         None
+    }
+}
+
+impl<Fut> Drop for RetainedSlots<Fut> {
+    fn drop(&mut self) {
+        // Slot wakers may outlive the stream and still own their wake blocks.
+        // Release the consuming task before dropping the pending futures.
+        drop(self.take_parent());
     }
 }
 

@@ -83,7 +83,7 @@ where
             if outputs.len() < slots.capacity() {
                 outputs.resize_with(slots.capacity(), MaybeUninit::uninit);
             }
-            let global = slots.global_index(slot);
+            let global = slot.global_index();
             if *ordered_tail == ORDER_END {
                 debug_assert_eq!(*ordered_head, ORDER_END);
                 *ordered_head = global;
@@ -179,7 +179,7 @@ where
         while let Some((slot, output)) = this.buffer.poll_ready(&mut budget) {
             let destination = this
                 .outputs
-                .get_mut(this.buffer.slots.global_index(slot))
+                .get_mut(slot.global_index())
                 .expect("invariant: retained output index is in bounds");
             destination.write(output);
             this.buffer.slots.mark_completed(slot);
@@ -187,7 +187,10 @@ where
 
         if let Some(output) = this.take_next_output() {
             Poll::Ready(Some(output))
-        } else if this.buffer.is_finished() {
+        } else if this.buffer.finish() {
+            // Every initialized output has been yielded when the buffer
+            // finishes, so the remaining cells hold no values to drop.
+            this.outputs = Vec::new();
             Poll::Ready(None)
         } else {
             Poll::Pending
