@@ -360,6 +360,56 @@ fn retained_slots_route_cross_thread_wakes() {
 }
 
 #[test]
+fn wake_during_admission_is_seen_after_parent_registration() {
+    use core::cell::{Cell, RefCell};
+
+    let ready = Cell::new(false);
+    let saved = RefCell::new(None::<core::task::Waker>);
+    let mut future = Some(core::future::poll_fn(|context| {
+        if ready.get() {
+            Poll::Ready(5)
+        } else {
+            saved.replace(Some(context.waker().clone()));
+            Poll::Pending
+        }
+    }));
+    let mut source_polls = 0;
+    let source = futures::stream::poll_fn(|_| {
+        source_polls += 1;
+        match source_polls {
+            1 => Poll::Ready(future.take()),
+            2 => Poll::Pending,
+            3 => {
+                ready.set(true);
+                saved.take().expect("first poll registered a waker").wake();
+                Poll::Pending
+            }
+            _ => Poll::Ready(None),
+        }
+    });
+    let mut stream = retained_unordered(source, 2);
+    let old_parent = Arc::new(ParentWake {
+        wakes: AtomicUsize::new(0),
+    });
+    let old_waker = waker(Arc::clone(&old_parent));
+    assert!(
+        Pin::new(&mut stream)
+            .poll_next(&mut Context::from_waker(&old_waker))
+            .is_pending()
+    );
+    let mut context = Context::from_waker(core::task::Waker::noop());
+    assert_eq!(
+        Pin::new(&mut stream).poll_next(&mut context),
+        Poll::Ready(Some(5))
+    );
+    assert_eq!(old_parent.wakes.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        Pin::new(&mut stream).poll_next(&mut context),
+        Poll::Ready(None)
+    );
+}
+
+#[test]
 fn cloned_slot_wakers_keep_the_shared_block_alive() {
     let parent = Arc::new(ParentWake {
         wakes: AtomicUsize::new(0),
@@ -385,6 +435,47 @@ fn cloned_slot_wakers_keep_the_shared_block_alive() {
     last.wake();
     assert_eq!(parent.wakes.load(Ordering::SeqCst), 2);
     assert!(owner.upgrade().is_none());
+}
+
+#[test]
+fn exhausted_buffers_release_the_parent_with_a_stale_slot_waker_alive() {
+    use core::cell::RefCell;
+    use futures::future::Either;
+
+    for ordered in [true, false] {
+        let saved = RefCell::new(None);
+        let source = futures::stream::iter([core::future::poll_fn(|context| {
+            saved.replace(Some(context.waker().clone()));
+            Poll::Ready(())
+        })]);
+        let mut stream = if ordered {
+            Either::Left(retained_buffered(source, 2))
+        } else {
+            Either::Right(retained_unordered(source, 2))
+        };
+        let parent = Arc::new(ParentWake {
+            wakes: AtomicUsize::new(0),
+        });
+        let parent_waker = waker(Arc::clone(&parent));
+        let mut context = Context::from_waker(&parent_waker);
+        assert_eq!(
+            Pin::new(&mut stream).poll_next(&mut context),
+            Poll::Ready(Some(()))
+        );
+        assert_eq!(Arc::strong_count(&parent), 3);
+        assert_eq!(
+            Pin::new(&mut stream).poll_next(&mut context),
+            Poll::Ready(None)
+        );
+        assert_eq!(Arc::strong_count(&parent), 2);
+
+        saved.take().expect("slot waker escaped").wake();
+        assert_eq!(parent.wakes.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            Pin::new(&mut stream).poll_next(&mut context),
+            Poll::Ready(None)
+        );
+    }
 }
 
 #[test]

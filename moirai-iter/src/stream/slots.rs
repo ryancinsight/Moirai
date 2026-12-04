@@ -185,6 +185,20 @@ impl<Fut> RetainedSlots<Fut> {
         }
     }
 
+    /// Release storage once the exhausted stream has yielded every value.
+    fn retire(&mut self) {
+        let Some(first) = self.first.take() else {
+            return;
+        };
+        // Stale slot wakers may still own their wake blocks. Clear the
+        // root registration so they stop retaining the consuming task.
+        self.capacity = 0;
+        self.ready_block_cursor = 0;
+        self.vacant_blocks = [0; VACANT_BLOCK_WORDS];
+        self.overflow = Vec::new();
+        first.wake.clear_parent();
+    }
+
     fn block_count(&self) -> usize {
         usize::from(self.first.is_some()) + self.overflow.len()
     }

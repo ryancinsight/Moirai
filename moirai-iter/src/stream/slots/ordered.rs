@@ -187,7 +187,10 @@ where
 
         if let Some(output) = this.take_next_output() {
             Poll::Ready(Some(output))
-        } else if this.buffer.is_finished() {
+        } else if this.buffer.finish() {
+            // Every initialized output has been yielded when the buffer
+            // finishes, so the remaining cells hold no values to drop.
+            this.outputs = Vec::new();
             Poll::Ready(None)
         } else {
             Poll::Pending

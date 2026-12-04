@@ -43,8 +43,6 @@ where
         context: &mut Context<'_>,
         mut inserted: impl FnMut(&mut RetainedSlots<S::Item>, SlotKey),
     ) {
-        let had_slots = self.slots.capacity() != 0;
-        self.slots.register(context);
         if !self.source_done {
             for _ in self.in_flight..self.slots.limit() {
                 match self.source.as_mut().poll_next(context) {
@@ -61,8 +59,10 @@ where
                 }
             }
         }
-        // A previously empty buffer may have allocated its first wake block.
-        if !had_slots {
+        // Polling checks the retained ready bits after registration. A wake
+        // during admission is therefore visible even before the parent waker
+        // is registered or when the first block is allocated here.
+        if !self.is_finished() {
             self.slots.register(context);
         }
     }
@@ -87,7 +87,15 @@ where
         self.in_flight -= 1;
     }
 
-    pub(super) fn is_finished(&self) -> bool {
+    fn is_finished(&self) -> bool {
         self.source_done && self.in_flight == 0
+    }
+
+    pub(super) fn finish(&mut self) -> bool {
+        if !self.is_finished() {
+            return false;
+        }
+        self.slots.retire();
+        true
     }
 }

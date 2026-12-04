@@ -46,7 +46,7 @@ where
             return Poll::Ready(Some(output));
         }
 
-        if this.buffer.is_finished() {
+        if this.buffer.finish() {
             Poll::Ready(None)
         } else {
             Poll::Pending

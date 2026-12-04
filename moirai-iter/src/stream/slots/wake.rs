@@ -87,6 +87,12 @@ impl WakeBlock {
         }
     }
 
+    pub(super) fn clear_parent(&self) {
+        if let ParentWaker::Root(parent) = &self.parent {
+            drop(parent.take());
+        }
+    }
+
     pub(super) fn mark_ready(&self, index: usize) {
         self.set(index);
         match &self.parent {
