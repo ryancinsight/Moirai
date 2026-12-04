@@ -194,6 +194,7 @@ embedded_sources![
     "../moirai-executor/src/schedule/runtime/worker/wait.rs",
     "../moirai-gpu/Cargo.toml",
     "../moirai-iter/Cargo.toml",
+    "../tests/Cargo.toml",
     "../moirai-iter/src/async_iter/adapters.rs",
     "../moirai-iter/src/async_iter/consumers.rs",
     "../moirai-iter/src/async_iter/mod.rs",

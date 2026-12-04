@@ -129,6 +129,9 @@ jobs:
       - name: Lint workspace
         run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
 
+      - name: Run native iterator and integration tests with default features
+        run: cargo nextest run --locked -p moirai-iter -p moirai-tests
+
       - name: Run workspace tests
         run: cargo nextest run --locked --workspace --all-features
 

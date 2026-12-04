@@ -226,6 +226,7 @@ belong in [gap_audit.md](gap_audit.md).
 - outcome: Native Moirai I/O and its Tokio compatibility path have measured, value-equivalent loopback behavior.
 - acceptance: Heavy cancellation tests preserve buffers, registration/unregistration overhead is recorded, and native versus compat TCP loopback rows compare throughput and latency with identical values.
 - scope: async network/file integration tests and `async_tcp_comparison` benchmark rows.
+- [patch] Default iterator and integration tests use Moirai. Tokio adapter tests and comparative examples/benchmarks require their opt-in features. The native QUIC engine's transitive dependency remains a separate transport concern.
 - next step: Build the cancellation fixture and paired loopback harness against the current reactor backends.
 - basis: `d352be47a4fdcbf9cd8d27ae917d323db3f52e26`
 
