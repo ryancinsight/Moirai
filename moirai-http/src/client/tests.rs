@@ -20,7 +20,7 @@ fn seed_stale_pooled_connection(client: &HttpClient, origin: &Origin, listener: 
         .accept()
         .expect("server must accept pooled connection");
     drop(stale);
-    client.pool.put(origin, connection, 1);
+    client.pool.put(origin.clone(), connection, 1);
 }
 
 #[test]
