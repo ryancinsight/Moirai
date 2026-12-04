@@ -5,7 +5,7 @@
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![No C dependencies](https://img.shields.io/badge/C%20deps-none-brightgreen.svg)](#zero-c-dependencies)
 
-A **pure-Rust** [`rustls 0.23`](https://docs.rs/rustls) `CryptoProvider` backed entirely by the
+A **pure-Rust** [`rustls 0.23`](https://docs.rs/rustls) `CryptoProvider` backed by Moirai and the
 [RustCrypto](https://github.com/RustCrypto) ecosystem.
 
 **No `cc`, no NASM, no cmake, no `ring`, no `aws-lc-rs`.** Every cryptographic
@@ -62,20 +62,13 @@ resistance primitive.
 | `0x1303` | `TLS_CHACHA20_POLY1305_SHA256` | ChaCha20-Poly1305 | SHA-256 |
 | `0x1301` | `TLS_AES_128_GCM_SHA256` | AES-128-GCM | SHA-256 |
 | `0x1302` | `TLS_AES_256_GCM_SHA384` | AES-256-GCM | SHA-384 |
-| `0xC02B` | `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` (TLS 1.2) | AES-128-GCM | SHA-256 |
-| `0xC02F` | `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256` (TLS 1.2) | AES-128-GCM | SHA-256 |
-| `0xC02C` | `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` (TLS 1.2) | AES-256-GCM | SHA-384 |
-| `0xC030` | `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` (TLS 1.2) | AES-256-GCM | SHA-384 |
-| `0xCCA9` | `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256` (TLS 1.2) | ChaCha20-Poly1305 | SHA-256 |
-| `0xCCA8` | `TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256` (TLS 1.2) | ChaCha20-Poly1305 | SHA-256 |
 
 ### Key exchange groups
 
 | Group | Algorithm | Crate |
 |-------|-----------|-------|
-| `X25519` | Curve25519 ECDH (RFC 7748) | `x25519-dalek` |
+| `X25519` | Curve25519 ECDH (RFC 7748) | Moirai ladder and `fiat-crypto` field arithmetic |
 | `secp256r1` (P-256) | NIST P-256 ECDH | `p256` |
-| `secp384r1` (P-384) | NIST P-384 ECDH | `p384` |
 
 ### Certificate signature verification
 
@@ -85,11 +78,10 @@ resistance primitive.
 | `ecdsa_secp384r1_sha384` | ECDSA + P-384 + SHA-384 | `p384` |
 | `rsa_pkcs1_sha256` | RSA-PKCS1 + SHA-256 | `rsa` |
 | `rsa_pkcs1_sha384` | RSA-PKCS1 + SHA-384 | `rsa` |
-| `rsa_pkcs1_sha512` | RSA-PKCS1 + SHA-512 | `rsa` |
 | `rsa_pss_rsae_sha256` | RSA-PSS + SHA-256 | `rsa` |
 | `rsa_pss_rsae_sha384` | RSA-PSS + SHA-384 | `rsa` |
-| `rsa_pss_rsae_sha512` | RSA-PSS + SHA-512 | `rsa` |
-| `ed25519` | Ed25519 | `ed25519-dalek` |
+
+RSA signing also supports SHA-512 for PKCS#1 v1.5 and RSA-PSS.
 
 ## Usage
 
@@ -163,11 +155,10 @@ cargo build -p moirai-crypto 2>&1 | grep -i 'running.*build.rs\|cc\|cmake\|nasm'
 |-----------|-------|---------|
 | AES-GCM | `aes-gcm` | 0.10 |
 | ChaCha20-Poly1305 | `chacha20poly1305` | 0.10 |
-| X25519 | `x25519-dalek` | 2 |
+| X25519 field arithmetic | `crypto-bigint` | 0.7.11 |
 | P-256 | `p256` | 0.13 |
 | P-384 | `p384` | 0.13 |
 | RSA | `rsa` | 0.9 |
-| Ed25519 | `ed25519-dalek` | 2 |
 | HMAC | `hmac` | 0.12 |
 | HKDF | `hkdf` | 0.12 |
 | SHA-2 | `sha2` | 0.10 |
@@ -175,8 +166,7 @@ cargo build -p moirai-crypto 2>&1 | grep -i 'running.*build.rs\|cc\|cmake\|nasm'
 
 ## Security notes
 
-- All cryptographic implementations come from the [RustCrypto](https://github.com/RustCrypto)
-  project, which undergoes regular security audits.
+- Moirai implements the RFC 7748 X25519 ladder with fixed-width RustCrypto field operations.
 - `X25519` key exchange rejects low-order (non-contributory) points.
 - Private keys are zeroed on drop via `zeroize`.
 - The AEAD confidentiality limit for AES-GCM is set to 2^23 messages per key

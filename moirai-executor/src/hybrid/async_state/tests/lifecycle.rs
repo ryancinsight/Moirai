@@ -39,7 +39,7 @@ fn scheduled_lifecycle_retires_before_its_registry_owner() {
         Arc::clone(&registry),
         std::future::pending::<()>(),
         lifecycle,
-        result_sender,
+        Some(result_sender),
         Arc::new(ExecutorMetrics::new()),
     );
 

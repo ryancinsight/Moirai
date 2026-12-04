@@ -5,7 +5,7 @@ use core::mem::MaybeUninit;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 
-use futures::stream::Stream;
+use futures_core::Stream;
 
 use super::{ORDER_END, RetainedSlots, source_slot_plan};
 

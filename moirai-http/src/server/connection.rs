@@ -2,13 +2,14 @@
 
 use std::io;
 
-use moirai_async::io::AsyncWriteExt;
+use moirai_async::io::AsyncRead;
 use moirai_async::net::TcpStream;
 use moirai_async::timer::timeout;
 
 use super::config::ServerConfig;
 use super::response::{HttpResponse, encode_response_head};
 use crate::request::{HttpRequestHead, read_request_head};
+use crate::wire::{append_exact, write_head_and_body};
 
 /// A connection that has not read its request yet.
 #[derive(Debug)]
@@ -24,7 +25,6 @@ pub struct AwaitingResponse {
 pub struct HttpConnection<State> {
     pub(super) stream: TcpStream,
     pub(super) config: ServerConfig,
-    pub(super) prefix: Vec<u8>,
     pub(super) state: State,
 }
 
@@ -41,13 +41,12 @@ impl HttpConnection<AwaitingRequest> {
         mut self,
     ) -> io::Result<(HttpRequest, HttpConnection<AwaitingResponse>)> {
         let deadline = self.config.request_timeout;
-        match timeout(deadline, self.read_request_inner()).await {
+        match timeout(deadline, read_request_inner(&mut self.stream, &self.config)).await {
             Ok(Ok(request)) => {
                 let suppress_body = request.method() == "HEAD";
                 let connection = HttpConnection {
                     stream: self.stream,
                     config: self.config,
-                    prefix: Vec::new(),
                     state: AwaitingResponse { suppress_body },
                 };
                 Ok((request, connection))
@@ -56,59 +55,23 @@ impl HttpConnection<AwaitingRequest> {
             Err(_) => Err(timed_out("HTTP request read")),
         }
     }
+}
 
-    async fn read_request_inner(&mut self) -> io::Result<HttpRequest> {
-        let (head, prefix) = read_request_head(
-            &mut self.stream,
-            self.config.max_header_bytes,
-            self.config.max_header_count,
-        )
-        .await?;
-        if head.version() != "HTTP/1.1" {
-            return Err(invalid_data("HTTP server requires HTTP/1.1"));
-        }
-        self.prefix = prefix;
-        let body_length = request_body_length(&head, self.config.max_body_bytes)?;
-        let mut body = Vec::new();
-        body.try_reserve(body_length)
-            .map_err(|_| invalid_data("HTTP request body allocation exceeds available memory"))?;
-
-        if self.prefix.len() > body_length {
-            return Err(invalid_data(
-                "HTTP request contains bytes beyond Content-Length",
-            ));
-        }
-        if !self.prefix.is_empty() {
-            body.extend_from_slice(&self.prefix);
-        }
-
-        let mut remaining = body_length
-            .checked_sub(self.prefix.len())
-            .ok_or_else(|| invalid_data("HTTP request body length underflowed"))?;
-        while remaining != 0 {
-            let mut chunk = [0_u8; 8192];
-            let read_length = remaining.min(chunk.len());
-            let target = chunk
-                .get_mut(..read_length)
-                .ok_or_else(|| invalid_data("HTTP request read window exceeded its bound"))?;
-            let count = self.stream.read(target).await?;
-            if count == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "HTTP request body ended before Content-Length",
-                ));
-            }
-            let bytes = chunk
-                .get(..count)
-                .ok_or_else(|| invalid_data("HTTP request read exceeded its bound"))?;
-            body.extend_from_slice(bytes);
-            remaining = remaining
-                .checked_sub(count)
-                .ok_or_else(|| invalid_data("HTTP request body length underflowed"))?;
-        }
-        self.prefix.clear();
-        Ok(HttpRequest { head, body })
+async fn read_request_inner<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    config: &ServerConfig,
+) -> io::Result<HttpRequest> {
+    let (head, mut body) =
+        read_request_head(stream, config.max_header_bytes, config.max_header_count).await?;
+    if head.version() != "HTTP/1.1" {
+        return Err(invalid_data("HTTP server requires HTTP/1.1"));
     }
+    let body_length = request_body_length(&head, config.max_body_bytes)?;
+    let remaining = body_length
+        .checked_sub(body.len())
+        .ok_or_else(|| invalid_data("HTTP request contains bytes beyond Content-Length"))?;
+    append_exact(stream, &mut body, &[], remaining, body_length).await?;
+    Ok(HttpRequest { head, body })
 }
 
 impl HttpConnection<AwaitingResponse> {
@@ -134,7 +97,6 @@ impl HttpConnection<AwaitingResponse> {
             mut stream,
             config,
             state,
-            prefix: _,
         } = self;
         if !state.suppress_body
             && matches!(response.status, 204 | 205 | 304)
@@ -148,19 +110,13 @@ impl HttpConnection<AwaitingResponse> {
             ));
         }
         let head = encode_response_head(&response, config.max_response_bytes)?;
-        let total_size = head
-            .len()
-            .checked_add(response.body.len())
-            .ok_or_else(|| invalid_data("HTTP response size overflows its bound"))?;
-        if total_size > config.max_response_bytes {
-            return Err(invalid_data("HTTP response exceeds configured byte bound"));
-        }
 
-        stream.write_all(&head).await?;
-        if !state.suppress_body && !response.body.is_empty() {
-            stream.write_all(&response.body).await?;
-        }
-        stream.flush().await?;
+        let body = if state.suppress_body {
+            &[][..]
+        } else {
+            response.body.as_slice()
+        };
+        write_head_and_body(&mut stream, &head, body).await?;
         stream.shutdown().await
     }
 }
@@ -236,4 +192,71 @@ fn invalid_data(message: &str) -> io::Error {
 
 fn timed_out(operation: &str) -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, operation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct Reader<'a>(&'a [u8]);
+
+    impl AsyncRead for Reader<'_> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            dst: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            let n = dst.len().min(self.0.len()).min(1024);
+            let (read, rest) = self.0.split_at(n);
+            dst.split_at_mut(n).0.copy_from_slice(read);
+            self.0 = rest;
+            Poll::Ready(Ok(n))
+        }
+    }
+
+    #[test]
+    fn prefetched_and_fragmented_request_body_share_one_output() {
+        let bytes: Vec<_> = (0..32_768u32).map(|x| x.to_le_bytes()[0]).collect();
+        let mut wire = format!(
+            "POST /upload HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            bytes.len()
+        )
+        .into_bytes();
+        wire.extend_from_slice(&bytes);
+        wire.push(b'x');
+        let mut reader = Reader(&wire);
+        let config = ServerConfig {
+            max_body_bytes: bytes.len(),
+            ..ServerConfig::default()
+        };
+        let request = moirai::block_on(read_request_inner(&mut reader, &config))
+            .expect("read a body that spans the header prefetch and multiple read windows");
+        assert_eq!(request.body(), bytes);
+        assert_eq!(request.header("CONTENT-LENGTH"), Some("32768"));
+        assert_eq!(reader.0, b"x");
+    }
+
+    #[test]
+    fn incomplete_and_excess_prefetched_body_are_rejected() {
+        for (wire, expected) in [
+            (
+                b"POST / HTTP/1.1\r\nContent-Length: 1048576\r\n\r\na".as_slice(),
+                io::ErrorKind::UnexpectedEof,
+            ),
+            (
+                b"POST / HTTP/1.1\r\nContent-Length: 1\r\n\r\nab",
+                io::ErrorKind::InvalidData,
+            ),
+        ] {
+            let config = ServerConfig {
+                max_body_bytes: 1_048_576,
+                ..ServerConfig::default()
+            };
+            let err = moirai::block_on(read_request_inner(&mut Reader(wire), &config))
+                .expect_err("body framing must fail");
+            assert_eq!(err.kind(), expected);
+        }
+    }
 }

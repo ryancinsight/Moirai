@@ -28,7 +28,7 @@ where
         self.iter
             .into_vec()
             .into_iter()
-            .map(|item| futures::executor::block_on((self.map_fn)(item)))
+            .map(|item| moirai_executor::block_on((self.map_fn)(item)))
             .collect()
     }
 }
@@ -57,7 +57,7 @@ where
         self.iter
             .into_vec()
             .into_iter()
-            .filter(|item| futures::executor::block_on((self.filter_fn)(item)))
+            .filter(|item| moirai_executor::block_on((self.filter_fn)(item)))
             .collect()
     }
 }

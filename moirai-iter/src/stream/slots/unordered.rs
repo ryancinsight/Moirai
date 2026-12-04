@@ -4,7 +4,7 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 
-use futures::stream::Stream;
+use futures_core::Stream;
 
 use super::{RetainedSlots, source_slot_plan};
 
