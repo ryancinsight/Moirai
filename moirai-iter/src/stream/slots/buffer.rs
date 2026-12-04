@@ -29,10 +29,9 @@ where
         let (lower, upper) = source.size_hint();
         let limit = upper.map_or(limit, |bound| limit.min(bound.max(1)));
         let exact = upper == Some(lower);
-        let initial = if exact { limit.min(lower.max(1)) } else { 1 };
         Self {
             source: Box::pin(source),
-            slots: RetainedSlots::new(limit, initial, exact && lower > 0),
+            slots: RetainedSlots::new(limit, exact && lower > 0),
             in_flight: 0,
             source_done: false,
         }
