@@ -27,14 +27,14 @@ fn retained_slot_metadata_word_is_overlapped() {
     let optional_output = core::mem::size_of::<Option<u64>>();
     let retained_output = core::mem::size_of::<core::mem::MaybeUninit<u64>>();
 
-    assert_eq!(WAKE_TOKEN_BYTES, 2 * word);
+    assert_eq!(WAKE_TOKEN_BYTES, word);
     assert_eq!(slot, future + 2 * word);
     assert!(optional_output >= retained_output);
     #[cfg(target_pointer_width = "64")]
     {
         assert_eq!(future, 24);
         assert_eq!(slot, 40);
-        assert_eq!(WAKE_TOKEN_BYTES, 16);
+        assert_eq!(WAKE_TOKEN_BYTES, 8);
         assert_eq!(optional_output, 16);
         assert_eq!(retained_output, 8);
     }
@@ -558,13 +558,16 @@ fn terminal_buffers_release_the_source_after_delivering_pending_outputs() {
 
 #[test]
 fn recreated_slot_wakers_preserve_identity() {
-    let block = WakeBlock::new_root(2);
+    let block = WakeBlock::new_root(67);
     let first = WakeBlock::waker(&block, 0);
     let recreated = WakeBlock::waker(&block, 0);
-    let other = WakeBlock::waker(&block, 1);
+    let other = WakeBlock::waker(&block, 66);
 
     assert!(first.will_wake(&recreated));
     assert!(!first.will_wake(&other));
+    other.wake();
+    let mut cursor = 0;
+    assert_eq!(block.take_one(&mut cursor), Some(66));
 }
 
 #[test]
