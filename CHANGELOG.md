@@ -5,6 +5,14 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-http 0.12.7 — Unreleased
+
+### Changed
+
+- [patch] Share initialized read windows between request and response parsers.
+  Start request heads with a 1 KiB window, reuse substantial prefetched
+  payloads, and use static HTTP/1.0 and HTTP/1.1 version strings.
+
 ## moirai-http 0.12.6 — Unreleased
 
 ### Changed
