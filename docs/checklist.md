@@ -31,6 +31,9 @@ and unowned risk in [`../gap_audit.md`](../gap_audit.md).
 - [patch] `moirai-http 0.12.5` moves owned origin keys and recycles one
   small idle-pool allocation. Verify LIFO order, expiry, per-origin limits,
   default and non-default Host values, and stale-connection retries.
+- [patch] `moirai-http 0.12.6` keeps one validated URI per redirect hop.
+  Verify relative and absolute targets, default-port equivalence, fragment
+  removal, method changes, and header filtering across origins.
 
 - [x] [patch] Fourteen real Chrome contracts, strict WASM/Windows compilation, and 1,310 native workspace tests.
 - [x] [patch] Checked native method admission, registration compensation and exact callback lifetime.

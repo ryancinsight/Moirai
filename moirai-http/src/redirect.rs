@@ -6,8 +6,7 @@
 //! [RFC 9110 section 15.4]: https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4
 //! [RFC 3986 sections 5.2 and 5.4]: https://www.rfc-editor.org/rfc/rfc3986.html#section-5.2
 
-use std::io;
-use std::str::FromStr;
+use std::{borrow::Cow, io};
 
 use crate::Origin;
 
@@ -65,63 +64,96 @@ fn is_hop_by_hop(name: &str, headers: &[(&str, &str)]) -> bool {
         })
 }
 
-/// Resolve a redirect `Location` and require an absolute HTTP(S) result.
-pub(super) fn resolve_redirect(base: &str, location: &str) -> io::Result<String> {
-    let location = location.trim();
-    if location.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "redirect Location is empty",
-        ));
-    }
-    let resolved = resolve_reference(base, location)?;
-    let without_fragment = resolved
-        .split_once('#')
-        .map_or(resolved.as_str(), |(target, _)| target)
-        .to_owned();
-    parse_url(&without_fragment).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid redirect Location {location:?}: {error}"),
-        )
-    })?;
-    Ok(without_fragment)
+/// An absolute HTTP(S) URL validated for both transport and redirect use.
+#[derive(Debug)]
+pub(super) struct RequestUrl {
+    uri: http::Uri,
+    secure: bool,
+    port: u16,
 }
 
-/// Parse an absolute HTTP(S) URL into its pool key and request target.
-pub(super) fn parse_url(url: &str) -> io::Result<(Origin, String)> {
-    let uri = http::Uri::from_str(url).map_err(|error| {
-        io::Error::new(io::ErrorKind::InvalidInput, format!("bad URL: {error}"))
-    })?;
-    let secure = match uri.scheme_str() {
-        Some("https") => true,
-        Some("http") => false,
-        other => {
+impl RequestUrl {
+    pub(super) fn parse(url: &str) -> io::Result<Self> {
+        Self::validate(url.parse())
+    }
+
+    fn validate(uri: Result<http::Uri, http::uri::InvalidUri>) -> io::Result<Self> {
+        let uri = uri.map_err(|error| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("bad URL: {error}"))
+        })?;
+        let secure = match uri.scheme_str() {
+            Some("https") => true,
+            Some("http") => false,
+            other => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("unsupported scheme: {other:?}"),
+                ));
+            }
+        };
+        let authority = uri
+            .authority()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "URL missing authority"))?;
+        if authority.as_str().contains('@') {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("unsupported scheme: {other:?}"),
+                "HTTP URL user information is not supported",
             ));
         }
-    };
-    let authority = uri
-        .authority()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "URL missing authority"))?;
-    if authority.as_str().contains('@') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "HTTP URL user information is not supported",
-        ));
+        if uri.host().is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "URL missing host",
+            ));
+        }
+        let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
+        Ok(Self { uri, secure, port })
     }
-    let host = uri
-        .host()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "URL missing host"))?
-        .to_owned();
-    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
-    let path = uri
-        .path_and_query()
-        .map(|path_and_query| path_and_query.as_str().to_owned())
-        .unwrap_or_else(|| "/".to_owned());
-    Ok((Origin { secure, host, port }, path))
+
+    pub(super) fn origin(&self) -> Origin {
+        Origin {
+            secure: self.secure,
+            host: self
+                .uri
+                .host()
+                .expect("validated URL has a host")
+                .to_owned(),
+            port: self.port,
+        }
+    }
+
+    pub(super) fn path_and_query(&self) -> &str {
+        self.uri
+            .path_and_query()
+            .map_or("/", http::uri::PathAndQuery::as_str)
+    }
+
+    pub(super) fn same_origin(&self, other: &Self) -> bool {
+        self.secure == other.secure
+            && self.port == other.port
+            && self.uri.host() == other.uri.host()
+    }
+
+    /// Resolve one Location against the already validated base.
+    pub(super) fn resolve(&self, location: &str) -> io::Result<Self> {
+        let location = location.trim();
+        if location.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "redirect Location is empty",
+            ));
+        }
+        let reference = location
+            .split_once('#')
+            .map_or(location, |(target, _)| target);
+        let resolved = resolve_reference(&self.uri, reference)?;
+        Self::validate(http::Uri::try_from(resolved)).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid redirect Location {location:?}: {error}"),
+            )
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -133,13 +165,7 @@ struct Reference<'a> {
     fragment: Option<&'a str>,
 }
 
-fn resolve_reference(base: &str, reference: &str) -> io::Result<String> {
-    let base = http::Uri::from_str(base).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("bad base URL: {error}"),
-        )
-    })?;
+fn resolve_reference(base: &http::Uri, reference: &str) -> io::Result<String> {
     let base_scheme = base
         .scheme_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "base URL missing scheme"))?;
@@ -152,32 +178,32 @@ fn resolve_reference(base: &str, reference: &str) -> io::Result<String> {
         (
             scheme,
             reference.authority,
-            remove_dot_segments(reference.path),
+            normalize_path(Cow::Borrowed(reference.path)),
             reference.query,
         )
     } else if reference.authority.is_some() {
         (
             base_scheme,
             reference.authority,
-            remove_dot_segments(reference.path),
+            normalize_path(Cow::Borrowed(reference.path)),
             reference.query,
         )
     } else if reference.path.is_empty() {
         (
             base_scheme,
             base_authority,
-            base_path.to_owned(),
+            Cow::Borrowed(base_path),
             reference.query.or(base_query),
         )
     } else {
         let path = if reference.path.starts_with('/') {
-            remove_dot_segments(reference.path)
+            normalize_path(Cow::Borrowed(reference.path))
         } else {
-            remove_dot_segments(&merge_paths(
+            normalize_path(Cow::Owned(merge_paths(
                 base_authority.is_some(),
                 base_path,
                 reference.path,
-            ))
+            )))
         };
         (base_scheme, base_authority, path, reference.query)
     };
@@ -271,6 +297,14 @@ fn merge_paths(has_authority: bool, base: &str, reference: &str) -> String {
     )
 }
 
+fn normalize_path(path: Cow<'_, str>) -> Cow<'_, str> {
+    if path.split('/').any(|segment| matches!(segment, "." | "..")) {
+        Cow::Owned(remove_dot_segments(&path))
+    } else {
+        path
+    }
+}
+
 fn remove_dot_segments(path: &str) -> String {
     let mut input = path;
     let mut output = String::with_capacity(path.len());
@@ -325,7 +359,14 @@ fn recompose(
     query: Option<&str>,
     fragment: Option<&str>,
 ) -> String {
-    let mut target = String::new();
+    let len = scheme
+        .len()
+        .saturating_add(1)
+        .saturating_add(authority.map_or(0, |authority| authority.len().saturating_add(2)))
+        .saturating_add(path.len())
+        .saturating_add(query.map_or(0, |query| query.len().saturating_add(1)))
+        .saturating_add(fragment.map_or(0, |fragment| fragment.len().saturating_add(1)));
+    let mut target = String::with_capacity(len);
     target.push_str(scheme);
     target.push(':');
     if let Some(authority) = authority {
@@ -352,6 +393,7 @@ mod tests {
 
     #[test]
     fn rfc3986_normal_reference_examples_match_section_5_4_1() {
+        let base = BASE.parse().expect("valid RFC base");
         let cases = [
             ("g:h", "g:h"),
             ("g", "http://a/b/c/g"),
@@ -378,13 +420,14 @@ mod tests {
             ("../../g", "http://a/g"),
         ];
         for (reference, expected) in cases {
-            let resolved = resolve_reference(BASE, reference).expect("RFC reference must resolve");
+            let resolved = resolve_reference(&base, reference).expect("RFC reference must resolve");
             assert_eq!(resolved, expected);
         }
     }
 
     #[test]
     fn rfc3986_abnormal_reference_examples_match_section_5_4_2() {
+        let base = BASE.parse().expect("valid RFC base");
         let cases = [
             ("../../../g", "http://a/g"),
             ("../../../../g", "http://a/g"),
@@ -407,7 +450,7 @@ mod tests {
             ("http:g", "http:g"),
         ];
         for (reference, expected) in cases {
-            let resolved = resolve_reference(BASE, reference).expect("RFC reference must resolve");
+            let resolved = resolve_reference(&base, reference).expect("RFC reference must resolve");
             assert_eq!(resolved, expected);
         }
     }
@@ -453,22 +496,47 @@ mod tests {
 
     #[test]
     fn redirect_location_rejects_empty_unsupported_and_userinfo_targets() {
-        let empty = resolve_redirect(BASE, "").expect_err("empty Location must fail");
+        let base = RequestUrl::parse(BASE).expect("valid RFC base");
+        let empty = base.resolve("").expect_err("empty Location must fail");
         assert_eq!(empty.kind(), io::ErrorKind::InvalidData);
 
-        let unsupported = resolve_redirect(BASE, "ftp://example.test/x")
+        let unsupported = base
+            .resolve("ftp://example.test/x")
             .expect_err("unsupported redirect scheme must fail");
         assert_eq!(unsupported.kind(), io::ErrorKind::InvalidData);
 
-        let userinfo = resolve_redirect(BASE, "http://user@example.test/x")
+        let userinfo = base
+            .resolve("http://user@example.test/x")
             .expect_err("redirect user information must fail");
         assert_eq!(userinfo.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
     fn redirect_fragment_is_not_sent_to_the_origin() {
-        let resolved =
-            resolve_redirect(BASE, "../g?x=1#section").expect("HTTP redirect must resolve");
-        assert_eq!(resolved, "http://a/b/g?x=1");
+        let base = RequestUrl::parse(BASE).expect("valid RFC base");
+        let resolved = base
+            .resolve("../g?x=1#section")
+            .expect("HTTP redirect must resolve");
+        assert_eq!(resolved.path_and_query(), "/b/g?x=1");
+    }
+
+    #[test]
+    fn validated_hops_hold_targets_and_compare_effective_origins() {
+        let base = RequestUrl::parse("https://[::1]/a/b").expect("valid IPv6 origin");
+        let same = base
+            .resolve("//[::1]:443/c/d")
+            .expect("same effective origin");
+        assert!(base.same_origin(&same));
+        assert_eq!(same.origin(), base.origin());
+        let next = same
+            .resolve("../%2e?q=1#fragment")
+            .expect("valid relative hop");
+        assert_eq!(next.path_and_query(), "/%2e?q=1");
+        assert!(next.same_origin(&base));
+
+        let new_port = next.resolve("//[::1]:444/").expect("valid alternate port");
+        let new_scheme = next.resolve("http://[::1]:443/").expect("valid new scheme");
+        assert!(!new_port.same_origin(&base));
+        assert!(!new_scheme.same_origin(&base));
     }
 }

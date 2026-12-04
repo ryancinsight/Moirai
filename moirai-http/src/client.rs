@@ -1,6 +1,5 @@
 //! HTTP client orchestration across redirects, retries, framing, and pooling.
 
-use std::borrow::Cow;
 use std::io;
 use std::time::Duration;
 
@@ -10,9 +9,7 @@ use moirai_tls::TlsConnector;
 use crate::codec::{DEFAULT_MAX_RESPONSE_BYTES, read_response, write_request};
 use crate::conn::Conn;
 use crate::pool::IdlePool;
-use crate::redirect::{
-    forwarded_headers, is_redirect, parse_url, redirects_to_get, resolve_redirect,
-};
+use crate::redirect::{RequestUrl, forwarded_headers, is_redirect, redirects_to_get};
 use crate::{Origin, Response};
 
 const DEFAULT_MAX_IDLE_PER_ORIGIN: usize = 8;
@@ -162,8 +159,8 @@ impl HttpClient {
         headers: &'a [(&'a str, &'a str)],
         body: Option<&'a [u8]>,
     ) -> io::Result<Response> {
-        let mut current_method = Cow::Borrowed(method);
-        let mut current_url = Cow::Borrowed(url);
+        let mut current_method = method;
+        let mut current_url = RequestUrl::parse(url)?;
         let mut current_headers: Option<Vec<(&str, &str)>> = None;
         let mut current_body = body;
         let mut redirects_followed = 0usize;
@@ -171,12 +168,7 @@ impl HttpClient {
         loop {
             let request_headers = current_headers.as_deref().unwrap_or(headers);
             let response = self
-                .request_once_url(
-                    current_method.as_ref(),
-                    current_url.as_ref(),
-                    request_headers,
-                    current_body,
-                )
+                .request_once(current_method, &current_url, request_headers, current_body)
                 .await?;
             if !is_redirect(response.status) {
                 return Ok(response);
@@ -191,39 +183,41 @@ impl HttpClient {
                 ));
             }
 
-            let (origin, _) = parse_url(current_url.as_ref())?;
-            let next_url = resolve_redirect(current_url.as_ref(), location)?;
-            let (next_origin, _) = parse_url(&next_url)?;
-            let body_dropped = redirects_to_get(response.status, current_method.as_ref());
-            let next_headers =
-                forwarded_headers(request_headers, next_origin != origin, body_dropped);
+            let next_url = current_url.resolve(location)?;
+            let body_dropped = redirects_to_get(response.status, current_method);
+            let next_headers = forwarded_headers(
+                request_headers,
+                !next_url.same_origin(&current_url),
+                body_dropped,
+            );
             if body_dropped {
-                current_method = Cow::Borrowed("GET");
+                current_method = "GET";
                 current_body = None;
             }
             current_headers = Some(next_headers);
-            current_url = Cow::Owned(next_url);
+            current_url = next_url;
             redirects_followed = redirects_followed.checked_add(1).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "redirect counter overflow")
             })?;
         }
     }
 
-    async fn request_once_url(
+    async fn request_once(
         &self,
         method: &str,
-        url: &str,
+        url: &RequestUrl,
         headers: &[(&str, &str)],
         body: Option<&[u8]>,
     ) -> io::Result<Response> {
-        let (origin, path) = parse_url(url)?;
+        let origin = url.origin();
+        let path = url.path_and_query();
         let (mut connection, reused) = match self.pool.take(&origin, self.idle_timeout) {
             Some(connection) => (connection, true),
             None => (Conn::connect(&origin, &self.tls).await?, false),
         };
         let host = origin.host_header_value();
         let response = match self
-            .exchange(&mut connection, method, &host, &path, headers, body)
+            .exchange(&mut connection, method, &host, path, headers, body)
             .await
         {
             Err(pooled_error) if reused && is_idempotent(method) => {
@@ -231,7 +225,7 @@ impl HttpClient {
                 connection = Conn::connect(&origin, &self.tls)
                     .await
                     .map_err(|error| with_retry_context(error, &pooled_error))?;
-                self.exchange(&mut connection, method, &host, &path, headers, body)
+                self.exchange(&mut connection, method, &host, path, headers, body)
                     .await
                     .map_err(|error| with_retry_context(error, &pooled_error))
             }
