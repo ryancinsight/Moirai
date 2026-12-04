@@ -1,6 +1,7 @@
 //! Shared admission and polling for bounded future streams.
 
 use core::future::Future;
+use core::mem;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 
@@ -8,15 +9,20 @@ use futures_core::Stream;
 
 use super::{RetainedSlots, SlotKey};
 
+enum Source<S> {
+    Polling(Pin<Box<S>>),
+    Draining(Pin<Box<S>>),
+    Released,
+}
+
 pub(super) struct BufferedSource<S>
 where
     S: Stream,
     S::Item: Future,
 {
-    source: Pin<Box<S>>,
+    source: Source<S>,
     pub(super) slots: RetainedSlots<S::Item>,
     in_flight: usize,
-    source_done: bool,
 }
 
 impl<S> BufferedSource<S>
@@ -30,10 +36,9 @@ where
         let limit = upper.map_or(limit, |bound| limit.min(bound.max(1)));
         let exact = upper == Some(lower);
         Self {
-            source: Box::pin(source),
+            source: Source::Polling(Box::pin(source)),
             slots: RetainedSlots::new(limit, exact && lower > 0),
             in_flight: 0,
-            source_done: false,
         }
     }
 
@@ -44,16 +49,21 @@ where
     ) {
         let has_slots = self.slots.capacity() != 0;
         self.slots.register(context);
-        if !self.source_done {
+        if let Source::Polling(source) = &mut self.source {
             for _ in self.in_flight..self.slots.limit() {
-                match self.source.as_mut().poll_next(context) {
+                match source.as_mut().poll_next(context) {
                     Poll::Ready(Some(future)) => {
                         let slot = self.slots.insert(future);
                         self.in_flight += 1;
                         inserted(&mut self.slots, slot);
                     }
                     Poll::Ready(None) => {
-                        self.source_done = true;
+                        let Source::Polling(source) =
+                            mem::replace(&mut self.source, Source::Released)
+                        else {
+                            unreachable!("source was still polling");
+                        };
+                        self.source = Source::Draining(source);
                         break;
                     }
                     Poll::Pending => break,
@@ -86,15 +96,21 @@ where
         self.in_flight -= 1;
     }
 
-    fn is_finished(&self) -> bool {
-        self.source_done && self.in_flight == 0
-    }
-
     pub(super) fn finish(&mut self) -> bool {
-        if !self.is_finished() {
-            return false;
+        match self.source {
+            Source::Polling(_) => false,
+            Source::Draining(_) if self.in_flight != 0 => false,
+            Source::Draining(_) => {
+                self.slots.retire();
+                // The pending futures may need resources owned by the source.
+                // Drop it after every admitted item has been delivered.
+                let source = mem::replace(&mut self.source, Source::Released);
+                if let Source::Draining(source) = source {
+                    drop(source);
+                }
+                true
+            }
+            Source::Released => true,
         }
-        self.slots.retire();
-        true
     }
 }

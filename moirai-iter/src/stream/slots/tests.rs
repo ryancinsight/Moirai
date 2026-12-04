@@ -519,6 +519,44 @@ fn terminal_buffers_release_the_parent_with_a_stale_slot_waker_alive() {
 }
 
 #[test]
+fn terminal_buffers_release_the_source_after_delivering_pending_outputs() {
+    use futures::future::Either;
+
+    for ordered in [true, false] {
+        let resource = Arc::new(());
+        let live = Arc::downgrade(&resource);
+        let mut next = Some(pending_once(42));
+        let source = futures::stream::poll_fn(move |_| {
+            let _ = &resource;
+            Poll::Ready(next.take())
+        });
+        let mut stream = if ordered {
+            Either::Left(retained_buffered(source, 2))
+        } else {
+            Either::Right(retained_unordered(source, 2))
+        };
+        let mut context = Context::from_waker(core::task::Waker::noop());
+
+        assert!(Pin::new(&mut stream).poll_next(&mut context).is_pending());
+        assert!(live.upgrade().is_some());
+        assert_eq!(
+            Pin::new(&mut stream).poll_next(&mut context),
+            Poll::Ready(Some(42))
+        );
+        assert!(live.upgrade().is_some());
+        assert_eq!(
+            Pin::new(&mut stream).poll_next(&mut context),
+            Poll::Ready(None)
+        );
+        assert!(live.upgrade().is_none());
+        assert_eq!(
+            Pin::new(&mut stream).poll_next(&mut context),
+            Poll::Ready(None)
+        );
+    }
+}
+
+#[test]
 fn recreated_slot_wakers_preserve_identity() {
     let block = WakeBlock::new_root(2);
     let first = WakeBlock::waker(&block, 0);
