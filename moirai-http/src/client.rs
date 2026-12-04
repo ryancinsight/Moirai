@@ -217,51 +217,49 @@ impl HttpClient {
         body: Option<&[u8]>,
     ) -> io::Result<Response> {
         let (origin, path) = parse_url(url)?;
-        if let Some(connection) = self.pool.take(&origin, self.idle_timeout) {
-            match self
-                .try_once(connection, method, &origin, &path, headers, body)
-                .await
-            {
-                Ok(response) => return Ok(response),
-                Err(pooled_error) if !is_idempotent(method) => return Err(pooled_error),
-                Err(pooled_error) => {
-                    let connection = Conn::connect(&origin, &self.tls)
-                        .await
-                        .map_err(|error| with_retry_context(error, &pooled_error))?;
-                    return self
-                        .try_once(connection, method, &origin, &path, headers, body)
-                        .await
-                        .map_err(|error| with_retry_context(error, &pooled_error));
-                }
-            }
-        }
-
-        let connection = Conn::connect(&origin, &self.tls).await?;
-        self.try_once(connection, method, &origin, &path, headers, body)
+        let (mut connection, reused) = match self.pool.take(&origin, self.idle_timeout) {
+            Some(connection) => (connection, true),
+            None => (Conn::connect(&origin, &self.tls).await?, false),
+        };
+        let host = origin.host_header_value();
+        let response = match self
+            .exchange(&mut connection, method, &host, &path, headers, body)
             .await
-    }
-
-    async fn try_once(
-        &self,
-        mut connection: Conn,
-        method: &str,
-        origin: &Origin,
-        path: &str,
-        headers: &[(&str, &str)],
-        body: Option<&[u8]>,
-    ) -> io::Result<Response> {
-        let host = origin.host_header();
-        write_request(&mut connection, method, &host, path, headers, body).await?;
-        let response = read_response(
-            &mut connection,
-            method.eq_ignore_ascii_case("HEAD"),
-            self.max_response_bytes,
-        )
-        .await?;
+        {
+            Err(pooled_error) if reused && is_idempotent(method) => {
+                drop(connection);
+                connection = Conn::connect(&origin, &self.tls)
+                    .await
+                    .map_err(|error| with_retry_context(error, &pooled_error))?;
+                self.exchange(&mut connection, method, &host, &path, headers, body)
+                    .await
+                    .map_err(|error| with_retry_context(error, &pooled_error))
+            }
+            response => response,
+        }?;
+        drop(host);
         if response.keep_alive {
             self.pool.put(origin, connection, self.max_idle_per_host);
         }
         Ok(response)
+    }
+
+    async fn exchange(
+        &self,
+        connection: &mut Conn,
+        method: &str,
+        host: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+    ) -> io::Result<Response> {
+        write_request(connection, method, host, path, headers, body).await?;
+        read_response(
+            connection,
+            method.eq_ignore_ascii_case("HEAD"),
+            self.max_response_bytes,
+        )
+        .await
     }
 }
 

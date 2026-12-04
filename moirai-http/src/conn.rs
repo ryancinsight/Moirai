@@ -1,6 +1,7 @@
 //! Transport connection: a plain or TLS-wrapped Moirai TCP stream, unified as a
 //! single Moirai async stream via a static enum (no `dyn` on the hot path).
 
+use std::borrow::Cow;
 use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -31,11 +32,15 @@ impl Origin {
     /// non-default for the scheme (443 for https, 80 for http).
     #[must_use]
     pub fn host_header(&self) -> String {
+        self.host_header_value().into_owned()
+    }
+
+    pub(crate) fn host_header_value(&self) -> Cow<'_, str> {
         let default = if self.secure { 443 } else { 80 };
         if self.port == default {
-            self.host.clone()
+            Cow::Borrowed(&self.host)
         } else {
-            format!("{}:{}", self.host, self.port)
+            Cow::Owned(self.authority())
         }
     }
 }
@@ -126,6 +131,26 @@ impl AsyncWrite for Conn {
         match self.get_mut() {
             Conn::Plain(s) => AsyncWrite::poll_shutdown(Pin::new(s), cx),
             Conn::Tls(s) => AsyncWrite::poll_shutdown(Pin::new(s.as_mut()), cx),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_port_host_is_borrowed_and_nondefault_keeps_authority() {
+        for (secure, port) in [(false, 80), (true, 443)] {
+            let mut origin = Origin {
+                host: "[::1]".to_owned(),
+                secure,
+                port,
+            };
+            assert!(matches!(origin.host_header_value(), Cow::Borrowed("[::1]")));
+            assert_eq!(origin.host_header(), "[::1]");
+            origin.port = 8080;
+            assert_eq!(origin.host_header(), "[::1]:8080");
         }
     }
 }
