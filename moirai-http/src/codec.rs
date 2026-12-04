@@ -5,7 +5,10 @@ use std::io;
 
 use moirai_async::io::{AsyncReadExt, AsyncWrite};
 
-use crate::wire::{CRLF, append_content_length, append_field, write_head_and_body};
+use crate::wire::{
+    CRLF, append_content_length, append_field, content_length_line_len, field_line_len,
+    write_head_and_body,
+};
 
 mod response_buffer;
 use response_buffer::{ResponseBuffer, eof};
@@ -46,7 +49,7 @@ impl Response {
 /// `headers` are sent verbatim; `Host` and `Content-Length` are added when absent.
 ///
 /// # Errors
-/// Propagates write/flush failures.
+/// Propagates head allocation and write/flush failures.
 pub async fn write_request<S: AsyncWrite + Unpin>(
     stream: &mut S,
     method: &str,
@@ -55,26 +58,67 @@ pub async fn write_request<S: AsyncWrite + Unpin>(
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
 ) -> io::Result<()> {
-    let mut req = Vec::with_capacity(256);
+    let req = encode_request_head(method, host, path, headers, body.map(<[u8]>::len))?;
+    write_head_and_body(stream, &req, body.unwrap_or_default()).await
+}
+
+fn encode_request_head(
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    mut body_len: Option<usize>,
+) -> io::Result<Vec<u8>> {
+    const VERSION_SUFFIX: &[u8] = b" HTTP/1.1\r\n";
+    const FIXED_BYTES: usize = 1 + VERSION_SUFFIX.len() + CRLF.len();
+    let mut needs_host = true;
+    let overflow = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "HTTP request head size overflow",
+        )
+    };
+    let mut head_len = method
+        .len()
+        .checked_add(path.len())
+        .and_then(|len| len.checked_add(FIXED_BYTES))
+        .ok_or_else(overflow)?;
+    for &(name, value) in headers {
+        needs_host = needs_host && !name.eq_ignore_ascii_case("host");
+        if body_len.is_some() && name.eq_ignore_ascii_case("content-length") {
+            body_len = None;
+        }
+        let field_len = field_line_len(name, value.len()).ok_or_else(overflow)?;
+        head_len = head_len.checked_add(field_len).ok_or_else(overflow)?;
+    }
+    if needs_host {
+        let host_len = field_line_len("Host", host.len()).ok_or_else(overflow)?;
+        head_len = head_len.checked_add(host_len).ok_or_else(overflow)?;
+    }
+    head_len = head_len
+        .checked_add(body_len.map_or(0, content_length_line_len))
+        .ok_or_else(overflow)?;
+
+    let mut req = Vec::new();
+    req.try_reserve_exact(head_len)
+        .map_err(|_| io::Error::other("HTTP request head allocation failed"))?;
     req.extend_from_slice(method.as_bytes());
     req.push(b' ');
     req.extend_from_slice(path.as_bytes());
-    req.extend_from_slice(b" HTTP/1.1\r\n");
+    req.extend_from_slice(VERSION_SUFFIX);
 
-    let has = |n: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(n));
-    if !has("host") {
+    if needs_host {
         append_field(&mut req, "Host", host);
     }
-    for (k, v) in headers {
-        append_field(&mut req, k, v);
+    for &(name, value) in headers {
+        append_field(&mut req, name, value);
     }
-    if let Some(b) = body
-        && !has("content-length")
-    {
-        append_content_length(&mut req, b.len())?;
+    if let Some(len) = body_len {
+        append_content_length(&mut req, len)?;
     }
     req.extend_from_slice(CRLF);
-    write_head_and_body(stream, &req, body.unwrap_or_default()).await
+    debug_assert_eq!(req.len(), head_len);
+    Ok(req)
 }
 
 /// Parse a full HTTP response from `stream`. `is_head` suppresses body reading.
@@ -182,6 +226,32 @@ mod tests {
     use std::task::{Context, Poll};
 
     use moirai_async::io::AsyncRead;
+
+    #[test]
+    fn request_head_sizes_explicit_fields_and_empty_bodies() {
+        let value = "x".repeat(700);
+        let headers = [
+            ("hOsT", "override.example"),
+            ("X-Long", value.as_str()),
+            ("cOnTeNt-LeNgTh", "0"),
+        ];
+        let head = encode_request_head("POST", "ignored.example", "/", &headers, Some(0))
+            .expect("encode explicit fields");
+        assert_eq!(
+            head,
+            format!("POST / HTTP/1.1\r\nhOsT: override.example\r\nX-Long: {value}\r\ncOnTeNt-LeNgTh: 0\r\n\r\n")
+                .into_bytes()
+        );
+        assert_eq!(
+            encode_request_head("POST", "example.test", "/", &[], Some(0))
+                .expect("encode empty body"),
+            b"POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\n\r\n"
+        );
+        assert_eq!(
+            encode_request_head("GET", "example.test", "/", &[], None).expect("encode no body"),
+            b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n"
+        );
+    }
 
     #[test]
     fn request_borrows_body_across_partial_vectored_writes() {
