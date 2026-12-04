@@ -260,7 +260,6 @@ fn repeated_tail_slot_refill_uses_one_word_and_head_probe() {
     let tail = SlotKey {
         block: 0,
         slot: CAPACITY - 1,
-        global: CAPACITY - 1,
     };
     let baseline_probes = slots.vacancy_probe_counts();
     let mut expected = CAPACITY - 1;
@@ -297,7 +296,7 @@ fn zero_sized_futures_refill_every_physical_slot() {
         let Poll::Ready(()) = slots.poll(key) else {
             panic!("ready zero-sized future returned Pending");
         };
-        first.push(key.global);
+        first.push(slots.global_index(key));
         slots.return_vacant(key);
     }
     first.sort_unstable();
@@ -311,11 +310,28 @@ fn zero_sized_futures_refill_every_physical_slot() {
         let Poll::Ready(()) = slots.poll(key) else {
             panic!("refilled zero-sized future returned Pending");
         };
-        refill.push(key.global);
+        refill.push(slots.global_index(key));
         slots.return_vacant(key);
     }
     refill.sort_unstable();
     assert_eq!(refill, [0, 1, 2]);
+}
+
+#[test]
+fn ready_blocks_rotate_after_lazy_growth() {
+    let mut slots = RetainedSlots::new(8, 1, false);
+    assert_eq!(slots.take_ready(), None);
+    for value in 0..8 {
+        slots.insert(core::future::ready(value));
+    }
+
+    for expected in [0, 1, 2, 4, 3, 5, 6, 7] {
+        let key = slots.take_ready().expect("slot is ready");
+        assert_eq!(slots.global_index(key), expected);
+        assert_eq!(slots.poll(key), Poll::Ready(expected));
+        slots.return_vacant(key);
+    }
+    assert_eq!(slots.take_ready(), None);
 }
 
 #[test]
