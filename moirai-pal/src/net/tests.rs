@@ -294,6 +294,26 @@ fn connected_pair() -> (AsyncTcpStream, StdTcpStream) {
 }
 
 #[test]
+fn tcp_vectored_write_delivers_each_slice_in_order() {
+    let (mut stream, mut peer) = connected_pair();
+    peer.set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("set peer read timeout");
+    let mut remaining = &mut [IoSlice::new(b"head"), IoSlice::new(b"body")][..];
+    block_on(async {
+        while !remaining.is_empty() {
+            let written = std::future::poll_fn(|cx| stream.poll_write_vectored(cx, remaining))
+                .await
+                .expect("vectored write");
+            assert_ne!(written, 0);
+            IoSlice::advance_slices(&mut remaining, written);
+        }
+    });
+    let mut received = [0; 8];
+    peer.read_exact(&mut received).expect("read both slices");
+    assert_eq!(&received, b"headbody");
+}
+
+#[test]
 fn self_wake_fallback_wakes_once_per_pending_poll() {
     // Without an active reactor every `WouldBlock` poll re-wakes its own task:
     // N pending polls produce N wakes however long the socket stays idle.

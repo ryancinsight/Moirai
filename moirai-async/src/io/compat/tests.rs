@@ -1,12 +1,6 @@
-//! Value and readiness tests for [`TokioCompat`] and [`MoiraiCompat`].
-//!
-//! The native path is [`PipeEnd`], an in-memory bounded pipe that stores the
-//! waker of the most recent `Pending` poll on each side. Driving the same
-//! payload through it directly, through `TokioCompat`, through a Tokio
-//! `duplex` behind `MoiraiCompat`, and through both wrappers stacked must
-//! yield the same bytes. Counting wakers then show which task context a
-//! `Pending` poll registered.
+//! Compatibility tests over a bounded in-memory pipe with replaceable wakers.
 
+#[cfg(feature = "tokio-compat")]
 use super::{MoiraiCompat, TokioCompat};
 use crate::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use std::collections::VecDeque;
@@ -15,10 +9,16 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Wake, Waker};
+#[cfg(feature = "tokio-compat")]
 use tokio_dep as tokio;
+#[cfg(feature = "tokio-compat")]
 use tokio_dep::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+#[cfg(feature = "tokio-compat")]
 mod buffered;
+#[cfg(feature = "futures-io-compat")]
+mod futures_io;
+#[cfg(feature = "tokio-compat")]
 mod vectored;
 
 #[derive(Default)]
@@ -193,6 +193,7 @@ async fn collect_moirai<R: AsyncRead + Unpin>(mut reader: R) -> Vec<u8> {
     }
 }
 
+#[cfg(feature = "tokio-compat")]
 async fn send_tokio<W: tokio::io::AsyncWrite + Unpin>(mut writer: W, payload: &[u8]) {
     writer
         .write_all(payload)
@@ -201,6 +202,7 @@ async fn send_tokio<W: tokio::io::AsyncWrite + Unpin>(mut writer: W, payload: &[
     writer.shutdown().await.expect("Tokio shutdown must close");
 }
 
+#[cfg(feature = "tokio-compat")]
 async fn collect_tokio<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> Vec<u8> {
     let mut output = Vec::new();
     reader
@@ -210,6 +212,7 @@ async fn collect_tokio<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> Vec<u8
     output
 }
 
+#[cfg(feature = "tokio-compat")]
 #[test]
 fn chunked_transfer_is_byte_identical_on_native_and_wrapped_paths() {
     const CAPACITY: usize = 7;
@@ -276,6 +279,7 @@ fn chunked_transfer_is_byte_identical_on_native_and_wrapped_paths() {
     );
 }
 
+#[cfg(feature = "tokio-compat")]
 #[test]
 fn tokio_read_registers_the_polling_context_and_repoll_replaces_it() {
     let (mut writer, reader) = pipe(8);
@@ -302,6 +306,7 @@ fn tokio_read_registers_the_polling_context_and_repoll_replaces_it() {
     assert_eq!(buf.filled(), b"xy");
 }
 
+#[cfg(feature = "tokio-compat")]
 #[test]
 fn moirai_read_registers_the_polling_context_and_repoll_replaces_it() {
     let (mut far, near) = tokio::io::duplex(8);
@@ -326,6 +331,7 @@ fn moirai_read_registers_the_polling_context_and_repoll_replaces_it() {
     assert_eq!(&buf[..2], b"xy");
 }
 
+#[cfg(feature = "tokio-compat")]
 #[test]
 fn tokio_write_backpressure_wakes_the_latest_polling_context() {
     let (writer, mut reader) = pipe(3);
@@ -355,6 +361,7 @@ fn tokio_write_backpressure_wakes_the_latest_polling_context() {
     assert!(matches!(poll, Poll::Ready(Ok(2))));
 }
 
+#[cfg(feature = "tokio-compat")]
 #[test]
 fn moirai_write_backpressure_wakes_the_latest_polling_context() {
     let (near, mut far) = tokio::io::duplex(3);
@@ -384,6 +391,7 @@ fn moirai_write_backpressure_wakes_the_latest_polling_context() {
     assert!(matches!(poll, Poll::Ready(Ok(2))));
 }
 
+#[cfg(feature = "tokio-compat")]
 #[test]
 fn tokio_shutdown_reaches_the_reader_as_eof_and_wakes_it() {
     let (writer, mut reader) = pipe(8);
@@ -425,6 +433,7 @@ fn tokio_shutdown_reaches_the_reader_as_eof_and_wakes_it() {
     });
 }
 
+#[cfg(feature = "tokio-compat")]
 #[test]
 fn moirai_observes_tokio_peer_eof_and_broken_pipe() {
     let (mut far, near) = tokio::io::duplex(8);
@@ -455,6 +464,7 @@ fn moirai_observes_tokio_peer_eof_and_broken_pipe() {
     });
 }
 
+#[cfg(feature = "tokio-compat")]
 #[test]
 fn zero_length_operations_transfer_nothing_and_keep_pending_data() {
     let (writer, reader) = pipe(8);

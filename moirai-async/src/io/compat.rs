@@ -1,3 +1,8 @@
+#[cfg(feature = "futures-io-compat")]
+mod futures_io;
+#[cfg(feature = "futures-io-compat")]
+pub use futures_io::{ToFuturesIo, ToMoiraiIo};
+
 // These are used only by the `tokio-compat` trait-bridge impls below.
 #[cfg(feature = "tokio-compat")]
 use std::io::{self, IoSlice};
@@ -12,7 +17,7 @@ use crate::io::traits::{AsyncBufRead, AsyncRead, AsyncWrite};
 #[cfg(feature = "tokio-compat")]
 use tokio_dep as tokio;
 
-#[cfg(all(test, feature = "tokio-compat"))]
+#[cfg(all(test, any(feature = "tokio-compat", feature = "futures-io-compat")))]
 mod tests;
 
 /// Exposes a Moirai reader, writer, or buffered reader through the
