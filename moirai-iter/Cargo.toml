@@ -31,9 +31,7 @@ libc = "0.2"
 futures = "0.3"
 criterion = { workspace = true }
 proptest = { workspace = true }
-# The workspace Loom command applies `cfg(loom)` globally. Tokio's `time` and
-# local-task modules then require its sync-gated internal `AtomicWaker`.
-tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+moirai-async.workspace = true
 
 [target.'cfg(loom)'.dev-dependencies]
 loom = { workspace = true }

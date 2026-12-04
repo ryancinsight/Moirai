@@ -30,6 +30,7 @@ moirai-gpu = { workspace = true, optional = true }
 moirai-utils = { workspace = true }
 mnemosyne = { workspace = true, optional = true }
 melinoe = { workspace = true, optional = true }
+tokio = { version = "1.0", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"], optional = true }
 
 [target.'cfg(any(unix, windows))'.dependencies]
 moirai-quic.workspace = true
@@ -40,7 +41,6 @@ fastrand = { workspace = true }
 proptest = { workspace = true }
 futures = "0.3"
 rayon = "1.8"
-tokio = { version = "1.0", features = ["full"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
@@ -67,10 +67,12 @@ path = "examples/performance_demo.rs"
 [[example]]
 name = "moirai_vs_tokio_rayon_comparison"
 path = "examples/moirai_vs_tokio_rayon_comparison.rs"
+required-features = ["tokio-comparison"]
 
 [[example]]
 name = "real_world_data_pipeline"
 path = "examples/real_world_data_pipeline.rs"
+required-features = ["tokio-comparison"]
 
 [[example]]
 name = "rayon_parallel_patterns"
@@ -79,15 +81,17 @@ path = "examples/rayon_parallel_patterns.rs"
 [[example]]
 name = "tokio_task_fanout"
 path = "examples/tokio_task_fanout.rs"
-required-features = ["async"]
+required-features = ["async", "tokio-comparison"]
 
 [[example]]
 name = "tokio_mpsc_pipeline"
 path = "examples/tokio_mpsc_pipeline.rs"
+required-features = ["tokio-comparison"]
 
 [[example]]
 name = "tokio_multi_producer_pipeline"
 path = "examples/tokio_multi_producer_pipeline.rs"
+required-features = ["tokio-comparison"]
 
 [[example]]
 name = "async_timer"
@@ -165,6 +169,7 @@ encryption = ["moirai-transport/encryption"]
 compression = ["moirai-transport/compression"]
 metrics = ["moirai-metrics", "moirai-core/metrics", "moirai-transport/metrics"]
 tokio-compat = ["moirai-async/tokio-compat"]
+tokio-comparison = ["dep:tokio"]
 no-std = ["moirai-core/no-std"]
 
 [lints]

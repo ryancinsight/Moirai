@@ -1,6 +1,6 @@
-# moirai Atlas v1 release handoffs
+# Moirai Atlas v1 release handoffs
 
-Atlas audited [`aae9ba6f`](https://github.com/ryancinsight/moirai/commit/aae9ba6f0e8279a288df04d7958ee53578cb40eb) on 2026-12-02. Default [`aae9ba6f`](https://github.com/ryancinsight/moirai/commit/aae9ba6f0e8279a288df04d7958ee53578cb40eb) matched the audited gitlink. Start with **0.12.x → 0.13.x → 0.15.x on the runtime and host ladder** and choose exact package candidate numbers through the local release plan.
+Atlas audited [`aae9ba6f`](https://github.com/ryancinsight/moirai/commit/aae9ba6f0e8279a288df04d7958ee53578cb40eb) on 2026-12-02. The Moirai default branch matched the audited gitlink at that point. The [local release sprints](../backlog/milestones.md#release-sprints) sequence 0.12.x execution, 0.13.x transport, 0.14.x host qualification, and 0.15.x stabilization. Use the exact package artifacts selected by that plan for Atlas qualification.
 
 [Atlas provider and consumer contracts](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/README.md#provider-changes-and-consumer-acceptance) · [Atlas patch sprint checklist](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/sprints.md) · [Full crate dependency inventory](https://github.com/ryancinsight/atlas/blob/a126c0e81cb5838f98be61808035f0dcd23b8423/docs/coordination/v1-release/dependencies.tsv)
 
@@ -8,6 +8,7 @@ Atlas audited [`aae9ba6f`](https://github.com/ryancinsight/moirai/commit/aae9ba6
 
 - Incoming gates **F03**. Inspect the actual dependency version, source and activated feature before changing a product path.
 - Outgoing gates **F04, F05**. Publish or otherwise qualify WebView identity separately. Replay Metis hosted IPC and lifecycle, Consus I/O, Coeus execution and the selected Apollo/Hephaestus/Kwavers paths.
+- For the [v0.12.7 stream handoff](../backlog/milestones.md#retained-stream-qualification), publish the `moirai-utils` provider containing the shared one-shot API before its `moirai-async` and `moirai-iter` consumers. Verify their normalized dependencies from fresh registry consumers and run the executor and cancellation paths before advancing an Atlas pin.
 
 ## Release checklist
 
