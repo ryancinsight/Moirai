@@ -87,9 +87,10 @@ impl WakeBlock {
         }
     }
 
-    pub(super) fn clear_parent(&self) {
-        if let ParentWaker::Root(parent) = &self.parent {
-            drop(parent.take());
+    pub(super) fn take_parent(&self) -> Option<Waker> {
+        match &self.parent {
+            ParentWaker::Root(parent) => parent.take(),
+            ParentWaker::Shared(_) => None,
         }
     }
 

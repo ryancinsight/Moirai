@@ -456,16 +456,25 @@ fn cloned_slot_wakers_keep_the_shared_block_alive() {
 }
 
 #[test]
-fn exhausted_buffers_release_the_parent_with_a_stale_slot_waker_alive() {
+fn terminal_buffers_release_the_parent_with_a_stale_slot_waker_alive() {
     use core::cell::RefCell;
     use futures::future::Either;
 
-    for ordered in [true, false] {
+    for (ordered, exhaust) in [(true, true), (true, false), (false, true), (false, false)] {
         let saved = RefCell::new(None);
-        let source = futures::stream::iter([core::future::poll_fn(|context| {
-            saved.replace(Some(context.waker().clone()));
-            Poll::Ready(())
-        })]);
+        // An unknown-length source admits these futures into distinct blocks.
+        let mut futures = core::iter::repeat_with(|| {
+            core::future::poll_fn(|context| {
+                saved.replace(Some(context.waker().clone()));
+                if exhaust {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+        })
+        .take(2);
+        let source = futures::stream::poll_fn(|_| Poll::Ready(futures.next()));
         let mut stream = if ordered {
             Either::Left(retained_buffered(source, 2))
         } else {
@@ -476,23 +485,36 @@ fn exhausted_buffers_release_the_parent_with_a_stale_slot_waker_alive() {
         });
         let parent_waker = waker(Arc::clone(&parent));
         let mut context = Context::from_waker(&parent_waker);
+        let first = Pin::new(&mut stream).poll_next(&mut context);
         assert_eq!(
-            Pin::new(&mut stream).poll_next(&mut context),
-            Poll::Ready(Some(()))
+            first,
+            if exhaust {
+                Poll::Ready(Some(()))
+            } else {
+                Poll::Pending
+            }
         );
         assert_eq!(Arc::strong_count(&parent), 3);
-        assert_eq!(
-            Pin::new(&mut stream).poll_next(&mut context),
-            Poll::Ready(None)
-        );
+        if exhaust {
+            assert_eq!(
+                Pin::new(&mut stream).poll_next(&mut context),
+                Poll::Ready(Some(()))
+            );
+            assert_eq!(
+                Pin::new(&mut stream).poll_next(&mut context),
+                Poll::Ready(None)
+            );
+            assert_eq!(Arc::strong_count(&parent), 2);
+            assert_eq!(
+                Pin::new(&mut stream).poll_next(&mut context),
+                Poll::Ready(None)
+            );
+        }
+        drop(stream);
         assert_eq!(Arc::strong_count(&parent), 2);
 
         saved.take().expect("slot waker escaped").wake();
         assert_eq!(parent.wakes.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            Pin::new(&mut stream).poll_next(&mut context),
-            Poll::Ready(None)
-        );
     }
 }
 

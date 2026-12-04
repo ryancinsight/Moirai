@@ -1,7 +1,7 @@
 //! Retained bounded storage for in-flight futures.
 
 use core::future::Future;
-use core::task::{Context, Poll};
+use core::task::{Context, Poll, Waker};
 
 use std::sync::Arc;
 
@@ -192,16 +192,20 @@ impl<Fut> RetainedSlots<Fut> {
 
     /// Release storage once the exhausted stream has yielded every value.
     fn retire(&mut self) {
-        let Some(first) = self.first.take() else {
+        if self.first.is_none() {
             return;
-        };
-        // Stale slot wakers may still own their wake blocks. Clear the
-        // root registration so they stop retaining the consuming task.
+        }
+        let parent = self.take_parent();
         self.capacity = 0;
         self.ready_block_cursor = 0;
         self.vacant_blocks = [0; VACANT_BLOCK_WORDS];
+        self.first = None;
         self.overflow = Vec::new();
-        first.wake.clear_parent();
+        drop(parent);
+    }
+
+    fn take_parent(&self) -> Option<Waker> {
+        self.first.as_ref()?.wake.take_parent()
     }
 
     fn block_count(&self) -> usize {
@@ -380,6 +384,14 @@ impl<Fut> RetainedSlots<Fut> {
             block = next;
         }
         None
+    }
+}
+
+impl<Fut> Drop for RetainedSlots<Fut> {
+    fn drop(&mut self) {
+        // Slot wakers may outlive the stream and still own their wake blocks.
+        // Release the consuming task before dropping the pending futures.
+        drop(self.take_parent());
     }
 }
 
