@@ -49,10 +49,10 @@ macro_rules! pin_future {
                     ::core::iter::IntoIterator>::Item: ::core::marker::Unpin,
             {}
 
-            #[allow(dead_code, reason = "the overlapping impls enforce the Drop restriction")]
+            #[expect(dead_code, reason = "the overlapping impls enforce the Drop restriction")]
             trait NoCustomDrop {}
 
-            #[allow(drop_bounds)]
+            #[expect(drop_bounds, reason = "the bound exists to make a custom Drop impl overlap and fail coherence")]
             impl<T: ::core::ops::Drop> NoCustomDrop for T {}
 
             impl<$parameter> NoCustomDrop for $adapter<$parameter> {}

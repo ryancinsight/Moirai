@@ -34,3 +34,7 @@ fuzz/corpus
 fuzz/artifacts
 fuzz/coverage
 docs/book/book
+
+# Linux test binaries can leave a core file in their package directory.
+/moirai/core
+/tests/core

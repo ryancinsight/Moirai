@@ -6,7 +6,7 @@
 //!   the owner shrinks the deque (ZST)
 //! - [`SharedEpochReclaim`] — shared epoch-counter reclamation (ZST)
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use crate::deque::loom_interop::atomic::{AtomicUsize, Ordering};
 
 // ── Sealed trait ─────────────────────────────────────────────────────────────
 

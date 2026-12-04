@@ -106,6 +106,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Reject tracked ELF core dumps
+        run: python3 scripts/check_core_dumps.py
+
       - name: Set up Rust 1.97.0
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
@@ -128,6 +131,9 @@ jobs:
 
       - name: Lint workspace
         run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
+
+      - name: Run native iterator and integration tests with default features
+        run: cargo nextest run --locked -p moirai-iter -p moirai-tests
 
       - name: Run workspace tests
         run: cargo nextest run --locked --workspace --all-features
@@ -223,6 +229,7 @@ jobs:
           -p moirai-iter --test loom_retained_ready_set
           -p moirai-scheduler
           --test loom_chase_lev
+          --test loom_chase_lev_deque
           --test loom_chase_lev_resize_gate
           --test loom_chase_lev_slot_claim
           -p moirai-executor

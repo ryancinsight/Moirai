@@ -4,9 +4,10 @@ use super::super::reclaim::{DeferredReclaim, DequeReclaimPolicy, SharedEpochRecl
 use super::capacity::DequeCapacity;
 use super::inner::ChaseLevInner;
 use super::steal_outcome::{StealResult, StolenBatch};
+use crate::deque::loom_interop::Arc;
 #[cfg(test)]
-use std::sync::atomic::Ordering;
-use std::{cell::Cell, marker::PhantomData, sync::Arc};
+use crate::deque::loom_interop::atomic::Ordering;
+use std::{cell::Cell, marker::PhantomData};
 
 /// The unique bottom-side endpoint of a Chase-Lev work-stealing deque.
 ///

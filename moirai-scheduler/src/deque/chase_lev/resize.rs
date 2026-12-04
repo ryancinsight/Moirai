@@ -4,7 +4,7 @@ use super::super::reclaim::{DequeReclaimPolicy, DequeReclaimState, SharedEpochRe
 use super::capacity::DequeCapacity;
 use super::inner::ChaseLevInner;
 use super::storage::Array;
-use std::sync::atomic::Ordering;
+use crate::deque::loom_interop::atomic::Ordering;
 
 impl<T, P> ChaseLevInner<T, P>
 where

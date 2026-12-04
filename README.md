@@ -277,8 +277,14 @@ cargo run -p moirai-runtime --example rayon_parallel_patterns
   [Tokio-style patterns](moirai/examples/tokio_task_fanout.rs),
   [Moirai vs Tokio/Rayon](moirai/examples/moirai_vs_tokio_rayon_comparison.rs)
 
-Some examples require non-default features (`gpu_acceleration` needs `gpu`;
-`async_timer` and `tokio_task_fanout` need `async`).
+`gpu_acceleration` needs the `gpu` feature, and `async_timer` needs `async`.
+Examples that compare against Tokio also need `tokio-comparison`.
+
+```bash
+cargo run -p moirai-runtime --features tokio-comparison --example tokio_task_fanout
+cargo bench -p moirai-benchmarks --features tokio-comparison --bench async_tcp_comparison
+cargo test -p moirai-tests --features tokio-compat
+```
 
 ## Performance evidence
 

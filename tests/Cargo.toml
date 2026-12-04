@@ -11,12 +11,15 @@ publish = false
 description = "Integration tests for Moirai concurrency library"
 
 [dependencies]
-moirai = { package = "moirai-runtime", path = "../moirai", version = "0.12.0", features = ["full", "tokio-compat"] }
+moirai = { package = "moirai-runtime", path = "../moirai", version = "0.12.0", features = ["full"] }
 moirai-utils = { path = "../moirai-utils", version = "0.12.0", features = ["std"] }
-tokio = { version = "1.0", features = ["full"] }
+tokio = { version = "1.0", default-features = false, features = ["io-util", "macros", "rt"], optional = true }
 tempfile = "3.0"
 futures = "0.3"
 fastrand = "2.0"
+
+[features]
+tokio-compat = ["dep:tokio", "moirai/tokio-compat"]
 
 [lints]
 workspace = true

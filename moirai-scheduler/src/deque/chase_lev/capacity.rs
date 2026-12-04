@@ -1,6 +1,7 @@
 //! Validated allocation capacity for the Chase-Lev deque.
 
-use std::{fmt, marker::PhantomData, mem::MaybeUninit, sync::atomic::AtomicIsize};
+use crate::deque::loom_interop::atomic::AtomicIsize;
+use std::{fmt, marker::PhantomData, mem::MaybeUninit};
 
 pub(crate) const MIN_DEQUE_CAPACITY: usize = 16;
 

@@ -92,6 +92,11 @@ mod endpoints;
 mod gate;
 mod inner;
 mod owner;
+
+// Re-export the deque-level loom interop so production sources included by
+// path in `tests/loom_chase_lev_resize_gate.rs` resolve `super::loom_interop`
+// in both the library and the test crate.
+pub(crate) use crate::deque::loom_interop;
 mod resize;
 mod steal_outcome;
 mod storage;

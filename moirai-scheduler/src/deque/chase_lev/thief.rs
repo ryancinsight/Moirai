@@ -3,7 +3,8 @@
 use super::super::reclaim::{DequeReclaimPolicy, DequeReclaimState};
 use super::inner::ChaseLevInner;
 use super::steal_outcome::{MAX_BATCH_STEAL, StealResult, StolenBatch};
-use std::{mem::MaybeUninit, sync::atomic::Ordering};
+use crate::deque::loom_interop::atomic::{Ordering, fence};
+use std::mem::MaybeUninit;
 
 impl<T, P> ChaseLevInner<T, P>
 where
@@ -30,7 +31,7 @@ where
         // SeqCst fence: pairs with the owner's fence in `pop`. The owner's `bottom`
         // store is Relaxed, so the `bottom` load below can observe it only through
         // the total order the two fences share; an Acquire load cannot provide it.
-        std::sync::atomic::fence(Ordering::SeqCst);
+        fence(Ordering::SeqCst);
         let b = self.bottom.load(Ordering::Acquire);
 
         if b.wrapping_sub(t) > 0 {

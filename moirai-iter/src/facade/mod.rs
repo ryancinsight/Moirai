@@ -180,6 +180,7 @@ pub fn async_range(start: usize, end: usize) -> impl AsyncIterator<Item = usize>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moirai_executor::block_on;
 
     #[test]
     fn map_preserves_context_without_string_dispatch() {
@@ -191,18 +192,20 @@ mod tests {
         assert_eq!(values, "Parallel");
     }
 
-    #[tokio::test]
-    async fn facade_map_filter_reduce_preserve_value_semantics() {
-        let values = moirai_iter_hybrid(vec![1_u64, 2, 3, 4, 5])
-            .map(|value| value * 3)
-            .filter(|value| value % 2 == 1)
-            .collect()
-            .await;
-        assert_eq!(values, vec![3, 9, 15]);
+    #[test]
+    fn facade_map_filter_reduce_preserve_value_semantics() {
+        block_on(async {
+            let values = moirai_iter_hybrid(vec![1_u64, 2, 3, 4, 5])
+                .map(|value| value * 3)
+                .filter(|value| value % 2 == 1)
+                .collect()
+                .await;
+            assert_eq!(values, vec![3, 9, 15]);
 
-        let reduced = moirai_iter_parallel(vec![1_u64, 2, 3, 4])
-            .reduce_parallel(|left, right| left + right)
-            .await;
-        assert_eq!(reduced, Some(10));
+            let reduced = moirai_iter_parallel(vec![1_u64, 2, 3, 4])
+                .reduce_parallel(|left, right| left + right)
+                .await;
+            assert_eq!(reduced, Some(10));
+        });
     }
 }

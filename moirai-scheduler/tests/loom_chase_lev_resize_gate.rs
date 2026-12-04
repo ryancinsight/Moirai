@@ -33,6 +33,8 @@ use loom::thread;
 
 #[path = "../src/deque/chase_lev/contention.rs"]
 mod contention;
+#[path = "../src/deque/loom_interop.rs"]
+mod loom_interop;
 #[path = "../src/deque/chase_lev/gate.rs"]
 mod production_gate;
 use production_gate::{ResizeGate, StealAccessGuard};
