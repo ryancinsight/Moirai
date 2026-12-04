@@ -6,7 +6,7 @@ use core::task::{Context, Poll};
 
 use futures_core::Stream;
 
-use super::{RetainedSlots, source_slot_plan};
+use super::buffer::BufferedSource;
 
 /// Completion-order bounded stream used when output order is irrelevant.
 pub(crate) struct RetainedUnordered<S>
@@ -14,10 +14,7 @@ where
     S: Stream,
     S::Item: Future,
 {
-    source: Pin<Box<S>>,
-    slots: RetainedSlots<S::Item>,
-    active: usize,
-    source_done: bool,
+    buffer: BufferedSource<S>,
 }
 
 /// Buffer `source` without retaining a task node per item.
@@ -26,38 +23,8 @@ where
     S: Stream,
     S::Item: Future,
 {
-    let (limit, initial_block_len, eager) = source_slot_plan(&source, limit);
     RetainedUnordered {
-        source: Box::pin(source),
-        slots: RetainedSlots::new(limit, initial_block_len, eager),
-        active: 0,
-        source_done: false,
-    }
-}
-
-impl<S> RetainedUnordered<S>
-where
-    S: Stream,
-    S::Item: Future,
-{
-    fn fill(&mut self, context: &mut Context<'_>) {
-        if self.source_done || self.active == self.slots.limit() {
-            return;
-        }
-
-        while self.active < self.slots.limit() {
-            match self.source.as_mut().poll_next(context) {
-                Poll::Ready(Some(future)) => {
-                    self.active += 1;
-                    self.slots.insert(future);
-                }
-                Poll::Ready(None) => {
-                    self.source_done = true;
-                    break;
-                }
-                Poll::Pending => break,
-            }
-        }
+        buffer: BufferedSource::new(source, limit),
     }
 }
 
@@ -72,28 +39,14 @@ where
         // `source` and each future have independent pinned ownership. The
         // outer value contains no self-reference and may therefore be moved.
         let this = self.get_mut();
-        let had_slots = this.slots.capacity() != 0;
-        this.slots.register(context);
-        this.fill(context);
-        if !had_slots {
-            this.slots.register(context);
+        this.buffer.fill(context, |_, _| {});
+        let mut budget = this.buffer.slots.capacity();
+        if let Some((slot, output)) = this.buffer.poll_ready(&mut budget) {
+            this.buffer.release(slot);
+            return Poll::Ready(Some(output));
         }
 
-        for _ in 0..this.slots.capacity() {
-            let Some(slot) = this.slots.take_ready() else {
-                break;
-            };
-            if !this.slots.is_pollable(slot) {
-                continue;
-            }
-            if let Poll::Ready(output) = this.slots.poll(slot) {
-                this.slots.return_vacant(slot);
-                this.active -= 1;
-                return Poll::Ready(Some(output));
-            }
-        }
-
-        if this.source_done && this.active == 0 {
+        if this.buffer.is_finished() {
             Poll::Ready(None)
         } else {
             Poll::Pending

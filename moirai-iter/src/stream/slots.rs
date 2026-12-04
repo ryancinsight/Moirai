@@ -3,9 +3,9 @@
 use core::future::Future;
 use core::task::{Context, Poll};
 
-use futures_core::Stream;
 use std::sync::Arc;
 
+mod buffer;
 mod cell;
 mod ordered;
 mod unordered;
@@ -32,7 +32,6 @@ const _: () = assert!(
 struct SlotKey {
     block: usize,
     slot: usize,
-    global: usize,
 }
 
 /// One independently pinned block in a lazily growing slot set.
@@ -131,7 +130,6 @@ where
 struct RetainedSlots<Fut> {
     first: Option<SlotBlock<Fut>>,
     overflow: Vec<SlotBlock<Fut>>,
-    root: Option<Arc<WakeBlock>>,
     capacity: usize,
     limit: usize,
     initial_block_len: usize,
@@ -154,7 +152,6 @@ impl<Fut> RetainedSlots<Fut> {
         let mut slots = Self {
             first: None,
             overflow: Vec::new(),
-            root: None,
             capacity: 0,
             limit,
             initial_block_len,
@@ -180,11 +177,11 @@ impl<Fut> RetainedSlots<Fut> {
     }
 
     fn register(&self, context: &Context<'_>) {
-        if let Some(root) = &self.root {
+        if let Some(first) = &self.first {
             // `AtomicWaker` owns the register-versus-wake race. The Moirai
             // ready bit remains the durable event when concurrent wakes
             // coalesce into one parent scheduling edge.
-            root.register(context.waker());
+            first.wake.register(context.waker());
         }
     }
 
@@ -240,11 +237,11 @@ impl<Fut> RetainedSlots<Fut> {
         };
         let slot = global - self.block_start(block);
         debug_assert!(slot < self.block(block).slots.len());
-        SlotKey {
-            block,
-            slot,
-            global,
-        }
+        SlotKey { block, slot }
+    }
+
+    fn global_index(&self, key: SlotKey) -> usize {
+        self.block_start(key.block) + key.slot
     }
 
     fn grow(&mut self) {
@@ -257,13 +254,11 @@ impl<Fut> RetainedSlots<Fut> {
         }
         .min(remaining);
         let block_index = self.block_count();
-        if let Some(root) = &self.root {
+        if let Some(first) = &self.first {
             self.overflow
-                .push(SlotBlock::new_child(block_len, Arc::clone(root)));
+                .push(SlotBlock::new_child(block_len, Arc::clone(&first.wake)));
         } else {
-            let block = SlotBlock::new_root(block_len);
-            self.root = Some(Arc::clone(&block.wake));
-            self.first = Some(block);
+            self.first = Some(SlotBlock::new_root(block_len));
         }
         self.capacity += block_len;
         self.mark_block_vacant(block_index);
@@ -316,11 +311,7 @@ impl<Fut> RetainedSlots<Fut> {
         if !self.block(block).has_vacant() {
             self.clear_block_vacant(block);
         }
-        Some(SlotKey {
-            block,
-            slot,
-            global: self.block_start(block) + slot,
-        })
+        Some(SlotKey { block, slot })
     }
 
     fn insert(&mut self, future: Fut) -> SlotKey {
@@ -333,6 +324,7 @@ impl<Fut> RetainedSlots<Fut> {
         key
     }
 
+    #[cfg(test)]
     fn is_pollable(&self, key: SlotKey) -> bool {
         self.block(key.block).is_pollable(key.slot)
     }
@@ -364,21 +356,25 @@ impl<Fut> RetainedSlots<Fut> {
     }
 
     fn take_ready(&mut self) -> Option<SlotKey> {
-        let block_count = self.block_count();
-        if block_count == 0 {
-            return None;
+        if self.overflow.is_empty() {
+            let slot = self.first.as_mut()?.take_ready()?;
+            return Some(SlotKey { block: 0, slot });
         }
-        let start = self.ready_block_cursor % block_count;
-        for offset in 0..block_count {
-            let block = (start + offset) % block_count;
-            if let Some(slot) = self.block_mut(block).take_ready() {
-                self.ready_block_cursor = (block + 1) % block_count;
-                return Some(SlotKey {
-                    block,
-                    slot,
-                    global: self.block_start(block) + slot,
-                });
+        let block_count = self.block_count();
+        let mut block = self.ready_block_cursor;
+        debug_assert!(block < block_count);
+        for _ in 0..block_count {
+            let slot = self.block_mut(block).take_ready();
+            let next = if block + 1 == block_count {
+                0
+            } else {
+                block + 1
+            };
+            if let Some(slot) = slot {
+                self.ready_block_cursor = next;
+                return Some(SlotKey { block, slot });
             }
+            block = next;
         }
         None
     }
@@ -389,20 +385,14 @@ where
     Fut: Future,
 {
     fn poll(&mut self, key: SlotKey) -> Poll<Fut::Output> {
-        self.block_mut(key.block).poll(key.slot)
+        let block = self.block_mut(key.block);
+        // A retained waker may outlive its original slot occupant.
+        if block.is_pollable(key.slot) {
+            block.poll(key.slot)
+        } else {
+            Poll::Pending
+        }
     }
-}
-
-fn source_slot_plan<S>(source: &S, configured_limit: usize) -> (usize, usize, bool)
-where
-    S: Stream,
-{
-    let configured_limit = configured_limit.max(1);
-    let (lower, upper) = source.size_hint();
-    let limit = upper.map_or(configured_limit, |bound| configured_limit.min(bound.max(1)));
-    let exact = upper == Some(lower);
-    let initial_block_len = if exact { limit.min(lower.max(1)) } else { 1 };
-    (limit, initial_block_len, exact && lower > 0)
 }
 
 #[cfg(test)]
