@@ -1,7 +1,7 @@
 //! Waker registration: a re-poll replaces the stored context on both read
 //! and write paths, in both wrapping directions.
 
-use super::{pipe, poll_under, Wakes};
+use super::{Wakes, pipe, poll_under};
 use crate::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, MoiraiCompat, TokioCompat};
 use std::pin::Pin;
 use std::task::Poll;
