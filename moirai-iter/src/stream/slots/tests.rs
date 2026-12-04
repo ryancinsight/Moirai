@@ -373,7 +373,7 @@ fn retained_slots_route_cross_thread_wakes() {
 }
 
 #[test]
-fn wake_during_admission_is_seen_after_parent_registration() {
+fn wake_during_admission_routes_to_the_current_parent() {
     use core::cell::{Cell, RefCell};
 
     let ready = Cell::new(false);
@@ -410,12 +410,17 @@ fn wake_during_admission_is_seen_after_parent_registration() {
             .poll_next(&mut Context::from_waker(&old_waker))
             .is_pending()
     );
-    let mut context = Context::from_waker(core::task::Waker::noop());
+    let new_parent = Arc::new(ParentWake {
+        wakes: AtomicUsize::new(0),
+    });
+    let new_waker = waker(Arc::clone(&new_parent));
+    let mut context = Context::from_waker(&new_waker);
     assert_eq!(
         Pin::new(&mut stream).poll_next(&mut context),
         Poll::Ready(Some(5))
     );
-    assert_eq!(old_parent.wakes.load(Ordering::SeqCst), 1);
+    assert_eq!(old_parent.wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(new_parent.wakes.load(Ordering::SeqCst), 1);
     assert_eq!(
         Pin::new(&mut stream).poll_next(&mut context),
         Poll::Ready(None)
