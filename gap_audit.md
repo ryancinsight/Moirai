@@ -18,6 +18,11 @@ The [release sprints](backlog/milestones.md#release-sprints) assign each
 finding to a version and retain the difference between a source observation
 and evidence needed for release.
 
+The later [merged execution baseline](https://github.com/ryancinsight/Moirai/tree/5a38c1bac7e857a4bd4de356a8a8f752be13ebe3)
+includes native timeout pin projection, typed timer events and the shared
+stream result channel. The [retained stream qualification](backlog/milestones.md#retained-stream-qualification)
+tracks the candidate measurements and their remaining release checks.
+
 | Boundary | Reviewed evidence | Release implication |
 | --- | --- | --- |
 | Archive contents | Git tracks ELF core files under `moirai/core` (64,999,424 bytes) and `tests/core` (46,981,120 bytes). Offline `cargo package --list` lists `core` in the current Runtime candidate. The same command lists zero PEM fixtures in the four reading packages. | Remove the current package input at v0.12.1 and verify four unpacked archives at v0.12.2. Registry receipts for previously published packages are separate evidence. |

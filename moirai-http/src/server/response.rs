@@ -1,6 +1,14 @@
 //! Validated HTTP response framing for the one-shot server.
 
-use std::io;
+use std::io::{self, Write as _};
+
+use crate::wire::{
+    CRLF, append_content_length, append_field, content_length_line_len, field_line_len, is_token,
+    valid_field_value,
+};
+
+const STATUS_PREFIX: &[u8] = b"HTTP/1.1 ";
+const CONNECTION_CLOSE: &str = "close";
 
 /// A validated HTTP response owned by the application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,10 +52,10 @@ impl HttpResponse {
         let value = value.into();
         validate_header_name(&name)?;
         validate_header_value(&value)?;
-        if matches!(
-            name.to_ascii_lowercase().as_str(),
-            "content-length" | "connection" | "transfer-encoding"
-        ) {
+        if ["content-length", "connection", "transfer-encoding"]
+            .iter()
+            .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        {
             return Err(invalid_input(
                 "HTTP response framing header is transport-owned",
             ));
@@ -88,61 +96,53 @@ pub(super) fn encode_response_head(
 ) -> io::Result<Vec<u8>> {
     let status = response.status;
     let reason = reason_phrase(status);
-    let mut head = Vec::new();
-    let status_line = format!("HTTP/1.1 {status} {reason}\r\n");
-    head.try_reserve(status_line.len())
-        .map_err(|_| invalid_data("HTTP response header allocation exceeds available memory"))?;
-    head.extend_from_slice(status_line.as_bytes());
-    for (name, value) in &response.headers {
-        let line_length = name
-            .len()
-            .checked_add(2)
-            .and_then(|length| length.checked_add(value.len()))
-            .and_then(|length| length.checked_add(2))
-            .ok_or_else(|| invalid_data("HTTP response header size overflows its bound"))?;
-        let projected = head
-            .len()
-            .checked_add(line_length)
-            .ok_or_else(|| invalid_data("HTTP response header size overflows its bound"))?;
-        if projected > max_response_bytes {
-            return Err(invalid_data("HTTP response exceeds configured byte bound"));
-        }
-        head.extend_from_slice(name.as_bytes());
-        head.extend_from_slice(b": ");
-        head.extend_from_slice(value.as_bytes());
-        head.extend_from_slice(b"\r\n");
-    }
-    let framing = format!(
-        "Content-Length: {}\r\nConnection: close\r\n\r\n",
-        response.body.len()
-    );
-    let projected = head
+    let fixed_len = STATUS_PREFIX
         .len()
-        .checked_add(framing.len())
+        .saturating_add(4) // Three status digits and the following space.
+        .saturating_add(reason.len())
+        .saturating_add(CRLF.len())
+        .saturating_add(content_length_line_len(response.body.len()))
+        .saturating_add(field_line_len("Connection", CONNECTION_CLOSE.len()).expect("fixed header"))
+        .saturating_add(CRLF.len());
+    let head_len = response
+        .headers
+        .iter()
+        .try_fold(fixed_len, |len, (name, value)| {
+            len.checked_add(field_line_len(name, value.len())?)
+        })
         .ok_or_else(|| invalid_data("HTTP response header size overflows its bound"))?;
-    if projected > max_response_bytes {
+    let wire_len = head_len
+        .checked_add(response.body.len())
+        .ok_or_else(|| invalid_data("HTTP response size overflows its bound"))?;
+    if wire_len > max_response_bytes {
         return Err(invalid_data("HTTP response exceeds configured byte bound"));
     }
-    head.extend_from_slice(framing.as_bytes());
+
+    let mut head = Vec::new();
+    head.try_reserve_exact(head_len)
+        .map_err(|_| invalid_data("HTTP response header allocation exceeds available memory"))?;
+    head.extend_from_slice(STATUS_PREFIX);
+    write!(&mut head, "{status} {reason}")?;
+    head.extend_from_slice(CRLF);
+    for (name, value) in &response.headers {
+        append_field(&mut head, name, value);
+    }
+    append_content_length(&mut head, response.body.len())?;
+    append_field(&mut head, "Connection", CONNECTION_CLOSE);
+    head.extend_from_slice(CRLF);
+    debug_assert_eq!(head.len(), head_len);
     Ok(head)
 }
 
 fn validate_header_name(name: &str) -> io::Result<()> {
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
-    {
+    if !is_token(name) {
         return Err(invalid_input("HTTP response header name is not a token"));
     }
     Ok(())
 }
 
 fn validate_header_value(value: &str) -> io::Result<()> {
-    if value
-        .bytes()
-        .any(|byte| byte < 0x20 && byte != b'\t' || byte == 0x7f)
-    {
+    if !valid_field_value(value) {
         return Err(invalid_input(
             "HTTP response header value contains a control byte",
         ));
@@ -195,7 +195,9 @@ mod tests {
     #[test]
     fn response_rejects_transport_headers_and_controls() {
         let mut response = HttpResponse::new(200, b"ok".to_vec()).expect("valid response");
-        assert!(response.set_header("Content-Length", "2").is_err());
+        for name in ["Content-Length", "coNNEction", "Transfer-ENCODING"] {
+            assert!(response.set_header(name, "2").is_err());
+        }
         assert!(
             response
                 .set_header("X-Test", "ok\r\nInjected: true")
@@ -203,5 +205,29 @@ mod tests {
         );
         response.set_header("X-Test", "ok").expect("valid header");
         assert!(response.set_header("x-test", "again").is_err());
+    }
+
+    #[test]
+    fn encodes_exact_wire_size_and_rejects_one_byte_less() {
+        for (status, reason, length) in [
+            (200, "OK", 0),
+            (200, "OK", 9),
+            (204, "No Content", 0),
+            (299, "Unknown", 10),
+            (503, "Service Unavailable", 1_000),
+        ] {
+            let mut response = HttpResponse::new(status, vec![b'x'; length]).expect("valid status");
+            response.set_header("X-Name", "café").expect("valid UTF-8");
+            response.set_header("X-Next", "\t1").expect("valid tab");
+            let expected = format!(
+                "HTTP/1.1 {status} {reason}\r\nX-Name: café\r\nX-Next: \t1\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+            );
+            let wire_len = expected.len().saturating_add(length);
+            let head = encode_response_head(&response, wire_len).expect("inclusive byte limit");
+            assert_eq!(head, expected.as_bytes());
+            let err = encode_response_head(&response, wire_len.saturating_sub(1))
+                .expect_err("wire budget includes the response body");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }
     }
 }

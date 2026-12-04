@@ -123,6 +123,97 @@ fn masked_binary_message_round_trips_with_partial_io() {
 }
 
 #[test]
+fn binary_send_encodes_each_length_class_under_partial_writes() {
+    for (len, header) in [
+        (0, &[FIN | BINARY, 0][..]),
+        (125, &[FIN | BINARY, 125][..]),
+        (126, &[FIN | BINARY, 126, 0, 126][..]),
+        (65_535, &[FIN | BINARY, 126, 255, 255][..]),
+        (65_536, &[FIN | BINARY, 127, 0, 0, 0, 0, 0, 1, 0, 0][..]),
+    ] {
+        let payload = vec![b'a'; len];
+        let mut stream = stream(Vec::new());
+        moirai::block_on(stream.send_binary(&payload)).expect("send binary");
+        assert_eq!(
+            stream.output_bytes().strip_prefix(header),
+            Some(payload.as_slice())
+        );
+    }
+}
+
+#[test]
+fn binary_send_passes_the_original_payload_to_a_vectored_writer() {
+    use std::io::IoSlice;
+
+    struct Gather<'a> {
+        payload: &'a [u8],
+        writes: u8,
+    }
+
+    impl AsyncRead for Gather<'_> {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            panic!("sending must not read");
+        }
+    }
+
+    impl AsyncWrite for Gather<'_> {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            panic!("the test writer accepts vectored writes");
+        }
+
+        fn poll_write_vectored(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            slices: &[IoSlice<'_>],
+        ) -> Poll<io::Result<usize>> {
+            match slices {
+                [header, payload] if self.writes == 0 => {
+                    assert_eq!(header.as_ref(), &[FIN | BINARY, 4]);
+                    assert!(std::ptr::eq(payload.as_ref(), self.payload));
+                    self.writes = 1;
+                    // The first poll accepts a prefix across both slices.
+                    Poll::Ready(Ok(3))
+                }
+                [remaining] if self.writes == 1 => {
+                    assert_eq!(remaining.as_ref(), b"bcd");
+                    self.writes = 2;
+                    Poll::Ready(Ok(remaining.len()))
+                }
+                _ => panic!("unexpected vectored slices"),
+            }
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            assert_eq!(self.writes, 2);
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            panic!("sending must keep the stream open");
+        }
+    }
+
+    let payload = Vec::from(*b"abcd");
+    let mut socket = WebSocketStream::new(
+        Gather {
+            payload: &payload,
+            writes: 0,
+        },
+        WebSocketConfig::default(),
+        Vec::new(),
+    );
+    moirai::block_on(socket.send_binary(&payload)).expect("borrowed binary send");
+}
+
+#[test]
 fn unmasked_and_fragmented_frames_are_rejected() {
     for frame in [
         vec![FIN | BINARY, 1, b'x'],
@@ -143,6 +234,27 @@ fn ping_is_answered_and_next_binary_message_is_returned() {
     assert_eq!(payload, b"ok");
     let output = stream.output_bytes();
     assert_eq!(output, &[FIN | PONG, 1, b'p']);
+}
+
+#[test]
+fn full_control_payload_and_binary_frame_consume_upgrade_prefix() {
+    let control = [0x8a; MAX_CONTROL_PAYLOAD];
+    let mut wire = masked_frame(PING, &control, [2, 4, 8, 16]);
+    wire.extend(masked_frame(PONG, &control, [1, 3, 5, 7]));
+    wire.extend(masked_frame(BINARY, b"abcd", [11, 21, 31, 41]));
+    let split = wire.len().saturating_sub(2);
+    let (prefix, rest) = wire.split_at(split);
+    let mut socket = WebSocketStream::new(
+        MemoryStream::new(rest.to_vec()),
+        WebSocketConfig::default(),
+        prefix.to_vec(),
+    );
+    let body = moirai::block_on(socket.recv_message()).expect("receive with prefetched bytes");
+    assert_eq!(body, b"abcd");
+    let (header, payload) = socket.output_bytes().split_at(2);
+    assert_eq!(header, &[FIN | PONG, 125]);
+    assert_eq!(payload, &control);
+    assert_eq!(socket.prefix.capacity(), 0);
 }
 
 #[test]

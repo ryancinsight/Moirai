@@ -4,6 +4,8 @@
 
 /// One-shot delay futures.
 pub mod delay;
+/// Typed events emitted by the shared timer driver.
+pub mod diagnostics;
 pub(super) mod driver;
 /// Repeating interval ticks.
 pub mod interval;

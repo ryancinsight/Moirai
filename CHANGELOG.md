@@ -5,6 +5,88 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-http 0.12.4 — Unreleased
+
+### Changed
+
+- [patch] Size the server response head and validate the total wire budget
+  before allocating. Encode status and length directly into one header buffer.
+- [patch] Share HTTP field formatting and validation. Check response framing
+  names case-insensitively without allocating a lowercase copy.
+
+## moirai-http 0.12.3 — Unreleased
+
+### Changed
+
+- [patch] Decode fixed-length and chunked responses into the output buffer
+  through bounded reads. Reclaim consumed framing storage and reuse the
+  receive buffer for larger EOF-delimited bodies.
+- [patch] Read chunk metadata in place and compare response header names
+  without allocating lowercase copies during lookup.
+- [patch] Share vectored writes across HTTP requests, server responses, and
+  WebSocket frames. WebSocket sends borrow their payload and use inline
+  storage for frame headers and control payloads. Receive drops prefetched
+  upgrade storage once its last byte is consumed.
+- [patch] Server requests reuse their prefetched body and share incremental,
+  bounded reads with the response decoder. Request headers scan only new
+  bytes across fragments and look up names without a temporary allocation.
+
+### Fixed
+
+- [patch] Accept EOF-delimited bodies at the exact response wire-byte limit.
+  Headers, chunk delimiters and trailers count against the same limit.
+
+## moirai-pal 0.12.1, moirai-async 0.12.1, moirai-tls 0.12.2, and moirai-http 0.12.2 — Unreleased
+
+### Added
+
+- [patch] Native TCP supports vectored writes through the existing readiness
+  registration. Moirai async writers can drain borrowed slices with
+  `write_all_vectored`, including partial writes across slice boundaries.
+
+### Changed
+
+- [patch] The optional `futures-io-compat` feature in `moirai-async` owns the
+  transparent, generic I/O adapters used by TLS. TLS re-exports the existing
+  adapter names. Both directions forward vectored writes and buffered reads.
+- [patch] HTTP/1.1 uploads send the serialized header and borrowed body
+  separately, eliminating the body-sized request buffer and intermediate
+  header string allocations.
+
+## moirai-crypto 0.12.2, moirai-tls 0.12.1, and moirai-http 0.12.1 — Unreleased
+
+### Fixed
+
+- [patch] Clear RUSTSEC-2026-0620 from the workspace dependency graph by
+  implementing TLS X25519 in `moirai-crypto` using Fiat Crypto field arithmetic
+  and removing the unused Ed25519 dependency. The provider still negotiates
+  X25519 with existing TLS peers.
+- [patch] Refresh the workspace and fuzz lockfiles to use `pin-project-lite`
+  0.2.19 after 0.2.17 and 0.2.18 were yanked.
+- [patch] Retain partial blocks across short and empty updates to streaming
+  SHA-1.
+
+### Changed
+
+- [patch] Reduce X25519 ladder work at the fixed scalar bits and reuse swap
+  storage. Keep P-256 public points inline and borrow the RSA key during signing.
+- [patch] Use a 16-word SHA-1 schedule, reserve the exact Base64 output length,
+  and stream the WebSocket upgrade digest without a concatenation buffer.
+- [patch] Use the generated Curve25519 field operations directly and share
+  the public and peer point inversion on the server. Verify borrowed RSA
+  signatures and drop the temporary server-side key exchange box.
+- [patch] Share the SHA-2, HMAC, and HKDF versions used by the signature stack,
+  with runtime SHA-2 hardware dispatch. Reuse the zero-input TLS key schedule
+  and compute Finished HMAC on the stack.
+- [patch] Build a default TLS configuration on first connection and share the
+  verifier, trust roots and crypto provider. Independent connectors own separate
+  session caches.
+
+### Added
+
+- Decode canonical Base64 into a fixed-size array without allocating.
+  WebSocket upgrade validation uses the exact 16-byte decoder.
+
 ## moirai-crypto 0.12.1 — 2026-11-22
 
 ### Fixed
@@ -356,7 +438,19 @@ establish those runtime outcomes.
 
 ## [Unreleased]
 
+### Changed
+
+- Moirai's async iterator adapters use its executor and retained stream buffers.
+  The iterator API continues to accept and return the ecosystem's `Stream`
+  trait. The `moirai-async` crate uses Futures only for tests.
+
 ### Added
+
+- The shared timer driver exposes a bounded subscription for typed wake and
+  panic events. The default `tracing-compat` feature preserves existing timer
+  tracing outputs. Enable it explicitly when disabling default features if a
+  tracing subscriber consumes those events.
+
 
 - Independent `moirai-webview` 0.1.0 crate: one packaged resource policy and
   WKWebView implementation with AppKit/UIKit lifecycle adapters (ADR 0068).

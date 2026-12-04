@@ -99,9 +99,8 @@ impl SignatureVerificationAlgorithm for RsaPkcs1Sha256 {
         signature: &[u8],
     ) -> Result<(), InvalidSignature> {
         let key = rsa::PublicKey::from_pkcs1_der(public_key).map_err(|_| InvalidSignature)?;
-        let vk = rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(key);
-        let sig = rsa::pkcs1v15::Signature::try_from(signature).map_err(|_| InvalidSignature)?;
-        vk.verify(message, &sig).map_err(|_| InvalidSignature)
+        key.pkcs1v15_verify::<rsa::sha2::Sha256>(message, signature)
+            .map_err(|_| InvalidSignature)
     }
 
     fn public_key_alg_id(&self) -> AlgorithmIdentifier {
@@ -124,9 +123,8 @@ impl SignatureVerificationAlgorithm for RsaPkcs1Sha384 {
         signature: &[u8],
     ) -> Result<(), InvalidSignature> {
         let key = rsa::PublicKey::from_pkcs1_der(public_key).map_err(|_| InvalidSignature)?;
-        let vk = rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha384>::new(key);
-        let sig = rsa::pkcs1v15::Signature::try_from(signature).map_err(|_| InvalidSignature)?;
-        vk.verify(message, &sig).map_err(|_| InvalidSignature)
+        key.pkcs1v15_verify::<rsa::sha2::Sha384>(message, signature)
+            .map_err(|_| InvalidSignature)
     }
 
     fn public_key_alg_id(&self) -> AlgorithmIdentifier {
@@ -149,9 +147,8 @@ impl SignatureVerificationAlgorithm for RsaPssSha256 {
         signature: &[u8],
     ) -> Result<(), InvalidSignature> {
         let key = rsa::PublicKey::from_pkcs1_der(public_key).map_err(|_| InvalidSignature)?;
-        let vk = rsa::pss::VerifyingKey::<rsa::sha2::Sha256>::new(key);
-        let sig = rsa::pss::Signature::try_from(signature).map_err(|_| InvalidSignature)?;
-        vk.verify(message, &sig).map_err(|_| InvalidSignature)
+        key.pss_verify::<rsa::sha2::Sha256>(message, signature)
+            .map_err(|_| InvalidSignature)
     }
 
     fn public_key_alg_id(&self) -> AlgorithmIdentifier {
@@ -174,9 +171,8 @@ impl SignatureVerificationAlgorithm for RsaPssSha384 {
         signature: &[u8],
     ) -> Result<(), InvalidSignature> {
         let key = rsa::PublicKey::from_pkcs1_der(public_key).map_err(|_| InvalidSignature)?;
-        let vk = rsa::pss::VerifyingKey::<rsa::sha2::Sha384>::new(key);
-        let sig = rsa::pss::Signature::try_from(signature).map_err(|_| InvalidSignature)?;
-        vk.verify(message, &sig).map_err(|_| InvalidSignature)
+        key.pss_verify::<rsa::sha2::Sha384>(message, signature)
+            .map_err(|_| InvalidSignature)
     }
 
     fn public_key_alg_id(&self) -> AlgorithmIdentifier {

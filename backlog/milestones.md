@@ -39,7 +39,10 @@ defines the evidence and publication sequence.
 
 ## Release baseline
 
-Reviewed default branch [aae9ba6f](https://github.com/ryancinsight/Moirai/tree/aae9ba6f0e8279a288df04d7958ee53578cb40eb).
+The package inventory was audited at [aae9ba6f](https://github.com/ryancinsight/Moirai/tree/aae9ba6f0e8279a288df04d7958ee53578cb40eb).
+The execution sprint uses [5a38c1ba](https://github.com/ryancinsight/Moirai/tree/5a38c1bac7e857a4bd4de356a8a8f752be13ebe3)
+as its merged source baseline. The [Atlas handoff inventory](../docs/atlas-v1-handoffs.md)
+retains versions and features at the audited pin.
 Cargo inventory has 22 workspace members and a standalone fuzz workspace.
 The Rust support floor is 1.95. The repository pins build toolchain 1.97.0.
 
@@ -49,7 +52,7 @@ The Rust support floor is 1.95. The repository pins build toolchain 1.97.0.
 - The [Crypto 0.12.1 release](https://crates.io/crates/moirai-crypto/0.12.1)
   already shipped. Keep its release receipt and prove that downstream locks
   select the patched provider.
-- The cached index confirms 18 of the 19 exact Rust release versions. Confirm
+- At the audited pin, the cached index confirmed 18 of the 19 exact Rust release versions. Confirm
   `moirai-webview` availability from a fresh index before deciding its
   release version and cohort. [PyPI lists Python 0.7.1](https://pypi.org/project/moirai-python/#history)
   as the latest wheel release. The binding manifest inherits 0.12.0. Compare
@@ -104,17 +107,42 @@ reviewed findings and the evidence still required.
 | **v0.12.4** | Qualify Scheduler and Executor queue handoff, resize and shutdown admission. | Exercise actual deque owner/thief handoff and growth/shrink using numbered payloads. Verify each appears exactly once and no reclaimed storage is reused while held. Identify production index and storage edges outside today's steal-gate model and cover them directly or with a reviewed bounded proof. |
 | **v0.12.5** | Qualify Core/Sync channel closure and supported-target slab semantics. [Notifier measurement](../backlog.md#MOI-MPMC-NOTIFY-FENCE-COST-2026-09-24) and [Shared backoff](../backlog.md#MOI-SPIN-BACKOFF-CONSOLIDATION-2026-09-30). | Verify drain/close, full rejection and multi-waiter handoff. Resolve 32-bit slab support from a target-specific proof or supported-target decision. A fence change also needs the two-producer model, 1,000 multiset runs and isolated-core A/B evidence. |
 | **v0.12.6** | Verify canonical resolver and provider compatibility across Core, Executor, Scheduler, Utils and the standalone fuzz harness. | Check root and standalone fuzz locks outside the Atlas overlay. Assert the intended Melinoe identity and Mnemosyne/Themis boundaries. Exercise the Melinoe partition bridge and independent registry-only result handling at Rust 1.95. |
-| **v0.12.7** | Qualify ordered output and allocation reuse in Iter/Parallel. | Compare serial and parallel results on empty, odd-tail, fallible and cancelled cases. Verify partially initialized output drops once, reusable buffers retain their backing storage where promised, and Apollo chunked mutation touches each element once. |
-| **v0.12.8** | Establish Runtime latency and memory baselines. [Registry](../backlog.md#MOI-SPAWN-GLOBAL-MUTEX-REVIEW-001), [Result handoff](../backlog.md#ISSUE-010), [Fork/join](../backlog.md#MOI-FORK-JOIN-LATENCY-2026-09-10), [Parked pool](../backlog.md#MOI-PARKED-POOL-FIRST-REGION-2026-09-17) and [NUMA](../backlog.md#MOI-NUMA-STEAL-BENCH-001). | Separate producer/result transfer from worker wake using hot controls and 0.1/1/10 ms idle gaps. Record p90 for fork/join, p50/p95/p99, allocations, retained bytes and idle CPU. A NUMA performance claim requires the multi-socket oracle. |
+| **v0.12.7** | Qualify ordered output and allocation reuse in Iter/Parallel and shared result delivery in Utils/Async. See [retained stream qualification](#retained-stream-qualification). | Compare serial and parallel results on empty, odd-tail, fallible and cancelled cases. Verify partially initialized output drops once, reusable buffers retain their backing storage where promised, exhausted streams release storage, and Apollo chunked mutation touches each element once. |
+| **v0.12.8** | Establish Runtime latency and memory baselines and resolve the ordered-stream polling regression. [Registry](../backlog.md#MOI-SPAWN-GLOBAL-MUTEX-REVIEW-001), [Result handoff](../backlog.md#ISSUE-010), [Fork/join](../backlog.md#MOI-FORK-JOIN-LATENCY-2026-09-10), [Parked pool](../backlog.md#MOI-PARKED-POOL-FIRST-REGION-2026-09-17) and [NUMA](../backlog.md#MOI-NUMA-STEAL-BENCH-001). | Separate producer/result transfer from worker wake using hot controls and 0.1/1/10 ms idle gaps. Record p90 for fork/join, p50/p95/p99, allocations, retained bytes and idle CPU. Compare the ordered and unordered stream controls on the same host. A NUMA performance claim requires the multi-socket oracle. |
 | **v0.12.9** | Close the core execution milestone and confirm repository gates. [Coverage](../backlog.md#ISSUE-004), [PR metadata](../backlog.md#MOI-PR-METADATA-GATE-001), [Judge rollout](../backlog.md#MOI-JUDGE-STATUS-WORKFLOW-001) and [Board ordering](../backlog.md#MOI-BOARD-PRIORITY-ORDER-001). | Run all three facade examples and the full integration suite with real loopback binds. Record coverage and remaining reachable safety gaps. Check actual enforcement of the required contexts and record any owner action for settings. |
 
 **v0.12.10+** continues this line if its `.9` exit requires additional compatible work or evidence.
+
+#### Retained stream qualification
+
+On the merged baseline, [#747](https://github.com/ryancinsight/Moirai/pull/747)
+owns the shared one-shot channel, the inline stream path at limits zero and
+one, and detached scheduling for higher limits. [#752](https://github.com/ryancinsight/Moirai/pull/752)
+covers cancellation before the first receive poll. [#753](https://github.com/ryancinsight/Moirai/pull/753)
+adds shared statically dispatched buffer admission and releases storage when
+the stream first returns `None`. The last two changes need merged-source
+and consumer evidence for the sprint exit.
+
+- **v0.12.7** — Replay ordered output, cancellation before and after a receive
+  poll, stale slot wakers, and source exhaustion with the stream held alive.
+  Measure live heap before admission, at peak occupancy, after `None`, and
+  after drop. Include a stale-waker case. The local 128-slot probe in #753
+  retained 16 bytes after `None`, down from 6,272 bytes unordered and
+  7,296 bytes ordered, with no escaped slot waker.
+- **v0.12.8** — Archive paired polling and scheduled-throughput runs with exact
+  and unknown source lengths, ready and self-waking futures, and limits
+  1, 8, 32, and 128. Keep revision, feature set, toolchain, host and run
+  order with the samples. At limit 32, the local unknown-length polling
+  probe in #753 measured 13–14% lower time unordered and 3–4% higher time
+  ordered. Compare registration timing and ordered output bookkeeping
+  independently before choosing an optimization. Preserve the
+  merged ownership and cancellation contracts.
 
 ### v0.13.x Native async I/O and transport
 
 | Target | Work and owners | Acceptance |
 | --- | --- | --- |
-| **v0.13.0** | Deliver reviewed native async API additions. Put futures-I/O adapters in Async, migrate TLS and specify seek, select, IPv6 and graceful shutdown. [Adapter ownership](../backlog.md#MOI-FUTURES-IO-COMPAT-001), [Seek](../backlog.md#MOI-ASYNC-SEEK-001) and [Local runtime API](../backlog.md#MOI-TOKIO-PARITY-STAGE-B1). Define the production QUIC dependency disposition under [Native graph](../backlog.md#MOI-QUIC-NATIVE-GRAPH-001). | Verify exact duplex/vectored bytes and EOF, seek completion with a replacement waker, selected branch and losing-branch cleanup, IPv6 loopback and bounded drain. Keep Tokio opt-in and prove migration for any affected TLS wrapper path. |
+| **v0.13.0** | Deliver reviewed native async API additions. Qualify the merged Async futures-I/O adapters and TLS migration alongside seek, select, IPv6 and graceful shutdown. [Adapter ownership](../backlog.md#MOI-FUTURES-IO-COMPAT-001), [Seek](../backlog.md#MOI-ASYNC-SEEK-001) and [Local runtime API](../backlog.md#MOI-TOKIO-PARITY-STAGE-B1). Define the production QUIC dependency disposition under [Native graph](../backlog.md#MOI-QUIC-NATIVE-GRAPH-001). | Verify exact duplex/vectored bytes and EOF, seek completion with a replacement waker, selected branch and losing-branch cleanup, IPv6 loopback and bounded drain. Keep direct Tokio compatibility opt-in and prove migration for any affected TLS wrapper path. |
 | **v0.13.1** | Qualify Unix readiness. Reconcile the edge-triggered proposal with the current ADR 0014 contract. [Reactor item](../backlog.md#MOI-NATIVE-REACTOR-001). | Run Linux epoll and Apple kqueue with read/write interest changes, register-after-WouldBlock, waiter replacement, hangup and descriptor reuse. The intended task wakes and no registration remains after drop. |
 | **v0.13.2** | Compare Windows WSAPoll and the ADR 0067 AFD completion slice on real Windows. | Replay connect, generation churn, cancellation, close and terminal errors. Check pin/registration/cleanup and idle polling cost. Move any public reactor alias break to a minor with migration. |
 | **v0.13.3** | Bound native PAL timer workers and verify filesystem test cleanup. [Timer fanout](../backlog.md#MOI-PAL-TIMER-FANOUT-001) and [FS guards](../backlog.md#MOI-FS-TEST-GUARD-REMOVAL-001). | Increase timer fanout while thread count stays constant. Verify deadlines, replaced wakers and cancellation cleanup. Defeating test-guard deletion fails the owning suite. |

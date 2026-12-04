@@ -1,6 +1,6 @@
 [package]
 name = "moirai-tls"
-version.workspace = true
+version = "0.12.2"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -19,9 +19,8 @@ parallel = []
 mnemosyne-memory = []
 
 [dependencies]
-moirai-async = { workspace = true }
+moirai-async = { workspace = true, features = ["futures-io-compat"] }
 moirai-crypto = { workspace = true }
-futures-io = { workspace = true }
 futures-rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
 webpki-roots = { workspace = true }

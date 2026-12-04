@@ -220,9 +220,8 @@ impl AsyncExecutor {
         T: Send + 'static,
     {
         let handle = self.spawn(future);
-        let waker = futures::task::noop_waker();
-        let mut cx = Context::from_waker(&waker);
-        let mut pin_handle = Box::pin(handle);
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut pin_handle = std::pin::pin!(handle);
 
         // Relaxed on both stores: `block_on` drives the loop on this thread and
         // never reads the flag, so neither store carries a happens-before

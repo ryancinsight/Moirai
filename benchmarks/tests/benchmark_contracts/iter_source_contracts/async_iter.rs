@@ -56,7 +56,7 @@ fn async_iterator_terminal_futures_are_value_semantic_and_benchmarked() {
         "assert_eq!(filtered, vec![2, 4, 6])",
         "assert_eq!(folded, 4)",
         "assert_eq!(reduced, Some(10))",
-        "use futures::stream::{self, StreamExt};",
+        "moirai_executor::block_on(",
         "use crate::stream::{retained_buffered, retained_unordered};",
         "let concurrency = self.concurrency.max(1);",
         "retained_buffered(futures, concurrency)",
@@ -84,6 +84,7 @@ fn async_iterator_terminal_futures_are_value_semantic_and_benchmarked() {
         "#![allow(dead_code)]",
         "index: usize",
         "current: usize",
+        "futures::executor::block_on(",
         ".buffered(concurrency)",
         ".buffer_unordered(concurrency)",
     ] {

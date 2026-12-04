@@ -3,12 +3,32 @@
 The benchmark-contract test checks that the current target below matches the
 workspace manifest and changelog. The [backlog](../backlog.md) owns active work.
 This checklist records the evidence needed to close a release checkpoint.
+The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
 **Target Version**: 0.12.0 workspace, including moirai-quic and moirai-webview
 
 - [x] [minor] Integrate current main's 0.9.2 WebView fixes; classify pending native QUIC additions and the documented pre-1.0 UDP migration under workspace 0.10.0.
 - [patch] The private allocator edge accepts Mnemosyne-memory 0.10; public
   mnemosyne-memory-core 0.3 budget types and all Rust implementations remain unchanged.
+- [patch] `moirai-http 0.12.1` requires `moirai-crypto 0.12.2` for its
+  allocation-free WebSocket key validation and streaming SHA-1, and
+  `moirai-tls 0.12.1` for the shared default verifier.
+- [patch] Vectored uploads require `moirai-pal 0.12.1`, then
+  `moirai-async 0.12.1`, `moirai-tls 0.12.2`, and `moirai-http 0.12.2`.
+  TLS enables `futures-io-compat` in Async and retains its adapter exports.
+  HTTP also requires `moirai-crypto 0.12.2`.
+- [patch] `moirai-http 0.12.3` reuses response ingress storage and keeps the
+  vectored transport dependency floors. Check fixed-length, chunked, and
+  EOF-delimited responses at and above the configured wire-byte limit.
+- [patch] The same HTTP release shares vectored writes among requests,
+  responses, and WebSocket frames. Check wire lengths, partial writes,
+  control frames, and HEAD response body suppression.
+- [patch] Server ingress shares bounded body-window reads with the response
+  decoder. Check fragmented uploads, premature EOF, prefetched byte bounds,
+  and request-head delimiters split across reads.
+- [patch] `moirai-http 0.12.4` preflights server response size and writes
+  the head into one allocation. Verify exact wire bytes at the inclusive
+  limit, one-byte-over rejection, and HEAD response body suppression.
 
 - [x] [patch] Fourteen real Chrome contracts, strict WASM/Windows compilation, and 1,310 native workspace tests.
 - [x] [patch] Checked native method admission, registration compensation and exact callback lifetime.
@@ -51,8 +71,8 @@ owning backlog item, including the exact command and host.
 - [ ] **v0.12.4** — Attach model coverage boundaries, resize/handoff results and fixed-workload stress counts.
 - [ ] **v0.12.5** — Link queue models, stress runs, per-target slab disposition and any measured backoff or notifier change.
 - [ ] **v0.12.6** — Record lock digests, provider source identities, partition bridge results and external consumer graph.
-- [ ] **v0.12.7** — Link serial-oracle results, allocation evidence and the two existing Runtime-side Apollo contracts.
-- [ ] **v0.12.8** — Attach paired raw data, host conditions, workload parameters and the registry/NUMA decisions or blockers.
+- [ ] **v0.12.7** — Link serial-oracle results, the two Runtime-side Apollo contracts, and [stream exhaustion and one-shot cancellation evidence](../backlog/milestones.md#retained-stream-qualification) from the merged source.
+- [ ] **v0.12.8** — Attach paired raw data, host conditions, workload parameters, the ordered unknown-length latency result, and the registry/NUMA decisions or blockers.
 - [ ] **v0.12.9** — Link the fetched-default milestone report, integration outcomes, gate evidence and open-item dispositions.
 - [ ] **v0.12.10+ if opened** — Add a checkbox for each additional numbered sprint. Link the unmet oracle, action and exact re-run.
 
