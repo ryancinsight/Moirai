@@ -1,12 +1,14 @@
 # Moirai backlog
 
+[Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
+
 <a id="moirai-stable-qualification"></a>
-## MOIRAI-STABLE-QUALIFICATION — moirai stable-release qualification [patch] — todo
-- priority: verification; milestone: M-async-io-transport; basis: `c24b7ad3e2c1`.
-- Outcome: Finish the controlled transport evidence and reconcile the public WebView package. Follow the [release scope](docs/adr/0088-release-scope-1-0.md) and [milestone exits](backlog/milestones.md). Planning targets for `moirai-runtime` are 0.12.1 if Runtime requires a compatible fix, then 0.13.0, then 1.0.0. Verification alone can advance the current version.
-- Representative manifest `moirai-runtime 0.12.0`. Target 1.0.0. Index coverage at review: 18/19 publish-enabled workspace versions.
+## MOIRAI-STABLE-QUALIFICATION — moirai stable-release qualification [major] — todo
+- priority: verification; milestone: M-async-io-transport; basis: `aae9ba6f0e8279a288df04d7958ee53578cb40eb`.
+- Outcome: Release the stable unified runtime and its qualified public crates through the [versioned sprint backlog](backlog/milestones.md#release-sprints) and [release checklist](docs/checklist.md#v100-release-checklist). [ADR 0088](docs/adr/0088-release-scope-1-0.md) defines the three capability exits.
+- Baseline: `moirai-runtime 0.12.0` is published under that Cargo package name and imports as `moirai`. The cached sparse index confirms 18 of the 19 exact publish-enabled manifest versions, including `moirai-crypto 0.12.1`. `moirai-webview 0.12.0` needs a fresh registry check and a distribution decision. The Python binding is a separate PyPI distribution.
 - [x] [patch] Release [moirai-crypto 0.12.1](https://crates.io/crates/moirai-crypto/0.12.1) and verify the unwaived dependency audit, archive provenance, six RSA signature schemes and independent TLS consumer at the supported Rust floor. Downstream adoption is tracked in [Metis #589](https://github.com/ryancinsight/metis/pull/589) and [RITK #1107](https://github.com/ryancinsight/ritk/pull/1107).
-- [ ] [patch] Qualify the Moirai-owned X25519 candidate in [#744](https://github.com/ryancinsight/Moirai/pull/744). The draft uses Fiat Crypto's 32- and 64-bit field operations and shares the server's X25519 inversion. Review the optimized ladder and field operations for secret-dependent control flow and memory access on supported release targets. Reproduce the same-host X25519 and handshake benchmarks on the release hosts, then run the hosted dependency audit and transport gates at the candidate revision.
+- [ ] [patch] Qualify the Moirai-owned X25519 candidate in [#744](https://github.com/ryancinsight/Moirai/pull/744). The merged source uses Fiat Crypto's 32- and 64-bit field operations and shares the server's X25519 inversion. Review the optimized ladder and field operations for secret-dependent control flow and memory access on supported release targets. Reproduce the same-host X25519 and handshake benchmarks on the release hosts, then run the hosted dependency audit and transport gates at the candidate revision.
 - [ ] [patch] Release `moirai-crypto 0.12.2`, then `moirai-tls 0.12.1`, then `moirai-http 0.12.1`. The new HTTP WebSocket upgrade requires the fixed-array decoder and corrected streaming SHA-1 from the crypto patch. Verify the named versions in a clean registry consumer after publication.
 - [ ] [patch] Qualify vectored transport in [MOI-FUTURES-IO-COMPAT-001](#MOI-FUTURES-IO-COMPAT-001). Publish `moirai-pal 0.12.1`, `moirai-async 0.12.1`, `moirai-tls 0.12.2`, and `moirai-http 0.12.2` in dependency order. Verify HTTP over plain TCP and TLS from a clean registry consumer.
 - [ ] [patch] Qualify `moirai-http 0.12.3` with the response-parser corpus and hosted transport checks. The bounded reader decodes payload into its final buffer and preserves exact wire-byte limits across all three body modes. On arm64 macOS, a 1 MiB chunked fixture reduced peak live requested heap from 3,149,965 to 1,056,899 bytes and allocation or reallocation calls from 794 to 15. Publish after the vectored I/O patch.
@@ -15,10 +17,12 @@
 - [ ] [patch] Qualify `moirai-http 0.12.4` with exact response wire-size and HEAD tests. Shared field encoding uses one allocation for a valid server response head. The 24-header arm64 macOS fixture used one allocation requesting 712 bytes, down from nine allocation or reallocation calls requesting 2,261 bytes.
 - [ ] [patch] Follow the existing QUIC evidence work ([#716](https://github.com/ryancinsight/moirai/pull/716) and [#703](https://github.com/ryancinsight/moirai/pull/703)). Replay loss, cancellation, bounded buffering and shutdown tests under the declared native hosts. Record the measured recovery and fairness results.
 - [ ] [patch] Establish the distribution plan for moirai-webview 0.12.0. Verify the normalized published dependency graph or document its owner-approved disposition before counting the public cohort.
-- [ ] [major] Close the core execution and async transport exits against the actual runtime, with network and process tests in Metis and a clean independent consumer.
-- [ ] [patch] **0.12.1 if Runtime requires a compatible fix.** Qualify runtime cancellation and shutdown on the existing runtime line. Record outstanding handles and verify joined tasks finish or return the documented cancellation outcome. Crypto 0.12.1 has its own receipt. [Source and baseline](gap_audit.md#incremental-release-baseline).
-- [ ] [minor] **0.13.0.** Exercise QUIC loss recovery with a bounded send buffer on declared native hosts. Check ordered payload bytes, cancellation, fairness and shutdown. Resolve WebView distribution separately from the runtime cohort.
-- [ ] [major] **1.0.0-beta.1 → 1.0.0-rc.1 → 1.0.0.** Freeze the supported surface at beta. A clean transport caller reproduces the controlled recovery and drains outstanding work on the candidate graph. Repeat the applicable exits on the exact RC before stable promotion. Attach exact-revision evidence for the local exits and this member’s [Atlas qualification criteria](https://github.com/ryancinsight/atlas/blob/17b0124a7548ad81e817284afc5cb115c1d1bc78/docs/parity/repositories.json).
+- [ ] [patch] Open **v0.12.1** for the reproduced package-content defect and **v0.12.2** for the four archive fixture repairs. Qualify lifecycle, work stealing, channels, provider locks, ordered output, performance and core gates in **v0.12.3–v0.12.9**.
+- [ ] [patch] Qualify [retained-stream retirement and one-shot wake ownership](backlog/milestones.md#retained-stream-qualification) in v0.12.7. Keep the ordered unknown-length polling cost visible in the v0.12.8 performance baseline.
+- [ ] [minor] Deliver reviewed native async additions in **v0.13.0**, then qualify native readiness, timers, IPC, TLS/HTTP and QUIC in **v0.13.1–v0.13.9**. Verify the original controlled loss matrix and resolve QUIC's production dependency graph.
+- [ ] [minor] Qualify browsers, native hosts and distribution in **v0.14.0–v0.14.9**. Keep physical Apple and permission grants tied to actual observed test runs.
+- [ ] [minor] Finish pre-1.0 API changes, verify real consumers, and rehearse the release in **v0.15.0–v0.15.9**. Each minor has numbered `.10+` follow-up sprints if its release exits need more work.
+- [ ] [major] Promote **v1.0.0-beta.1 → v1.0.0-rc.1 → v1.0.0** only against exact-candidate compile, runtime, archive and consumer receipts. Apply the [Atlas qualification criteria](https://github.com/ryancinsight/atlas/blob/17b0124a7548ad81e817284afc5cb115c1d1bc78/docs/parity/repositories.json).
 
 This is the single source of truth for active Moirai work. Items are ordered by
 priority (`correctness`, `architecture`, `verification`, `tightening`, then
@@ -31,7 +35,7 @@ belong in [gap_audit.md](gap_audit.md).
 - status: todo
 - priority: feature
 - milestone: M-async-io-transport
-- outcome: Moirai 0.11.0 and moirai-quic 0.1.0 are available at the canonical provider revision; Metis resolves its Git lock from that published source. (0.10.0 was taken by main's clipboard release while this PR was in flight.)
+- outcome: The published native QUIC path earns the supported recovery contract and Metis resolves the qualified provider revision. The 0.12.0 archive is already indexed. Promotion evidence is scheduled for v0.13.9.
 - acceptance: ADR 0075, real UDP interoperability/loss/bounds/cancellation tests, clean native diagnostics, compatibility checks and canonical Git lock pass before promotion. Windows/Linux transport evidence remains a platform gate.
 - scope: provider publication and consumer revision adoption; no credentials or trust-store configuration.
 - current increment: native QUIC, shared readiness, fallible facade spawning, bounded framing and fresh-key Metis sessions are implemented in [PR 618](https://github.com/ryancinsight/Moirai/pull/618). QUIC is required in native facade builds: 187 default tests, the minimal authenticated session, browser facade compilation, strict diagnostics and 892 applicable compatibility checks pass. CI checks default/minimal native sessions. Metis's prior 176-test canonical verification passes; the dependent consumer review adopts the updated provider Git pin. Default-branch promotion remains pending.
@@ -110,6 +114,19 @@ belong in [gap_audit.md](gap_audit.md).
 - next step: Slice 2 of ADR 0067 (Proposed; slice 1, `windows/afd`, is delivered): a `Reactor` implementation over `AfdPort` with a growable slot table replaces `WsaPollReactor`, `SocketLease`, the `POLLNVAL` generation handling, and the connect re-probe in one change. Then slice 3 removes the 10 ms idle tick and the per-iteration `Vec` on every backend; slice 4 (native Windows file I/O) needs its own ADR.
 - blocker for the Linux/BSD clause: the acceptance says edge-triggered, ADR 0014 decision 3 records level-triggered plus one-shot dispatch as required by register-after-`WouldBlock`; respecify the clause (judgment tier) before Unix work.
 - basis: `3bf9b07808fd2326033f308eacbc2aa4325013fc`
+
+<a id="MOI-QUIC-NATIVE-GRAPH-001"></a>
+## MOI-QUIC-NATIVE-GRAPH-001 — Remove Tokio from the normal native QUIC graph
+- status: todo
+- priority: architecture
+- milestone: M-async-io-transport
+- needs: MOI-QUIC-RECOVERY-001
+- outcome: Moirai owns native runtime execution and its default/minimal published dependency graphs have no normal Tokio edge. The separately selected Tokio compatibility adapter remains supported where documented.
+- evidence: `cargo tree --locked --offline -p moirai-runtime --no-default-features -e normal -i tokio` and its default-feature counterpart both resolve `moirai-runtime → moirai-quic → quinn 0.11.12 → tokio 1.54.1`. [Moirai's Quinn adapter](moirai-quic/src/runtime.rs) supplies task spawning, timers and UDP through Moirai. This establishes runtime ownership and separately shows the transitive normal dependency.
+- scope: QUIC engine selection and normalized manifests, the native Runtime dependency and compatibility feature boundaries. Keep authenticated stream behavior, public bounds and error/cancellation contracts.
+- acceptance: A clean registry consumer at Rust 1.95 resolves no normal Tokio dependency in native default and minimal builds. Verify the explicitly enabled compatibility adapter separately. The selected engine passes exact-byte, authentication, cancellation, bounded buffering and shutdown contracts, plus the complete 108-pair seeded CUBIC gate on the final candidate.
+- next step: Review whether the supported upstream engine can exclude the dependency or needs a different protocol/runtime boundary in v0.13.0. Move public changes through a minor with migration. Replay the native and controlled transport gates after any change to the engine.
+- basis: `aae9ba6f0e8279a288df04d7958ee53578cb40eb`
 
 <a id="MOI-WASM-COOPERATIVE-EXECUTOR-001"></a>
 ## MOI-WASM-COOPERATIVE-EXECUTOR-001 — Bound browser executor turns
@@ -497,8 +514,8 @@ belong in [gap_audit.md](gap_audit.md).
 - outcome: Tagged cross-platform wheels publish through PyPI's trusted publisher after the existing build, install, import, metadata, and attestation gates pass.
 - acceptance: PyPI accepts the repository/environment identity and a release uploads the already verified wheel matrix without a long-lived token.
 - scope: PyPI account verification and trusted-publisher registration; wheel implementation is already delivered.
-- blocker: PyPI rejects the current account email and the account cannot complete publisher verification.
-- re-open trigger: The account has a PyPI-accepted verified email and the user explicitly authorizes a release.
+- blocker: The next release needs a current trusted-publisher check and release authorization. [PyPI records 0.7.1](https://pypi.org/project/moirai-python/#history) and trusted publishing for that release, superseding the historical email-verification blocker.
+- re-open trigger: The configured repository, workflow and PyPI environment identity can be verified and the user authorizes the target release.
 - basis: `d352be47a4fdcbf9cd8d27ae917d323db3f52e26`
 
 <a id="MOI-APPLE-HOST-EVIDENCE-001"></a>
