@@ -87,7 +87,7 @@ where
         if !self.claim_enqueue() {
             return Ok(());
         }
-        let admitted = Arc::clone(&self).enqueue();
+        let admitted = self.enqueue();
         if admitted.is_err() {
             // The rejected job never entered a queue, so this caller still
             // owns the QUEUED epoch and no poll can be racing the revert.
@@ -115,7 +115,7 @@ where
         if !self.claim_enqueue() {
             return;
         }
-        match Arc::clone(self).enqueue() {
+        match self.enqueue() {
             Ok(()) => {}
             Err(ExecutorError::ResourceExhausted(_)) => {
                 match InlinePollDepthGuard::try_enter() {
@@ -140,8 +140,8 @@ where
     }
 
     #[inline]
-    fn enqueue(self: Arc<Self>) -> ExecutorResult<()> {
-        let state = Arc::clone(&self);
+    fn enqueue(self: &Arc<Self>) -> ExecutorResult<()> {
+        let state = Arc::clone(self);
         self.scheduler
             .schedule::<AsyncTask, _>(Priority::Normal, None, move |worker_id| {
                 state.poll(worker_id);
@@ -168,7 +168,7 @@ where
             return;
         }
 
-        match Arc::clone(self).enqueue() {
+        match self.enqueue() {
             Ok(()) => {}
             Err(ExecutorError::ResourceExhausted(_)) => {
                 self.complete_resource_exhausted();

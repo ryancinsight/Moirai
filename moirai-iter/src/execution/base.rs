@@ -1,6 +1,6 @@
 //! Base trait and enum for execution contexts.
 
-use futures::StreamExt;
+use futures_util::StreamExt;
 
 use crate::stream::{retained_buffered, retained_unordered};
 
@@ -76,7 +76,7 @@ impl ExecutionContext {
         R: Send + 'static,
     {
         let concurrency = self.async_concurrency_limit();
-        let results = retained_buffered(futures::stream::iter(items).map(func), concurrency)
+        let results = retained_buffered(futures_util::stream::iter(items).map(func), concurrency)
             .collect::<Vec<_>>()
             .await;
         Ok(results)
@@ -95,7 +95,7 @@ impl ExecutionContext {
     {
         let concurrency = self.async_concurrency_limit();
         let predicate = &predicate;
-        let futures = futures::stream::iter(items).map(|item| async move {
+        let futures = futures_util::stream::iter(items).map(|item| async move {
             let keep = predicate(&item).await;
             (keep, item)
         });
@@ -118,7 +118,7 @@ impl ExecutionContext {
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
         let concurrency = self.async_concurrency_limit();
-        retained_unordered(futures::stream::iter(items).map(func), concurrency)
+        retained_unordered(futures_util::stream::iter(items).map(func), concurrency)
             .for_each(|()| async {})
             .await;
         Ok(())

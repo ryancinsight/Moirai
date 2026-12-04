@@ -4,6 +4,8 @@ use std::io;
 
 use moirai_async::io::AsyncReadExt;
 
+use crate::wire::{is_token, valid_field_value};
+
 pub(crate) const MAX_HEADER_SLOTS: usize = 128;
 
 /// A validated HTTP request line and header block.
@@ -37,10 +39,9 @@ impl HttpRequestHead {
     /// Returns the first header value matching `name` case-insensitively.
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
-        let name = name.to_ascii_lowercase();
         self.headers
             .iter()
-            .find(|(key, _)| key == &name)
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
     }
 
@@ -71,8 +72,11 @@ pub(crate) async fn read_request_head<S: AsyncReadExt + Unpin>(
     }
 
     let mut bytes = Vec::with_capacity(max_header_bytes.min(4096));
+    let mut scanned = 0;
     loop {
-        if let Some(consumed) = header_end(&bytes) {
+        if let Some(consumed) =
+            header_end(bytes.split_at(scanned).1).and_then(|consumed| scanned.checked_add(consumed))
+        {
             let head = bytes
                 .get(..consumed)
                 .ok_or_else(|| io::Error::other("request delimiter exceeded buffered bytes"))?;
@@ -82,6 +86,8 @@ pub(crate) async fn read_request_head<S: AsyncReadExt + Unpin>(
                 .to_vec();
             return parse_request_head(head, remainder, max_header_count);
         }
+        // A partial delimiter can begin in the last three scanned bytes.
+        scanned = bytes.len().saturating_sub(3);
         if bytes.len() >= max_header_bytes {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -173,10 +179,7 @@ fn parse_request_head(
         validate_header_name(header.name)?;
         let value = std::str::from_utf8(header.value)
             .map_err(|_| invalid_request("HTTP header value is not ASCII UTF-8"))?;
-        if value
-            .bytes()
-            .any(|byte| byte < 0x20 && byte != b'\t' || byte == 0x7f)
-        {
+        if !valid_field_value(value) {
             return Err(invalid_request("HTTP header value contains a control byte"));
         }
         let name = header.name.to_ascii_lowercase();
@@ -198,11 +201,7 @@ fn parse_request_head(
 }
 
 fn validate_token(value: &str, what: &str) -> io::Result<()> {
-    if value.is_empty()
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
-    {
+    if !is_token(value) {
         return Err(invalid_request(what));
     }
     Ok(())

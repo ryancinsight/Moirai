@@ -2,7 +2,7 @@
 
 #![cfg(any(unix, windows))]
 
-use std::io;
+use std::io::{self, IoSlice};
 use std::net::{Shutdown, SocketAddr};
 use std::net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream};
 use std::sync::{Arc, OnceLock};
@@ -184,14 +184,21 @@ impl AsyncTcpStream {
     /// or the stream is dropped. [`Self::write`] owns cancellation at the
     /// individual future boundary.
     pub fn poll_write(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        let owner = SocketLease::from(&self.inner);
-        poll_ready_op(
-            cx,
-            owner,
-            Interest::WRITABLE,
-            &mut self.write_waiter,
-            || io::Write::write(&mut &*self.inner, buf),
-        )
+        self.poll_write_op(cx, |mut socket| io::Write::write(&mut socket, buf))
+    }
+
+    /// Poll a non-blocking scatter-gather write of `bufs`.
+    ///
+    /// The count covers the prefix written across the slices. This shares the
+    /// write readiness registration with [`Self::poll_write`].
+    pub fn poll_write_vectored(
+        &mut self,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        self.poll_write_op(cx, |mut socket| {
+            io::Write::write_vectored(&mut socket, bufs)
+        })
     }
 
     /// Poll a non-blocking flush.
@@ -200,13 +207,21 @@ impl AsyncTcpStream {
     /// [`Self::poll_write`]. [`Self::flush`] owns cancellation at the individual
     /// future boundary.
     pub fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll_write_op(cx, |mut socket| io::Write::flush(&mut socket))
+    }
+
+    fn poll_write_op<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        op: impl FnOnce(&StdTcpStream) -> io::Result<T>,
+    ) -> Poll<io::Result<T>> {
         let owner = SocketLease::from(&self.inner);
         poll_ready_op(
             cx,
             owner,
             Interest::WRITABLE,
             &mut self.write_waiter,
-            || io::Write::flush(&mut &*self.inner),
+            || op(&self.inner),
         )
     }
 

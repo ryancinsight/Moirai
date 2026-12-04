@@ -3,7 +3,7 @@
 use core::future::Future;
 use core::task::{Context, Poll};
 
-use futures::stream::Stream;
+use futures_core::Stream;
 use std::sync::Arc;
 
 mod cell;

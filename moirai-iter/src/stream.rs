@@ -5,7 +5,7 @@
 //!
 //! - `limit == 1` — the work does not warrant concurrency: each item future runs
 //!   **inline and sequentially** on the consuming thread, with no spawn, no
-//!   cross-thread hop, and no channel. This is the zero-overhead path.
+//!   cross-thread hop, no channel, and no retained concurrent buffer.
 //! - `limit > 1` — items are **distributed across the scheduler's worker
 //!   threads**, up to `limit` in flight, so the hybrid `ThreadScheduler` runs
 //!   them in parallel.
@@ -17,8 +17,8 @@
 //! Two ordering disciplines, same dispatch:
 //!
 //! - [`concurrent_map`](ConcurrentStreamExt::concurrent_map) yields in
-//!   **completion order** ([`StreamExt::buffer_unordered`]) — no head-of-line
-//!   blocking, maximum throughput.
+//!   **completion order** through retained bounded future slots, avoiding
+//!   head-of-line blocking.
 //! - [`concurrent_map_ordered`](ConcurrentStreamExt::concurrent_map_ordered)
 //!   yields in **input order** through retained bounded future slots — a slow
 //!   early item delays later-completed items, but order is preserved without a
@@ -36,32 +36,25 @@
 //! - **Unified scheduler.** At `limit > 1` each item future is spawned on
 //!   [`moirai_executor::global()`] — the same work-stealing scheduler that backs
 //!   `spawn_async` and the parallel iterators. The result is handed back through
-//!   a one-shot channel ([`ScheduledItem`]) so the consuming stream awaits it
-//!   *cooperatively*; it never blocks a worker the way `TaskHandle::join` would.
+//!   a one-shot channel ([`ScheduledItem`]) using a detached async spawn.
+//!   The consuming stream awaits that channel cooperatively.
 //! - **Bounded by construction.** `limit` caps in-flight item futures — the
 //!   central lesson from `parallel-stream`: stream fan-out must be bounded,
 //!   never unbounded.
-//! - **Monomorphized, zero-cost.** Generic over the stream, the closure, and the
+//! - **Static dispatch.** Generic over the stream, the closure, and the
 //!   item future; the spawned result is a named [`ScheduledItem`] future and the
-//!   sequential/distributed split is a [`Either`], so there is no `Box<dyn>` on
-//!   the data path.
+//!   sequential/distributed split is a [`Either`] chosen once per stream.
+//!   The sequential path pins the source and single item future together.
 //!
 //! # Performance — sizing `limit`
 //!
 //! The distributed path (`limit > 1`) pays a per-item dispatch cost: the spawn,
-//! the one-shot hand-back, and a cross-thread wake. Measured on a 24-core
-//! x86-64 box with identity item work (`tests/stream_overhead.rs`): ~0.8 µs per
-//! item distributed, versus ~70 ns per item on the `limit == 1` inline path
-//! (~12× cheaper).
+//! the one-shot hand-back, and a cross-thread wake. The `limit == 1` path
+//! polls the active future directly with the consumer's waker.
 //!
-//! Of that ~0.8 µs the one-shot is only ~0.1 µs (~1/8); the scheduler dispatch —
-//! task allocation, enqueue, and cross-thread wake — dominates the rest. So the
-//! per-item overhead is intrinsic to handing one item to another worker, not an
-//! artifact this layer can cheaply shave.
-//!
-//! Consequence: distribution is a net win only when **per-item work exceeds
-//! roughly a microsecond**. Below that the dispatch overhead dominates, and the
-//! right tool depends on the shape of the work:
+//! For cheap item work the dispatch overhead can dominate. Run
+//! `tests/stream_overhead.rs` to measure it on the target host and choose
+//! the combinator based on the workload:
 //!
 //! - **Lazy, item-at-a-time, latency-bound (I/O):** prefer `limit == 1` or the
 //!   inline [`StreamExt`] combinators — the work, when it is real, amortizes the
@@ -88,10 +81,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use futures::channel::oneshot;
-use futures::future::Either;
-use futures::stream::{Stream, StreamExt};
-use moirai_core::executor::TaskSpawner;
+use futures_core::Stream;
+use futures_util::StreamExt;
+use futures_util::future::Either;
+use moirai_utils::oneshot;
 
 mod slots;
 
@@ -100,8 +93,7 @@ pub(crate) use slots::{retained_buffered, retained_unordered};
 /// A future resolving to the output of an item spawned on the unified scheduler.
 ///
 /// Awaiting it is *cooperative*: it registers the task waker on a one-shot
-/// channel and yields the worker, rather than blocking it the way
-/// `TaskHandle::join` would. Zero-cost — a single channel receiver, no `Box`.
+/// channel and yields the worker. The future stores only the channel receiver.
 #[must_use = "a ScheduledItem does nothing unless polled to completion"]
 pub struct ScheduledItem<R> {
     rx: oneshot::Receiver<R>,
@@ -111,14 +103,12 @@ impl<R> Future for ScheduledItem<R> {
     type Output = R;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<R> {
-        // `oneshot::Receiver` is `Unpin`, so `ScheduledItem` is too — poll the
-        // receiver directly.
-        match Pin::new(&mut self.get_mut().rx).poll(cx) {
+        match self.get_mut().rx.poll_recv(cx) {
             Poll::Ready(Ok(value)) => Poll::Ready(value),
             // Cancellation means the spawned task's sender was dropped without
             // sending: the runtime shut down before running it, or the item
             // future panicked (the spawn layer caught it). Surface it.
-            Poll::Ready(Err(oneshot::Canceled)) => panic!(
+            Poll::Ready(Err(())) => panic!(
                 "concurrent-stream item dropped before completing (runtime shut down or item panicked)"
             ),
             Poll::Pending => Poll::Pending,
@@ -134,11 +124,9 @@ where
     R: Send + 'static,
 {
     let (tx, rx) = oneshot::channel();
-    // `spawn_async` runs `fut` on a scheduler worker. The only failure is the
-    // runtime shutting down, in which case the un-spawned future — and `tx` with
-    // it — is dropped, so the consumer observes a cancelled item (handled in
-    // `ScheduledItem::poll`): the failure is surfaced, not masked.
-    let _ = moirai_executor::global().spawn_async(async move {
+    // A rejected spawn drops the future and its sender, so the consumer
+    // observes cancellation through ScheduledItem::poll.
+    let _ = moirai_executor::global().spawn_async_detached(async move {
         let output = fut.await;
         // Ignored only when the consumer has already dropped the stream (no
         // receiver wants the value).
@@ -147,16 +135,21 @@ where
     ScheduledItem { rx }
 }
 
-/// Shared dispatch: turn a stream of items into a stream of per-item futures,
-/// each either run inline (`limit == 1`, no concurrency requested) or spawned on
-/// the scheduler (`limit > 1`). The caller applies the bound through its
-/// ordered or completion-order buffering policy; this is the single place the
-/// inline/distributed choice is made, so both combinators share it.
-fn dispatch_items<S, F, Fut, R>(
-    stream: S,
-    limit: usize,
-    mut f: F,
-) -> impl Stream<Item = Either<ScheduledItem<R>, Fut>> + Send
+/// Pin the source and one in-flight future together, keeping the returned
+/// stream movable even when either needs pinning. Fuse the source so callers
+/// can continue polling after exhaustion as with the retained streams.
+fn inline_items<S, F, Fut>(stream: S, f: F) -> impl Stream<Item = Fut::Output> + Send + Unpin
+where
+    S: Stream + Send + 'static,
+    F: FnMut(S::Item) -> Fut + Send + 'static,
+    Fut: Future + Send + 'static,
+{
+    Box::pin(stream.then(f).fuse())
+}
+
+/// Produce each item future on the consumer and spawn it on the scheduler.
+/// The caller bounds dispatch through its retained buffering policy.
+fn dispatch_items<S, F, Fut, R>(stream: S, mut f: F) -> impl Stream<Item = ScheduledItem<R>> + Send
 where
     S: Stream + Send + 'static,
     S::Item: Send + 'static,
@@ -164,17 +157,7 @@ where
     Fut: Future<Output = R> + Send + 'static,
     R: Send + 'static,
 {
-    // `f` runs sequentially here to *produce* each item future; whether that
-    // future then runs inline (Right) or on a worker (Left) is the only
-    // difference between the sequential and distributed paths.
-    stream.map(move |item| {
-        let fut = f(item);
-        if limit == 1 {
-            Either::Right(fut)
-        } else {
-            Either::Left(spawn_on_scheduler(fut))
-        }
-    })
+    stream.map(move |item| spawn_on_scheduler(f(item)))
 }
 
 /// Concurrent [`Stream`] combinators dispatched through the unified hybrid
@@ -200,8 +183,11 @@ pub trait ConcurrentStreamExt: Stream + Sized {
         Fut: Future<Output = R> + Send + 'static,
         R: Send + 'static,
     {
-        let limit = limit.max(1);
-        dispatch_items(self, limit, f).buffer_unordered(limit)
+        if limit <= 1 {
+            Either::Left(inline_items(self, f))
+        } else {
+            Either::Right(retained_unordered(dispatch_items(self, f), limit))
+        }
     }
 
     /// Map each item through the async `f`, keeping up to `limit` item futures
@@ -219,8 +205,11 @@ pub trait ConcurrentStreamExt: Stream + Sized {
         Fut: Future<Output = R> + Send + 'static,
         R: Send + 'static,
     {
-        let limit = limit.max(1);
-        retained_buffered(dispatch_items(self, limit, f), limit)
+        if limit <= 1 {
+            Either::Left(inline_items(self, f))
+        } else {
+            Either::Right(retained_buffered(dispatch_items(self, f), limit))
+        }
     }
 
     /// Run the async `f` for every item with up to `limit` futures in flight,
