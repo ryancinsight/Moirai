@@ -1,9 +1,6 @@
 //! Resize-owner and thief-access admission for Chase-Lev storage.
 
-#[cfg(loom)]
-use loom::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(not(loom))]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use super::loom_interop::atomic::{AtomicUsize, Ordering};
 
 use super::contention::ContentionWait;
 
