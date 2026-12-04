@@ -37,6 +37,9 @@ and unowned risk in [`../gap_audit.md`](../gap_audit.md).
 - [patch] The same release borrows unchanged redirect fields and reuses a
   filtered buffer. Verify repeated Connection fields, preservation of field
   order, and removal of credentials and body headers across successive hops.
+- [patch] `moirai-http 0.12.7` shares initialized read windows for HTTP
+  requests and responses. Verify split delimiters, exact header byte bounds,
+  HTTP/1.0 and HTTP/1.1 version reporting, and prefetched payload bytes.
 
 - [x] [patch] Fourteen real Chrome contracts, strict WASM/Windows compilation, and 1,310 native workspace tests.
 - [x] [patch] Checked native method admission, registration compensation and exact callback lifetime.

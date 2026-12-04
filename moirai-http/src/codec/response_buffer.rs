@@ -2,7 +2,7 @@ use std::io;
 
 use moirai_async::io::AsyncReadExt;
 
-use crate::wire::{READ_BLOCK_BYTES, append_exact};
+use crate::wire::{READ_BLOCK_BYTES, append_exact, read_window};
 
 /// Bounded response ingress. Consumed framing bytes can leave the buffer while
 /// still counting against the total wire budget.
@@ -53,30 +53,15 @@ impl<'a, S: AsyncReadExt + Unpin> ResponseBuffer<'a, S> {
         }
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "read window is inside the initialized buffer"
-    )]
     pub(super) async fn fill(&mut self) -> io::Result<usize> {
         let budget = self.remaining();
         if budget == 0 {
             return Err(over_limit());
         }
         self.compact();
-        if self.end == self.bytes.len() {
-            let window = self.end.saturating_add(budget.min(READ_BLOCK_BYTES));
-            let capacity = self.bytes.capacity();
-            self.bytes.resize(
-                if self.end < capacity {
-                    window.min(capacity)
-                } else {
-                    window
-                },
-                0,
-            );
-        }
-        let end = self.end.saturating_add(budget).min(self.bytes.len());
-        let count = self.stream.read(&mut self.bytes[self.end..end]).await?;
+        let count =
+            read_window::<_, READ_BLOCK_BYTES>(self.stream, &mut self.bytes, self.end, budget)
+                .await?;
         self.end = self.end.saturating_add(count);
         self.received = self.received.saturating_add(count);
         Ok(count)
