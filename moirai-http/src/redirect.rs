@@ -21,17 +21,28 @@ pub(super) fn redirects_to_get(status: u16, method: &str) -> bool {
         || (status == 303 && !method.eq_ignore_ascii_case("HEAD"))
 }
 
-/// Filter request fields before forwarding them to a redirect destination.
-pub(super) fn forwarded_headers<'a>(
-    headers: &[(&'a str, &'a str)],
-    cross_origin: bool,
-    body_dropped: bool,
-) -> Vec<(&'a str, &'a str)> {
-    headers
-        .iter()
-        .copied()
-        .filter(|(name, _)| {
-            let hop_by_hop = is_hop_by_hop(name, headers);
+type Header<'a> = (&'a str, &'a str);
+
+/// The surviving fields of a logical request, carried through successive redirects.
+pub(super) struct RedirectHeaders<'a> {
+    fields: Cow<'a, [Header<'a>]>,
+    filtered_hop_fields: bool,
+}
+
+impl<'a> RedirectHeaders<'a> {
+    pub(super) const fn new(fields: &'a [Header<'a>]) -> Self {
+        Self {
+            fields: Cow::Borrowed(fields),
+            filtered_hop_fields: false,
+        }
+    }
+
+    pub(super) fn as_slice(&self) -> &[Header<'a>] {
+        &self.fields
+    }
+
+    pub(super) fn follow(&mut self, cross_origin: bool, body_dropped: bool) {
+        let keep_representation_and_credentials = |name: &str| {
             let representation = body_dropped
                 && (name
                     .get(..8)
@@ -41,12 +52,56 @@ pub(super) fn forwarded_headers<'a>(
                 && (name.eq_ignore_ascii_case("authorization")
                     || name.eq_ignore_ascii_case("cookie")
                     || name.eq_ignore_ascii_case("cookie2"));
-            !hop_by_hop && !representation && !credential
-        })
-        .collect()
+            !representation && !credential
+        };
+        if self.filtered_hop_fields {
+            if cross_origin || body_dropped {
+                self.retain(keep_representation_and_credentials);
+            }
+            return;
+        }
+
+        // Only the original request can contain Connection fields. Collect
+        // their options before changing the field list.
+        let mut options = self
+            .fields
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("connection"))
+            .flat_map(|(_, value)| value.split(',').map(str::trim));
+        let inline: [Option<&str>; 4] = std::array::from_fn(|_| options.next());
+        let overflow: Vec<&str> = options.collect();
+        self.retain(|name| {
+            !is_hop_by_hop(name)
+                && keep_representation_and_credentials(name)
+                && !inline
+                    .into_iter()
+                    .flatten()
+                    .chain(overflow.iter().copied())
+                    .any(|option| option.eq_ignore_ascii_case(name))
+        });
+        self.filtered_hop_fields = true;
+    }
+
+    fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        match &mut self.fields {
+            Cow::Owned(fields) => fields.retain(|(name, _)| keep(name)),
+            Cow::Borrowed(fields) => {
+                let Some(first_removed) = fields.iter().position(|(name, _)| !keep(name)) else {
+                    return;
+                };
+                let (prefix, rest) = fields.split_at(first_removed);
+                let filtered = prefix
+                    .iter()
+                    .copied()
+                    .chain(rest.iter().skip(1).copied().filter(|(name, _)| keep(name)))
+                    .collect();
+                self.fields = Cow::Owned(filtered);
+            }
+        }
+    }
 }
 
-fn is_hop_by_hop(name: &str, headers: &[(&str, &str)]) -> bool {
+fn is_hop_by_hop(name: &str) -> bool {
     name.eq_ignore_ascii_case("host")
         || name.eq_ignore_ascii_case("connection")
         || name.eq_ignore_ascii_case("proxy-connection")
@@ -56,12 +111,6 @@ fn is_hop_by_hop(name: &str, headers: &[(&str, &str)]) -> bool {
         || name.eq_ignore_ascii_case("trailer")
         || name.eq_ignore_ascii_case("transfer-encoding")
         || name.eq_ignore_ascii_case("upgrade")
-        || headers.iter().any(|(header, value)| {
-            header.eq_ignore_ascii_case("connection")
-                && value
-                    .split(',')
-                    .any(|token| token.trim().eq_ignore_ascii_case(name))
-        })
 }
 
 /// An absolute HTTP(S) URL validated for both transport and redirect use.

@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [patch] Carry validated HTTP URLs across redirect hops. Borrow the request
   target and origin identity from the URI, validate each destination once,
   and omit fragments before composing the next HTTP target.
+- [patch] Borrow unchanged redirect headers and reuse the filtered buffer
+  across hops. Process Connection options once before forwarding.
 
 ## moirai-http 0.12.5 — Unreleased
 

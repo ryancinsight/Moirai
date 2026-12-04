@@ -9,7 +9,7 @@ use moirai_tls::TlsConnector;
 use crate::codec::{DEFAULT_MAX_RESPONSE_BYTES, read_response, write_request};
 use crate::conn::Conn;
 use crate::pool::IdlePool;
-use crate::redirect::{RequestUrl, forwarded_headers, is_redirect, redirects_to_get};
+use crate::redirect::{RedirectHeaders, RequestUrl, is_redirect, redirects_to_get};
 use crate::{Origin, Response};
 
 const DEFAULT_MAX_IDLE_PER_ORIGIN: usize = 8;
@@ -161,14 +161,18 @@ impl HttpClient {
     ) -> io::Result<Response> {
         let mut current_method = method;
         let mut current_url = RequestUrl::parse(url)?;
-        let mut current_headers: Option<Vec<(&str, &str)>> = None;
+        let mut current_headers = RedirectHeaders::new(headers);
         let mut current_body = body;
         let mut redirects_followed = 0usize;
 
         loop {
-            let request_headers = current_headers.as_deref().unwrap_or(headers);
             let response = self
-                .request_once(current_method, &current_url, request_headers, current_body)
+                .request_once(
+                    current_method,
+                    &current_url,
+                    current_headers.as_slice(),
+                    current_body,
+                )
                 .await?;
             if !is_redirect(response.status) {
                 return Ok(response);
@@ -185,16 +189,11 @@ impl HttpClient {
 
             let next_url = current_url.resolve(location)?;
             let body_dropped = redirects_to_get(response.status, current_method);
-            let next_headers = forwarded_headers(
-                request_headers,
-                !next_url.same_origin(&current_url),
-                body_dropped,
-            );
+            current_headers.follow(!next_url.same_origin(&current_url), body_dropped);
             if body_dropped {
                 current_method = "GET";
                 current_body = None;
             }
-            current_headers = Some(next_headers);
             current_url = next_url;
             redirects_followed = redirects_followed.checked_add(1).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "redirect counter overflow")
