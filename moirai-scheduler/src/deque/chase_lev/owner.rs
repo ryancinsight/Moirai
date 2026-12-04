@@ -4,7 +4,7 @@ use super::super::reclaim::{DequeReclaimPolicy, DequeReclaimState};
 use super::inner::ChaseLevInner;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use super::steal_outcome::MAX_BATCH_STEAL;
-use std::sync::atomic::Ordering;
+use crate::deque::loom_interop::atomic::{Ordering, fence};
 
 impl<T, P> ChaseLevInner<T, P>
 where
@@ -76,7 +76,7 @@ where
         // SeqCst fence: orders the `bottom` store above before the `top` load.
         // That is a store-to-load ordering, which no Acquire/Release pair can
         // give; it pairs with the thief's SeqCst fence in `steal`.
-        std::sync::atomic::fence(Ordering::SeqCst);
+        fence(Ordering::SeqCst);
         let t = self.top.load(Ordering::Relaxed);
 
         if b.wrapping_sub(t) > 0 {

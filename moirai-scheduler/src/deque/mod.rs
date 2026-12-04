@@ -1,6 +1,7 @@
 //! Double-ended queues (deques) and memory reclamation policies.
 
 mod chase_lev;
+pub(crate) mod loom_interop;
 mod reclaim;
 mod split;
 
