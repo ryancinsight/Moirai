@@ -142,7 +142,10 @@ impl<T> Receiver<T> {
     /// The returned future resolves `Err(())` when the sender dropped
     /// without sending.
     pub fn recv(&mut self) -> RecvFuture<'_, T> {
-        RecvFuture { receiver: self }
+        RecvFuture {
+            receiver: self,
+            registered: false,
+        }
     }
 
     /// Poll for the value, registering `cx`'s waker while it is not yet
@@ -193,10 +196,16 @@ impl<T> Drop for Receiver<T> {
 /// Future returned by [`Receiver::recv`].
 pub struct RecvFuture<'a, T> {
     receiver: &'a mut Receiver<T>,
+    registered: bool,
 }
 
 impl<T> Drop for RecvFuture<'_, T> {
     fn drop(&mut self) {
+        // An unpolled future may have borrowed a receiver with an earlier
+        // registration from `poll_recv`.
+        if !self.registered {
+            return;
+        }
         let registered = self
             .receiver
             .shared
@@ -211,7 +220,9 @@ impl<'a, T> Future for RecvFuture<'a, T> {
     type Output = Result<T, ()>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        self.receiver.poll_recv(cx)
+        let result = self.receiver.poll_recv(cx);
+        self.registered = result.is_pending();
+        result
     }
 }
 
@@ -367,6 +378,45 @@ mod tests {
         assert_eq!(wakes.load(Ordering::Relaxed), 1);
         assert!(dropped.load(Ordering::Relaxed));
         assert_eq!(receiver.try_recv(), Some(77));
+    }
+
+    #[test]
+    fn dropping_unpolled_receive_preserves_the_direct_poll_waker() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        for completion in [Ok(91), Err(())] {
+            let (sender, mut receiver) = channel();
+            let wakes = Arc::new(AtomicUsize::new(0));
+            let dropped = Arc::new(AtomicBool::new(false));
+            let waker = Waker::from(Arc::new(ReentrantWaker {
+                channel: Arc::downgrade(receiver.shared.as_ref().unwrap()),
+                wakes: Arc::clone(&wakes),
+                dropped: Arc::clone(&dropped),
+            }));
+            assert!(
+                receiver
+                    .poll_recv(&mut Context::from_waker(&waker))
+                    .is_pending()
+            );
+            drop(waker);
+
+            drop(receiver.recv());
+            match completion {
+                Ok(value) => sender.send(value).unwrap(),
+                Err(()) => drop(sender),
+            }
+
+            assert_eq!(
+                wakes.load(Ordering::Relaxed),
+                1,
+                "completion: {completion:?}"
+            );
+            assert!(dropped.load(Ordering::Relaxed));
+            assert_eq!(
+                receiver.poll_recv(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(completion)
+            );
+        }
     }
 
     #[test]
