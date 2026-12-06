@@ -371,3 +371,124 @@ fn reactor_readiness_wakes_an_idle_read_exactly_once() {
         assert_eq!(&byte, b"x");
     });
 }
+
+
+// A deadline bounds the driver, not the socket futures: never poll a parked
+// future until its own waker has been notified. A timer on the future would
+// mask a lost readiness registration (#787).
+fn drive_until_woken(reactor: &IoReactor, counters: &[&WakeCounter]) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while counters.iter().any(|counter| counter.count() == 0) {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .expect("each parked socket waiter must receive readiness");
+        reactor.run_iteration(Some(remaining)).expect("readiness dispatch");
+    }
+}
+
+#[test]
+fn concurrent_tcp_accepts_receive_independent_readiness() {
+    let reactor = IoReactor::new().expect("reactor");
+    let listener = block_on(AsyncTcpListener::bind(
+        "127.0.0.1:0".parse().expect("loopback"),
+    )).expect("listener");
+    let addr = listener.local_addr().expect("address");
+    let a = WakeCounter::new();
+    let b = WakeCounter::new();
+    let aw = std::task::Waker::from(Arc::clone(&a));
+    let bw = std::task::Waker::from(Arc::clone(&b));
+    let mut ac = Context::from_waker(&aw);
+    let mut bc = Context::from_waker(&bw);
+    let mut first = std::pin::pin!(listener.accept());
+    let mut second = std::pin::pin!(listener.accept());
+    reactor.with_active(|| {
+        assert!(first.as_mut().poll(&mut ac).is_pending());
+        assert!(second.as_mut().poll(&mut bc).is_pending());
+        reactor.run_iteration(Some(Duration::ZERO)).expect("idle dispatch");
+        assert_eq!((a.count(), b.count()), (0, 0));
+        let client_a = StdTcpStream::connect(addr).expect("first client");
+        let client_b = StdTcpStream::connect(addr).expect("second client");
+        drive_until_woken(&reactor, &[&a, &b]);
+        let Poll::Ready(Ok((_, peer_a))) = first.as_mut().poll(&mut ac) else {
+            panic!("first accept must complete");
+        };
+        let Poll::Ready(Ok((_, peer_b))) = second.as_mut().poll(&mut bc) else {
+            panic!("second accept must complete");
+        };
+        let mut actual = [peer_a, peer_b];
+        let mut expected = [
+            client_a.local_addr().expect("first client address"),
+            client_b.local_addr().expect("second client address"),
+        ];
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+    });
+}
+
+#[test]
+fn concurrent_udp_receives_receive_independent_readiness() {
+    let reactor = IoReactor::new().expect("reactor");
+    let receiver = block_on(AsyncUdpSocket::bind(
+        "127.0.0.1:0".parse().expect("loopback"),
+    )).expect("receiver");
+    let sender = std::net::UdpSocket::bind("127.0.0.1:0").expect("sender");
+    let addr = receiver.local_addr().expect("receiver address");
+    let a = WakeCounter::new();
+    let b = WakeCounter::new();
+    let aw = std::task::Waker::from(Arc::clone(&a));
+    let bw = std::task::Waker::from(Arc::clone(&b));
+    let mut ac = Context::from_waker(&aw);
+    let mut bc = Context::from_waker(&bw);
+    let mut aa = [0_u8; 1];
+    let mut bb = [0_u8; 1];
+    reactor.with_active(|| {
+        let mut first = std::pin::pin!(receiver.recv_from(&mut aa));
+        let mut second = std::pin::pin!(receiver.recv_from(&mut bb));
+        assert!(first.as_mut().poll(&mut ac).is_pending());
+        assert!(second.as_mut().poll(&mut bc).is_pending());
+        reactor.run_iteration(Some(Duration::ZERO)).expect("idle dispatch");
+        assert_eq!((a.count(), b.count()), (0, 0));
+        sender.send_to(b"a", addr).expect("first datagram");
+        sender.send_to(b"b", addr).expect("second datagram");
+        drive_until_woken(&reactor, &[&a, &b]);
+        let peer = sender.local_addr().expect("sender address");
+        assert!(matches!(first.as_mut().poll(&mut ac), Poll::Ready(Ok((1, p))) if p == peer));
+        assert!(matches!(second.as_mut().poll(&mut bc), Poll::Ready(Ok((1, p))) if p == peer));
+    });
+    let mut actual = [aa[0], bb[0]];
+    actual.sort_unstable();
+    assert_eq!(actual, *b"ab");
+}
+
+#[test]
+fn cancelling_latest_udp_receive_preserves_earlier_waiter() {
+    let reactor = IoReactor::new().expect("reactor");
+    let receiver = block_on(AsyncUdpSocket::bind(
+        "127.0.0.1:0".parse().expect("loopback"),
+    )).expect("receiver");
+    let sender = std::net::UdpSocket::bind("127.0.0.1:0").expect("sender");
+    let a = WakeCounter::new();
+    let b = WakeCounter::new();
+    let aw = std::task::Waker::from(Arc::clone(&a));
+    let bw = std::task::Waker::from(Arc::clone(&b));
+    let mut ac = Context::from_waker(&aw);
+    let mut bc = Context::from_waker(&bw);
+    let mut aa = [0_u8; 1];
+    let mut bb = [0_u8; 1];
+    reactor.with_active(|| {
+        let mut first = std::pin::pin!(receiver.recv_from(&mut aa));
+        assert!(first.as_mut().poll(&mut ac).is_pending());
+        {
+            let mut cancelled = std::pin::pin!(receiver.recv_from(&mut bb));
+            assert!(cancelled.as_mut().poll(&mut bc).is_pending());
+        }
+        sender.send_to(b"x", receiver.local_addr().expect("receiver address"))
+            .expect("datagram");
+        drive_until_woken(&reactor, &[&a]);
+        assert_eq!(b.count(), 0, "cancelled waiter must not be woken");
+        assert!(matches!(first.as_mut().poll(&mut ac), Poll::Ready(Ok((1, _)))));
+    });
+    assert_eq!(aa, *b"x");
+    assert_eq!(bb, [0]);
+}
