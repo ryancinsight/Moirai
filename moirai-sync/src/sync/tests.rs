@@ -51,6 +51,39 @@ fn test_wait_group() {
 }
 
 #[test]
+fn test_wait_group_misuse_panic_does_not_poison_future_calls() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let wg = WaitGroup::new();
+
+    // Misuse: `done()` on a zero counter panics inside the method while the
+    // internal `Mutex` guard is still live, which poisons it. A caller that
+    // catches this one bad `done()` must still be able to use the WaitGroup
+    // afterwards.
+    let misuse = catch_unwind(AssertUnwindSafe(|| wg.done()));
+    assert!(misuse.is_err(), "done() on a zero counter must panic");
+
+    match catch_unwind(AssertUnwindSafe(|| {
+        wg.add(1);
+        wg.done();
+        wg.wait();
+    })) {
+        Ok(()) => {}
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                .unwrap_or_else(|| "<non-string panic payload>".to_string());
+            panic!(
+                "WaitGroup must stay usable after a caught misuse panic, \
+                 but a later add/done/wait panicked: {msg}"
+            );
+        }
+    }
+}
+
+#[test]
 fn test_futex_mutex() {
     let mutex = Arc::new(FutexMutex::new(0));
     let mut handles = vec![];
