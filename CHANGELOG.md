@@ -5,6 +5,18 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-sync 0.12.1 and moirai-utils 0.12.1 — Unreleased
+
+### Fixed
+
+- [patch] `WaitGroup::add`, `done`, `wait`, and its `Debug` impl no longer
+  propagate a poisoned `Mutex` into every later call after a misuse panic
+  (an extra `done()` or a counter overflow); they recover the guarded state
+  instead, matching the rest of the workspace.
+- [patch] `AtomicCounter::compare_and_swap` now uses the strong
+  `compare_exchange` instead of `compare_exchange_weak`, which could report
+  a failed swap even though the stored value already matched `current`.
+
 ## moirai-http 0.12.6 — Unreleased
 
 ### Changed
