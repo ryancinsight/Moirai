@@ -1,0 +1,66 @@
+name: Verify Moirai join fixture against Tyche's provider pin
+on:
+  push:
+    branches: [verify/moirai-790-provider]
+permissions:
+  contents: read
+jobs:
+  locked-executor:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: bf9c86ea6051d4d229dcf74c404d566076eefd2e
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 5a38c1bac7e857a4bd4de356a8a8f752be13ebe3
+          path: provider
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@a5f673d0ba8626c3977bb416a1612774bc82181b
+      - name: Apply the PR test patch to the exact provider pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = bf9c86ea6051d4d229dcf74c404d566076eefd2e
+          test "$(git -C provider rev-parse HEAD)" = 5a38c1bac7e857a4bd4de356a8a8f752be13ebe3
+          git show --format= --binary HEAD | git -C provider apply
+          git -C provider diff --check
+          git -C provider diff --exit-code -- Cargo.lock
+      - name: Run Tyche's locked executor suite
+        working-directory: provider
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc -Vv
+          cargo tree --locked -p moirai-executor -e features
+          cargo test --locked -p moirai-executor --lib
+      - name: Stress the deterministic join fixture
+        working-directory: provider
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p moirai-executor --lib --no-run --message-format=json > test-build.jsonl
+          python - <<'PY'
+          import json
+          import subprocess
+          from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
+          with open("test-build.jsonl", encoding="utf-8") as source:
+              records = [json.loads(line) for line in source]
+          (binary,) = [r["executable"] for r in records
+                       if r.get("executable") and r.get("target", {}).get("name") == "moirai_executor"]
+          case = "hybrid::tests::shutdown::join_waits_for_public_result_tasks_without_shutdown"
+          def run(_):
+              p = subprocess.run([str(Path(binary)), "--exact", case], capture_output=True, text=True, timeout=30)
+              assert p.returncode == 0 and "1 passed" in p.stdout, (p.stdout, p.stderr)
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              list(pool.map(run, range(250)))
+          print("250/250 targeted join runs passed")
+          PY
