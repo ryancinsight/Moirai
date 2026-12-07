@@ -18,7 +18,7 @@ enum Storage {
 /// One-shot readiness fan-out. Raw registrations retain a single
 /// replacement slot; owned registrations have independent identities.
 #[derive(Clone, Debug)]
-pub struct WaiterSet {
+pub(crate) struct WaiterSet {
     storage: Storage,
 }
 
@@ -51,7 +51,8 @@ impl WaiterSet {
     }
 
     /// Whether any retained task shares this wake target.
-    pub fn will_wake(&self, waker: &Waker) -> bool {
+    #[cfg(all(test, windows))]
+    pub(crate) fn will_wake(&self, waker: &Waker) -> bool {
         match &self.storage {
             Storage::One(entry) => entry.waker.will_wake(waker),
             Storage::Many(entries) => entries.iter().any(|entry| entry.waker.will_wake(waker)),

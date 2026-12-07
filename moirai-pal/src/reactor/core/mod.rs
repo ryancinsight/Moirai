@@ -9,4 +9,5 @@ mod waker_registration;
 mod waiters;
 
 pub use types::{FdInfo, FdKey, IoReactor};
-pub use waiters::WaiterSet;
+pub(crate) use types::RegisteredFd;
+pub(crate) use waiters::WaiterSet;

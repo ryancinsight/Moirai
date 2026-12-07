@@ -52,7 +52,7 @@ fn shared_waiters_cancel_one_and_wake_each_remaining_direction() {
         fd, readable: true, writable: false, error: false, hangup: false,
     }).expect("read event");
     for (index, count) in counts.iter().enumerate() {
-        assert_eq!(count.0.load(Ordering::Relaxed), usize::from([1, 2, 4].contains(&index)));
+        assert_eq!(count.0.load(Ordering::Relaxed), if [1, 2, 4].contains(&index) { 1 } else { 0 });
     }
     assert!(reactor.platform_reactor.has_registration(fd));
     reactor.wake_fd_waiters(Event {
@@ -119,7 +119,7 @@ fn shared_waiters_terminal_failure_wakes_every_live_identity_unlocked() {
     ));
     assert_injected_driver_source(&error, 787);
     for (index, count) in counts.iter().enumerate() {
-        assert_eq!(count.count.load(Ordering::Relaxed), usize::from(index != 2));
+        assert_eq!(count.count.load(Ordering::Relaxed), if index != 2 { 1 } else { 0 });
         assert!(!count.woke_while_locked.load(Ordering::Relaxed));
         if let Some(token) = &tokens[index] {
             let error = token.refresh(Waker::noop()).expect_err("terminal error");

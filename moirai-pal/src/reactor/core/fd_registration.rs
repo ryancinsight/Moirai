@@ -6,7 +6,7 @@ use std::time::Instant;
 
 #[cfg(windows)]
 use super::super::registration::PlatformUpdateFailure;
-use super::types::{FdInfo, FdKey, IoReactor};
+use super::types::{RegisteredFd, FdKey, IoReactor};
 use crate::{Interest, RawFd, Reactor};
 
 impl IoReactor {
@@ -49,7 +49,7 @@ impl IoReactor {
 
         let displaced = fds.insert(
             key,
-            FdInfo {
+            RegisteredFd {
                 interest,
                 registered_at: Instant::now(),
                 event_count: 0,
