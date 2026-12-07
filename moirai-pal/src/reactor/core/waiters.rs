@@ -1,58 +1,88 @@
-//! Direction-local readiness waiters. The first entry is inline; only
-//! concurrent waiters need a backing allocation.
+//! Direction-local readiness waiters. Single registrations are inline;
+//! only concurrent waiters need a backing allocation.
 use std::task::Waker;
 
 #[derive(Clone, Debug)]
 struct Entry {
-    id: Option<u64>,
+    // Zero is reserved for the raw (replacement) registration API.
+    id: u64,
     waker: Waker,
 }
 
-/// A one-shot readiness fan-out. Raw registrations retain a single
+#[derive(Clone, Debug)]
+enum Storage {
+    One(Entry),
+    Many(Vec<Entry>),
+}
+
+/// One-shot readiness fan-out. Raw registrations retain a single
 /// replacement slot; owned registrations have independent identities.
 #[derive(Clone, Debug)]
 pub struct WaiterSet {
-    first: Entry,
-    additional: Vec<Entry>,
+    storage: Storage,
 }
 
 impl WaiterSet {
     pub(super) fn push(slot: &mut Option<Self>, id: Option<u64>, waker: Waker) {
-        let entry = Entry { id, waker };
-        if let Some(set) = slot {
-            debug_assert!(id.is_some() && set.is_owned());
-            set.additional.push(entry);
-        } else {
-            *slot = Some(Self {
-                first: entry,
-                additional: Vec::new(),
-            });
+        let entry = Entry { id: id.unwrap_or(0), waker };
+        match slot {
+            Some(set) => {
+                debug_assert!(entry.id != 0 && set.is_owned());
+                match &mut set.storage {
+                    Storage::Many(entries) => entries.push(entry),
+                    Storage::One(_) => {
+                        let old = slot.take().expect("inline waiter");
+                        let Storage::One(first) = old.storage else {
+                            unreachable!("inline waiter became shared");
+                        };
+                        *slot = Some(Self { storage: Storage::Many(vec![first, entry]) });
+                    }
+                }
+            }
+            None => *slot = Some(Self { storage: Storage::One(entry) }),
         }
     }
 
     pub(in crate::reactor) fn is_owned(&self) -> bool {
-        self.first.id.is_some()
+        match &self.storage {
+            Storage::One(entry) => entry.id != 0,
+            Storage::Many(_) => true,
+        }
     }
 
     /// Whether any retained task shares this wake target.
     pub fn will_wake(&self, waker: &Waker) -> bool {
-        self.first.waker.will_wake(waker)
-            || self.additional.iter().any(|entry| entry.waker.will_wake(waker))
+        match &self.storage {
+            Storage::One(entry) => entry.waker.will_wake(waker),
+            Storage::Many(entries) => entries.iter().any(|entry| entry.waker.will_wake(waker)),
+        }
     }
 
     /// Remove exactly one identity; return its waker for destruction unlocked.
     #[cfg(any(unix, windows))]
     pub(in crate::reactor) fn remove(slot: &mut Option<Self>, id: u64) -> Option<Waker> {
         let set = slot.as_mut()?;
-        if set.first.id == Some(id) {
-            if set.additional.is_empty() {
-                return slot.take().map(|set| set.first.waker);
+        match &mut set.storage {
+            Storage::One(entry) => {
+                if entry.id != id {
+                    return None;
+                }
+                let removed = slot.take().expect("inline waiter");
+                let Storage::One(entry) = removed.storage else {
+                    unreachable!("inline waiter became shared");
+                };
+                Some(entry.waker)
             }
-            let next = set.additional.remove(0);
-            return Some(std::mem::replace(&mut set.first, next).waker);
+            Storage::Many(entries) => {
+                let index = entries.iter().position(|entry| entry.id == id)?;
+                let removed = entries.remove(index);
+                if entries.len() == 1 {
+                    let remaining = entries.pop().expect("last retained waiter");
+                    set.storage = Storage::One(remaining);
+                }
+                Some(removed.waker)
+            }
         }
-        let index = set.additional.iter().position(|entry| entry.id == Some(id))?;
-        Some(set.additional.remove(index).waker)
     }
 
     /// Refresh a live identity without reallocating or rearming the OS.
@@ -66,10 +96,10 @@ impl WaiterSet {
         let Some(set) = slot.as_mut() else {
             return (false, waker);
         };
-        let entry = if set.first.id == Some(id) {
-            Some(&mut set.first)
-        } else {
-            set.additional.iter_mut().find(|entry| entry.id == Some(id))
+        let entry = match &mut set.storage {
+            Storage::One(entry) if entry.id == id => Some(entry),
+            Storage::One(_) => None,
+            Storage::Many(entries) => entries.iter_mut().find(|entry| entry.id == id),
         };
         match entry {
             Some(entry) if !entry.waker.will_wake(&waker) => {
@@ -80,12 +110,35 @@ impl WaiterSet {
         }
     }
 
-    /// Deliver every detached registration in insertion order. The caller
+    /// Deliver all detached registrations in insertion order. The caller
     /// must release reactor and platform locks first.
     pub(in crate::reactor) fn wake(self) {
-        self.first.waker.wake();
-        for entry in self.additional {
-            entry.waker.wake();
+        match self.storage {
+            Storage::One(entry) => entry.waker.wake(),
+            Storage::Many(entries) => {
+                for entry in entries {
+                    entry.waker.wake();
+                }
+            }
         }
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_waiters_allocate_only_for_multiple_entries() {
+        let mut slot = None;
+        WaiterSet::push(&mut slot, Some(1), Waker::noop().clone());
+        assert!(matches!(slot.as_ref().expect("single").storage, Storage::One(_)));
+        WaiterSet::push(&mut slot, Some(2), Waker::noop().clone());
+        assert!(matches!(slot.as_ref().expect("shared").storage, Storage::Many(_)));
+        assert!(WaiterSet::remove(&mut slot, 2).is_some());
+        assert!(matches!(slot.as_ref().expect("single again").storage, Storage::One(_)));
+        assert!(WaiterSet::remove(&mut slot, 2).is_none());
+        assert!(WaiterSet::remove(&mut slot, 1).is_some());
+        assert!(slot.is_none());
     }
 }
