@@ -163,13 +163,11 @@ impl IoReactor {
             .get_mut(&key)
             .expect("fd registration remained locked during readiness update");
         let read_waker = if consume_read {
-
             fd_info.read_waker.take()
         } else {
             None
         };
         let write_waker = if consume_write {
-
             fd_info.write_waker.take()
         } else {
             None
@@ -209,7 +207,6 @@ impl IoReactor {
                 .unwrap_or_else(|poison| poison.into_inner())
                 .remove(&key);
             fds.remove(&key);
-
         }
         drop(fds);
 

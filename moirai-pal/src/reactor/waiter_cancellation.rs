@@ -98,7 +98,9 @@ impl WaiterCancellationState {
         drop(fds);
         drop(retired_read);
         drop(retired_write);
-        Ok(read_active || write_active)
+        Ok((!cancellation.interest.readable || read_active)
+            && (!cancellation.interest.writable || write_active)
+            && (cancellation.interest.readable || cancellation.interest.writable))
     }
 
     fn cancel(&self, cancellation: &WaiterCancellation) {

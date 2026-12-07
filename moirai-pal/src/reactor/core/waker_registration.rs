@@ -109,8 +109,10 @@ impl IoReactor {
                 .flatten()
                 .any(|set| set.is_owned() != owned)
             {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput,
-                    "cannot mix raw and owned readiness waiters"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "cannot mix raw and owned readiness waiters",
+                ));
             }
             let mut new_interest = fd_info.interest;
             if interest.readable {
@@ -278,7 +280,6 @@ impl IoReactor {
             if interest.writable {
                 write_waker = fd_info.write_waker.take();
             }
-
         }
         drop(read_waker);
         drop(write_waker);
