@@ -7,7 +7,7 @@ use std::sync::{
 };
 use std::task::Waker;
 
-use super::core::{FdInfo, FdKey, IoReactor, WaiterSet};
+use super::core::{RegisteredFd, FdKey, IoReactor, WaiterSet};
 use super::driver_failure::DriverFailureState;
 #[cfg(windows)]
 use super::registration::RegistrationGeneration;
@@ -16,7 +16,7 @@ use crate::{Interest, PlatformReactor, RawFd, Reactor};
 pub(super) struct WaiterCancellationState {
     platform: Arc<PlatformReactor>,
     running: Arc<AtomicBool>,
-    fds: Arc<Mutex<HashMap<FdKey, FdInfo>>>,
+    fds: Arc<Mutex<HashMap<FdKey, RegisteredFd>>>,
     #[cfg(windows)]
     generations: Arc<Mutex<HashMap<FdKey, RegistrationGeneration>>>,
     driver_failure: DriverFailureState,
@@ -27,7 +27,7 @@ impl WaiterCancellationState {
     pub(super) fn new(
         platform: Arc<PlatformReactor>,
         running: Arc<AtomicBool>,
-        fds: Arc<Mutex<HashMap<FdKey, FdInfo>>>,
+        fds: Arc<Mutex<HashMap<FdKey, RegisteredFd>>>,
         #[cfg(windows)] generations: Arc<Mutex<HashMap<FdKey, RegistrationGeneration>>>,
         driver_failure: DriverFailureState,
     ) -> Arc<Self> {

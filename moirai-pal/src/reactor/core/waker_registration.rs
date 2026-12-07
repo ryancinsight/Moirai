@@ -11,7 +11,7 @@ use super::super::registration::PlatformUpdateFailure;
 use super::super::socket_owner::SocketLease;
 #[cfg(any(unix, windows))]
 use super::super::waiter_cancellation::WaiterCancellation;
-use super::types::{FdInfo, FdKey, IoReactor};
+use super::types::{RegisteredFd, FdKey, IoReactor};
 use super::waiters::WaiterSet;
 #[cfg(not(windows))]
 use crate::Reactor;
@@ -232,7 +232,7 @@ impl IoReactor {
             .map_err(PlatformUpdateFailure::into_error)?;
             #[cfg(not(windows))]
             self.platform_reactor.register_fd(fd, interest)?;
-            let mut fd_info = FdInfo {
+            let mut fd_info = RegisteredFd {
                 interest,
                 registered_at: Instant::now(),
                 event_count: 0,

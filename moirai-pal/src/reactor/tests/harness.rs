@@ -3,7 +3,7 @@
 
 use super::super::core::IoReactor;
 #[cfg(any(unix, windows))]
-use super::super::core::{FdInfo, FdKey};
+use super::super::core::{RegisteredFd, FdKey};
 #[cfg(windows)]
 use super::super::waiter_cancellation::WaiterCancellation;
 #[cfg(any(unix, windows))]
@@ -47,7 +47,7 @@ impl Wake for WakeCount {
 pub(super) struct LockObservingWake {
     pub(super) count: AtomicUsize,
     pub(super) woke_while_locked: AtomicBool,
-    pub(super) registrations: Weak<Mutex<HashMap<FdKey, FdInfo>>>,
+    pub(super) registrations: Weak<Mutex<HashMap<FdKey, RegisteredFd>>>,
 }
 
 #[cfg(windows)]
@@ -59,7 +59,7 @@ pub(super) struct DropObservation {
 #[cfg(windows)]
 pub(super) struct DropObservingWake {
     pub(super) observation: Arc<DropObservation>,
-    pub(super) registrations: Weak<Mutex<HashMap<FdKey, FdInfo>>>,
+    pub(super) registrations: Weak<Mutex<HashMap<FdKey, RegisteredFd>>>,
     pub(super) cancellation: Mutex<Option<WaiterCancellation>>,
 }
 
