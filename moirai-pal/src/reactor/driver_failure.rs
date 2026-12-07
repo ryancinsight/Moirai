@@ -108,8 +108,7 @@ impl IoReactor {
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .clear();
-                #[cfg(any(unix, windows))]
-                self.waiter_cancellations.clear_all();
+
             })
     }
 

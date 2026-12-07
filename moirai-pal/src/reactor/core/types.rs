@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::task::Waker;
+use super::waiters::WaiterSet;
 use std::time::Instant;
 
 use super::super::driver_failure::DriverFailureState;
@@ -36,10 +36,10 @@ pub struct FdInfo {
     pub registered_at: Instant,
     /// Number of events observed for this descriptor.
     pub event_count: u64,
-    /// Waker armed for read readiness.
-    pub read_waker: Option<Waker>,
-    /// Waker armed for write readiness.
-    pub write_waker: Option<Waker>,
+    /// Waiters armed for read readiness.
+    pub read_waker: Option<WaiterSet>,
+    /// Waiters armed for write readiness.
+    pub write_waker: Option<WaiterSet>,
 }
 
 /// Central async I/O reactor managing all platform-specific operations.

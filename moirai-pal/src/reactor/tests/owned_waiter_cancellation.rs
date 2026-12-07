@@ -158,7 +158,7 @@ fn stale_same_interest_cancellation_preserves_replacement() {
 }
 
 #[test]
-fn replacing_owned_waiter_destroys_displaced_waker_unlocked() {
+fn shared_owned_waiter_destroys_delivered_waker_unlocked() {
     let reactor = IoReactor::new().expect("reactor");
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("socket bind"));
     socket.set_nonblocking(true).expect("socket nonblocking");
@@ -195,8 +195,7 @@ fn replacing_owned_waiter_destroys_displaced_waker_unlocked() {
             SocketLease::from(&socket),
         )
         .expect("replacement registration");
-    assert!(observation.dropped.load(Ordering::Relaxed));
-    assert!(!observation.dropped_while_locked.load(Ordering::Relaxed));
+    assert!(!observation.dropped.load(Ordering::Relaxed));
     assert!(
         reactor
             .waiter_cancellations
@@ -210,6 +209,8 @@ fn replacing_owned_waiter_destroys_displaced_waker_unlocked() {
         .run_iteration(Some(Duration::from_secs(1)))
         .expect("replacement readiness dispatch");
     assert_eq!(current_wake.0.load(Ordering::Relaxed), 1);
+    assert!(observation.dropped.load(Ordering::Relaxed));
+    assert!(!observation.dropped_while_locked.load(Ordering::Relaxed));
     let mut payload = [0_u8; 7];
     assert_eq!(socket.recv(&mut payload).expect("receive payload"), 7);
     assert_eq!(&payload, b"current");

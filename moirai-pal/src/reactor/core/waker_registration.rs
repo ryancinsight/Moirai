@@ -12,6 +12,7 @@ use super::super::socket_owner::SocketLease;
 #[cfg(any(unix, windows))]
 use super::super::waiter_cancellation::WaiterCancellation;
 use super::types::{FdInfo, FdKey, IoReactor};
+use super::waiters::WaiterSet;
 #[cfg(not(windows))]
 use crate::Reactor;
 use crate::{Interest, RawFd};
@@ -28,7 +29,9 @@ type WaiterOwner = Option<super::super::socket_owner::WeakSocketOwner>;
 type WaiterOwner = Option<()>;
 
 impl IoReactor {
-    /// Register a task's waker for a file descriptor and interest.
+    /// Register a raw task waker for a file descriptor and interest.
+    /// A raw registration replaces the raw waker for that direction. Raw
+    /// wakers cannot be mixed with independently owned waiters on one fd.
     ///
     /// # Errors
     ///
@@ -51,10 +54,9 @@ impl IoReactor {
             .ok_or_else(|| io::Error::other("owned waiter cancellation was not published"))
     }
 
-    /// Register a waker whose cancellation retires the registration.
-    ///
-    /// Dropping the returned token removes the waker and narrows or removes the
-    /// platform interest, so the caller must drop it before closing `fd`.
+    /// Register an independently cancellable owned readiness waiter.
+    /// Dropping the token removes only this waiter; platform interest is
+    /// retired when the last waiter in that direction leaves.
     #[cfg(unix)]
     pub(crate) fn register_owned_waker(
         &self,
@@ -87,6 +89,13 @@ impl IoReactor {
             .as_ref()
             .map(|_| self.waiter_cancellations.reserve(fd, interest))
             .transpose()?;
+        #[cfg(any(unix, windows))]
+        let id = cancellation.as_ref().map(WaiterCancellation::id);
+        #[cfg(not(any(unix, windows)))]
+        let id = None;
+        let owned = id.is_some();
+        // Clone before locking: even RawWaker callbacks may reenter the reactor.
+        let read_waker = interest.readable.then(|| waker.clone());
         let mut fds = self
             .registered_fds
             .lock()
@@ -95,6 +104,14 @@ impl IoReactor {
             return Err(error);
         }
         if let Some(fd_info) = fds.get_mut(&FdKey::from(fd)) {
+            if [fd_info.read_waker.as_ref(), fd_info.write_waker.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|set| set.is_owned() != owned)
+            {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                    "cannot mix raw and owned readiness waiters"));
+            }
             let mut new_interest = fd_info.interest;
             if interest.readable {
                 new_interest.readable = true;
@@ -163,10 +180,10 @@ impl IoReactor {
                     return Err(error);
                 }
             };
-            let displaced_read_waker = (!replaced_existing || interest.readable)
+            let displaced_read_waker = (!replaced_existing || (!owned && interest.readable))
                 .then(|| fd_info.read_waker.take())
                 .flatten();
-            let displaced_write_waker = (!replaced_existing || interest.writable)
+            let displaced_write_waker = (!replaced_existing || (!owned && interest.writable))
                 .then(|| fd_info.write_waker.take())
                 .flatten();
             fd_info.interest = if replaced_existing {
@@ -174,29 +191,12 @@ impl IoReactor {
             } else {
                 interest
             };
-
-            if interest.readable {
-                fd_info.read_waker = Some(waker.clone());
+            if let Some(waker) = read_waker {
+                WaiterSet::push(&mut fd_info.read_waker, id, waker);
             }
             if interest.writable {
-                fd_info.write_waker = Some(waker);
+                WaiterSet::push(&mut fd_info.write_waker, id, waker);
             }
-            #[cfg(any(unix, windows))]
-            let registration = if let Some(cancellation) = cancellation {
-                if !replaced_existing {
-                    self.waiter_cancellations
-                        .clear_interest(FdKey::from(fd), true, true);
-                }
-                self.waiter_cancellations.publish(&cancellation);
-                Some(cancellation)
-            } else {
-                self.waiter_cancellations.clear_interest(
-                    FdKey::from(fd),
-                    !replaced_existing || interest.readable,
-                    !replaced_existing || interest.writable,
-                );
-                None
-            };
             drop(fds);
             if replaced_existing {
                 drop(displaced_read_waker);
@@ -211,7 +211,7 @@ impl IoReactor {
             }
             #[cfg(any(unix, windows))]
             {
-                Ok(registration)
+                Ok(cancellation)
             }
             #[cfg(not(any(unix, windows)))]
             Ok(())
@@ -237,11 +237,11 @@ impl IoReactor {
                 read_waker: None,
                 write_waker: None,
             };
-            if interest.readable {
-                fd_info.read_waker = Some(waker.clone());
+            if let Some(waker) = read_waker {
+                WaiterSet::push(&mut fd_info.read_waker, id, waker);
             }
             if interest.writable {
-                fd_info.write_waker = Some(waker);
+                WaiterSet::push(&mut fd_info.write_waker, id, waker);
             }
 
             let key = FdKey::from(fd);
@@ -255,19 +255,10 @@ impl IoReactor {
             self.metrics
                 .peak_fd_count
                 .fetch_max(current_count, Ordering::Relaxed);
+            drop(fds);
             #[cfg(any(unix, windows))]
             {
-                if let Some(cancellation) = cancellation {
-                    self.waiter_cancellations.publish(&cancellation);
-                    Ok(Some(cancellation))
-                } else {
-                    self.waiter_cancellations.clear_interest(
-                        key,
-                        interest.readable,
-                        interest.writable,
-                    );
-                    Ok(None)
-                }
+                Ok(cancellation)
             }
             #[cfg(not(any(unix, windows)))]
             Ok(())
@@ -287,12 +278,7 @@ impl IoReactor {
             if interest.writable {
                 write_waker = fd_info.write_waker.take();
             }
-            #[cfg(any(unix, windows))]
-            self.waiter_cancellations.clear_interest(
-                FdKey::from(fd),
-                interest.readable,
-                interest.writable,
-            );
+
         }
         drop(read_waker);
         drop(write_waker);

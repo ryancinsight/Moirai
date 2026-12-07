@@ -46,8 +46,7 @@ impl IoReactor {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .insert(key, platform_generation);
-        #[cfg(any(unix, windows))]
-        self.waiter_cancellations.clear_interest(key, true, true);
+
         let displaced = fds.insert(
             key,
             FdInfo {
@@ -83,8 +82,7 @@ impl IoReactor {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .remove(&key);
-        #[cfg(any(unix, windows))]
-        self.waiter_cancellations.clear_interest(key, true, true);
+
         let displaced = fds.remove(&key);
         drop(fds);
         drop(displaced);
