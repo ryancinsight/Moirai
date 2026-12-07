@@ -1,6 +1,6 @@
 use std::{
     sync::{Arc, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use moirai_core::executor::{
@@ -164,19 +164,59 @@ fn shutdown_timeout_bounds_the_callers_wait() {
 
 #[test]
 fn join_waits_for_public_result_tasks_without_shutdown() {
-    let executor = HybridExecutor::new(ExecutorConfig {
-        worker_threads: 2,
-        ..ExecutorConfig::default()
-    })
-    .unwrap();
+    const DEADLINE: Duration = Duration::from_secs(5);
+    let executor = Arc::new(
+        HybridExecutor::new(ExecutorConfig {
+            worker_threads: 2,
+            ..ExecutorConfig::default()
+        })
+        .unwrap(),
+    );
 
-    let handles = (0..8)
-        .map(|value| executor.spawn_blocking(move || value + 1).unwrap())
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let first = executor
+        .spawn_blocking(move || {
+            started_tx.send(()).unwrap();
+            // Dropping the controller on failure also releases the worker.
+            let _ = release_rx.recv();
+            1
+        })
+        .unwrap();
+    let handles = std::iter::once(first)
+        .chain((2..=8).map(|value| executor.spawn_blocking(move || value).unwrap()))
         .collect::<Vec<_>>();
 
+    started_rx
+        .recv_timeout(DEADLINE)
+        .expect("the held blocking task must start");
     assert!(executor.has_work());
-    executor.join().unwrap();
+
+    let (joined_tx, joined_rx) = mpsc::channel();
+    let joining_executor = Arc::clone(&executor);
+    let join_thread = std::thread::spawn(move || {
+        let result = joining_executor.join();
+        let _ = joined_tx.send(result);
+    });
+
+    // Wait for the scheduler's registration so release cannot race ahead of join.
+    let deadline = Instant::now() + DEADLINE;
+    while !executor.scheduler.has_join_waiter() {
+        assert!(
+            matches!(joined_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "join returned before the held task was released"
+        );
+        assert!(Instant::now() < deadline, "join did not register a waiter");
+        std::thread::yield_now();
+    }
+    release_tx.send(()).unwrap();
+    joined_rx
+        .recv_timeout(DEADLINE)
+        .expect("join must return after the held task is released")
+        .unwrap();
+    join_thread.join().unwrap();
     assert!(!executor.has_work());
+    assert!(!executor.is_shutting_down());
 
     let results = handles
         .into_iter()
