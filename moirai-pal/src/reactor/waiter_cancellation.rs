@@ -7,7 +7,7 @@ use std::sync::{
 };
 use std::task::Waker;
 
-use super::core::{FdInfo, FdKey, WaiterSet};
+use super::core::{FdInfo, FdKey, IoReactor, WaiterSet};
 use super::driver_failure::DriverFailureState;
 #[cfg(windows)]
 use super::registration::RegistrationGeneration;
@@ -188,6 +188,10 @@ pub(crate) struct WaiterCancellation {
 impl WaiterCancellation {
     pub(super) const fn id(&self) -> u64 {
         self.id
+    }
+
+    pub(crate) fn is_bound_to(&self, reactor: &IoReactor) -> bool {
+        self.state.as_ptr() == Arc::as_ptr(&reactor.waiter_cancellations)
     }
 
     /// Update the task waker if the registration is still armed. A false
