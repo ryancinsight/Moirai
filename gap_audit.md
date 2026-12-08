@@ -4,10 +4,35 @@
 
 Reviewed [moirai-runtime 0.12.0](moirai/Cargo.toml) at [c24b7ad3e2c1](https://github.com/ryancinsight/moirai/tree/c24b7ad3e2c1a91918e7fb620c87be1947f67530). The exact version appears in the [registry](https://crates.io/crates/moirai-runtime/0.12.0).
 
-The next [patch] checkpoint uses [loss](moirai-quic/src/tests/loss.rs). [Target version and acceptance criteria](backlog.md#moirai-stable-qualification).
+The current [release sprints](backlog/milestones.md#release-sprints) schedule task
+lifecycle and packaging first. Native QUIC qualification builds on the
+[loss fixtures](moirai-quic/src/tests/loss.rs) and the original controlled gate.
 
 This register contains unresolved risks with no active implementation. A risk
 moves to [backlog.md](backlog.md) when its re-open trigger fires.
+
+## v1 source review
+
+The review below used [default commit aae9ba6f](https://github.com/ryancinsight/Moirai/tree/aae9ba6f0e8279a288df04d7958ee53578cb40eb).
+The [release sprints](backlog/milestones.md#release-sprints) assign each
+finding to a version and retain the difference between a source observation
+and evidence needed for release.
+
+The later [merged execution baseline](https://github.com/ryancinsight/Moirai/tree/5a38c1bac7e857a4bd4de356a8a8f752be13ebe3)
+includes native timeout pin projection, typed timer events and the shared
+stream result channel. The [retained stream qualification](backlog/milestones.md#retained-stream-qualification)
+tracks the candidate measurements and their remaining release checks.
+
+| Boundary | Reviewed evidence | Release implication |
+| --- | --- | --- |
+| Archive contents | Git tracks ELF core files under `moirai/core` (64,999,424 bytes) and `tests/core` (46,981,120 bytes). Offline `cargo package --list` lists `core` in the current Runtime candidate. The same command lists zero PEM fixtures in the four reading packages. | Remove the current package input at v0.12.1 and verify four unpacked archives at v0.12.2. Registry receipts for previously published packages are separate evidence. |
+| Lifecycle and deque models | [Executor completion](moirai-executor/src/hybrid/async_state/completion.rs) relies on exclusive POLLING/QUEUED ownership of the future/result cells. [Deque storage](moirai-scheduler/src/deque/chase_lev/storage.rs) uses standard atomics while its [gate](moirai-scheduler/src/deque/chase_lev/gate.rs) has interleaving-model coverage. | At v0.12.3–v0.12.4, exercise production ownership transitions and document modeled versus unmodeled edges. |
+| Target-dependent storage | [Slab packing](moirai-core/src/pool/slab.rs) uses a 16-bit generation on 32-bit targets. The wrap risk remains a derived finding in [the slab audit](#MOI-GAP-SLAB-GENERATION-32BIT-001). | The v0.12.5 release evidence must establish the supported target behavior or record its scope disposition. A hosted 64-bit test alone cannot close the 32-bit row. |
+| Native I/O contracts | [PAL timer](moirai-pal/src/timer.rs) starts a sleeper for a pending timer. [Async's driver](moirai-async/src/timer/driver.rs) owns a shared heap. [Runtime-selected Windows PAL](moirai-pal/src/lib.rs) still selects WSAPoll. [TLS](moirai-tls/src/lib.rs) owns both futures-I/O wrappers. | v0.13.0–v0.13.5 separate the public adapter boundary from measured backend, worker and resource cleanup. Unix readiness needs reconciliation with [ADR 0014](docs/adr/0014-reactor-bound-async-i-o-and-readiness-integration.md). |
+| Native dependency graph | `cargo tree -e normal -i tokio` resolves Runtime → QUIC → Quinn → Tokio in default and minimal native configurations. [The adapter](moirai-quic/src/runtime.rs) already gives Moirai scheduling, timer and UDP ownership. | Resolve the [transitive edge](backlog.md#MOI-QUIC-NATIVE-GRAPH-001) before the stable dependency freeze. Re-run QUIC promotion gates on the final graph. |
+| QUIC evidence | The local [QUIC script suite](.github/workflows/quic-recovery.yml) ran 27 tests and reproduced one assertion failure and two errors. The archived canonical lock digest is sha256-c9b6224a, while `Cargo.lock` hashes to sha256-5c7f38aa at 4c2fb710 and to sha256-a827399f at f6870bdf. The [profile runner](scripts/quic_profiles.py) can exit successfully with report status `passed_with_known_limits`. | v0.13.6–v0.13.9 require current-lock replay, a separate immutable historical replay and the full exact-byte 108-pair report with zero known-limits entries. |
+| Host evidence | The installed [Windows WebView2 workflow](.github/workflows/windows-webview.yml) exercises the bridge and capture. The [browser workflow](.github/workflows/wasm-browser.yml) currently runs Chrome. The [Apple workflow](.github/workflows/apple-host.yml) runs resource/process tests and compiles Apple ABIs. Local macOS WebView library tests passed 19 cases. The special-file case stopped at a sandbox-denied Unix socket bind during setup. | v0.14 assigns separate proof for other engines, Windows preview reliability, and real Apple host/device behavior. Compile evidence and blocked runs retain their scope. |
+| Public provider boundary | The minimal native facade compiled at Rust 1.95, and both [Runtime-side Apollo contracts](moirai/tests/apollo_provider_contract.rs) passed on macOS. | v0.15 verifies the feature/target matrix and runs the actual pinned downstream consumers. Those two tests establish the provider fixtures, while adoption still requires an Apollo run. |
 
 ## RSA provider distribution — 2026-11-22 [patch]
 
@@ -394,9 +419,10 @@ Remaining Apple lifecycle evidence stays in MOI-APPLE-HOST-EVIDENCE-001.
 
 <a id="MOI-GAP-CHASE-LEV-LOOM-COVERAGE-001"></a>
 ## MOI-GAP-CHASE-LEV-LOOM-COVERAGE-001 — Loom checks the steal gate, not the deque's indices
-- risk: Production `top`, `bottom`, the array pointer, and slot states use `std` atomics, so loom sees only the steal gate (compiled in by path). The owner/thief fence protocol is checked by a separate protocol copy in `tests/loom_chase_lev*.rs`, not the production code. The gate's admission, backoff, and drain stay SeqCst because weaker orderings exhaust the gate model's branch budget.
-- evidence: `moirai-scheduler/src/deque/chase_lev/inner.rs` and `storage.rs` import `std::sync::atomic` unconditionally. Under Acquire admission or drain, or Relaxed backoff, `tests/loom_chase_lev_resize_gate.rs` exceeds loom's branch cap or the 60 s budget, while the SeqCst model closes in under 2 s. Relaxing the claim release fails three gate tests on an assertion; relaxing the guard exit passes all seven, so loom does not witness that edge.
-- re-open trigger: The deque's atomics become loom-instrumented under `cfg(loom)` and an integration test drives the public `ChaseLevDeque`, or the gate model's retry path is restated so it closes under Acquire.
+- status: partially closed 2026-12-04 (ATLAS-MOIRAI-SEQCST-002 slice 1, Moirai PR #756): the deque family's atomics route through `deque/loom_interop.rs` (loom aliases under `cfg(loom)`, std otherwise), and `tests/loom_chase_lev_deque.rs` drives the public `ChaseLevDeque` — the CAS exactly-once handoff and the gate/reclaim RMWs are now enumerated on production code under `LOOM_MAX_PREEMPTIONS=3`. The slot cells stay an uninstrumented `UnsafeCell`, and the owner/thief `SeqCst` fences stay unwitnessed: a falsification probe with the owner's pop fence disabled passes, because in a single-thief scenario without slot reuse CAS atomicity alone decides the last-element race — the fences' load-bearing edges need retry-plus-reuse interleavings that exhaust the branch budget.
+- risk: The slot cells and the fence protocol are checked only by the protocol copies in `tests/loom_chase_lev*.rs` and the stress tests, not by loom over production code. The gate's admission, backoff, and drain stay SeqCst because weaker orderings exhaust the gate model's branch budget.
+- evidence: `moirai-scheduler/src/deque/chase_lev/inner.rs` and `storage.rs` previously imported `std::sync::atomic` unconditionally. Under Acquire admission or drain, or Relaxed backoff, `tests/loom_chase_lev_resize_gate.rs` exceeds loom's branch cap or the 60 s budget, while the SeqCst model closes in under 2 s. Relaxing the claim release fails three gate tests on an assertion; relaxing the guard exit passes all seven, so loom does not witness that edge. The public-deque model reproduces that finding on production code (fence-probe passes at preemption bound 3).
+- re-open trigger: The slot cells become `loom::cell::UnsafeCell` under `cfg(loom)` and the exactly-once assertion moves onto slot reads, or a model shapes the retry-plus-reuse interleaving within the branch budget, or the gate model's retry path is restated so it closes under Acquire.
 
 ## Apple host evidence — 2026-10-11
 

@@ -7,6 +7,7 @@
 //! - [`queue`] - Lock-free queues for high-performance data structures
 //! - [`result_cell`] - One-shot completion cell shared by the task and async handles
 //! - [`memory`] - Memory utilities for cache prefetching
+//! - `oneshot` - Single-value asynchronous channels on standard-library targets
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
@@ -21,6 +22,9 @@ extern crate alloc;
 pub mod atomic;
 pub mod cache;
 pub mod memory;
+#[cfg(feature = "std")]
+/// Single-value asynchronous channels.
+pub mod oneshot;
 pub mod queue;
 pub mod result_cell;
 

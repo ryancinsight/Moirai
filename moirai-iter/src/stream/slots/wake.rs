@@ -1,18 +1,19 @@
 //! Allocation-stable wake routing for retained future slots.
 
+use core::mem::size_of;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicUsize, Ordering};
 use core::task::{RawWaker, RawWakerVTable, Waker};
 use std::sync::{Arc, OnceLock};
 
 use futures_util::task::AtomicWaker;
 
-const WORD_BITS: usize = usize::BITS as usize;
+mod ready_bits;
+
+use ready_bits::ReadyBits;
 
 /// A bounded ready bitset, stable slot tokens, and the parent stream waker.
 pub(super) struct WakeBlock {
-    words: Box<[AtomicUsize]>,
-    slot_count: usize,
+    ready: ReadyBits,
     parent: ParentWaker,
     tokens: OnceLock<Box<[WakeToken]>>,
 }
@@ -32,13 +33,8 @@ impl WakeBlock {
     }
 
     fn new(slot_count: usize, parent: ParentWaker) -> Arc<Self> {
-        let word_count = slot_count.div_ceil(WORD_BITS);
         let block = Arc::new(Self {
-            words: core::iter::repeat_with(|| AtomicUsize::new(0))
-                .take(word_count)
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-            slot_count,
+            ready: ReadyBits::new(slot_count),
             parent,
             tokens: OnceLock::new(),
         });
@@ -46,11 +42,11 @@ impl WakeBlock {
         let raw_owner = Arc::into_raw(Arc::clone(&block));
         let owner = NonNull::new(raw_owner.cast_mut())
             .expect("invariant: Arc allocation pointer is non-null");
-        for (index, token) in tokens.iter_mut().enumerate() {
-            token.write(WakeToken { index, owner });
+        for token in &mut tokens {
+            token.write(WakeToken { owner });
         }
-        // SAFETY: the loop writes every token exactly once before this slice is
-        // exposed, and `enumerate` visits the complete allocated slice.
+        // SAFETY: the loop writes every token exactly once before this slice
+        // is exposed.
         let tokens = unsafe { tokens.assume_init() };
         let initialized = block.tokens.set(tokens).is_ok();
         // SAFETY: `raw_owner` was produced by the matching `Arc::into_raw`
@@ -92,6 +88,13 @@ impl WakeBlock {
         }
     }
 
+    pub(super) fn take_parent(&self) -> Option<Waker> {
+        match &self.parent {
+            ParentWaker::Root(parent) => parent.take(),
+            ParentWaker::Shared(_) => None,
+        }
+    }
+
     pub(super) fn mark_ready(&self, index: usize) {
         self.set(index);
         match &self.parent {
@@ -108,77 +111,30 @@ impl WakeBlock {
     }
 
     pub(super) fn set(&self, index: usize) {
-        let word_index = index / WORD_BITS;
-        let bit = 1usize << (index % WORD_BITS);
-        self.words
-            .get(word_index)
-            .expect("invariant: retained wake index is in bounds")
-            // Release publishes the wake before the parent observes the bit.
-            .fetch_or(bit, Ordering::Release);
+        self.ready.set(index);
     }
 
     pub(super) fn take_one(&self, cursor: &mut usize) -> Option<usize> {
-        let start = *cursor % self.slot_count;
-        let index = self
-            .take_from_range(start, self.slot_count)
-            .or_else(|| self.take_from_range(0, start))?;
-        *cursor = (index + 1) % self.slot_count;
-        Some(index)
-    }
-
-    fn take_from_range(&self, start: usize, end: usize) -> Option<usize> {
-        if start == end {
-            return None;
-        }
-
-        let first_word = start / WORD_BITS;
-        let last_word = (end - 1) / WORD_BITS;
-        for word_index in first_word..=last_word {
-            let word = self
-                .words
-                .get(word_index)
-                .expect("invariant: retained wake word is in bounds");
-            let lower_bit = if word_index == first_word {
-                start % WORD_BITS
-            } else {
-                0
-            };
-            let upper_bit = if word_index == last_word {
-                (end - 1) % WORD_BITS + 1
-            } else {
-                WORD_BITS
-            };
-            let lower_mask = usize::MAX << lower_bit;
-            let upper_mask = if upper_bit == WORD_BITS {
-                usize::MAX
-            } else {
-                (1usize << upper_bit) - 1
-            };
-            let range_mask = lower_mask & upper_mask;
-
-            let mut observed = word.load(Ordering::Acquire);
-            while observed & range_mask != 0 {
-                let bit_index = (observed & range_mask).trailing_zeros() as usize;
-                let bit = 1usize << bit_index;
-                match word.compare_exchange_weak(
-                    observed,
-                    observed & !bit,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => return Some(word_index * WORD_BITS + bit_index),
-                    Err(current) => observed = current,
-                }
-            }
-        }
-        None
+        self.ready.take_one(cursor)
     }
 }
 
-/// Stable wake identity stored inline in one [`WakeBlock`] token allocation.
+/// Stable wake identity stored in its owning [`WakeBlock`].
 struct WakeToken {
-    index: usize,
     owner: NonNull<WakeBlock>,
+}
+
+impl WakeToken {
+    fn mark_ready(&self, owner: &WakeBlock) {
+        let tokens = owner
+            .tokens
+            .get()
+            .expect("invariant: retained wake tokens are initialized");
+        // Each exposed token lies within this owner's immutable token array.
+        // Its element address therefore identifies its slot.
+        let offset = core::ptr::from_ref(self).addr() - tokens.as_ptr().addr();
+        owner.mark_ready(offset / size_of::<Self>());
+    }
 }
 
 #[cfg(test)]
@@ -189,7 +145,7 @@ pub(super) const WAKE_TOKEN_BYTES: usize = core::mem::size_of::<WakeToken>();
 // cannot outlive or race destruction of its owner.
 unsafe impl Send for WakeToken {}
 
-// SAFETY: `index` and `owner` are immutable after unique construction. Shared
+// SAFETY: `owner` is immutable after unique construction. Shared
 // access reaches only atomic ready words and `AtomicWaker` synchronization.
 unsafe impl Sync for WakeToken {}
 
@@ -218,11 +174,10 @@ unsafe fn wake(data: *const ()) {
     // owns one strong count on its containing block.
     let token = unsafe { &*data.cast::<WakeToken>() };
     let owner = token.owner;
-    let index = token.index;
     let _owned = OwnedWakeBlock(owner);
     // SAFETY: `_owned` keeps the allocation alive through readiness
     // publication and any parent wake it triggers.
-    unsafe { owner.as_ref() }.mark_ready(index);
+    token.mark_ready(unsafe { owner.as_ref() });
 }
 
 unsafe fn wake_by_ref(data: *const ()) {
@@ -231,7 +186,7 @@ unsafe fn wake_by_ref(data: *const ()) {
     let token = unsafe { &*data.cast::<WakeToken>() };
     // SAFETY: the caller's raw waker retains ownership through this borrowed
     // callback, so the block remains alive through parent notification.
-    unsafe { token.owner.as_ref() }.mark_ready(token.index);
+    token.mark_ready(unsafe { token.owner.as_ref() });
 }
 
 unsafe fn drop_waker(data: *const ()) {

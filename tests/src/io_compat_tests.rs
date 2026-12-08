@@ -1,13 +1,8 @@
 //! Integration tests for Async I/O traits and Tokio compatibility shims.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "test scope: failed precondition = test failure"
-)]
-
-use moirai::{
-    AsyncReadExt, AsyncWriteExt, File, FileOpenOptions, MoiraiCompat, TcpListener, TokioCompat,
-};
+use moirai::{AsyncReadExt, AsyncWriteExt, File, FileOpenOptions, TcpListener};
+#[cfg(feature = "tokio-compat")]
+use moirai::{MoiraiCompat, TokioCompat};
 use std::io::SeekFrom;
 use tempfile::NamedTempFile;
 
@@ -16,7 +11,7 @@ fn test_native_file_io() {
     let temp_file = NamedTempFile::new().expect("failed to create temp file");
     let path = temp_file.path().to_path_buf();
 
-    futures::executor::block_on(async {
+    moirai::block_on(async {
         let mut file = File::open_with_options(&path, FileOpenOptions::read_write())
             .await
             .expect("failed to open file");
@@ -28,22 +23,16 @@ fn test_native_file_io() {
         file.seek(SeekFrom::Start(0)).await.expect("failed to seek");
 
         let mut buf = vec![0; data.len()];
-        let mut read = 0;
-        while read < buf.len() {
-            let n = file.read(&mut buf[read..]).await.expect("failed to read");
-            if n == 0 {
-                break;
-            }
-            read += n;
-        }
+        file.read_exact(&mut buf).await.expect("failed to read");
 
-        assert_eq!(&buf[..read], data);
+        assert_eq!(buf, data);
     });
 }
 
 #[test]
 fn test_native_tcp_io() {
-    futures::executor::block_on(async {
+    const PAYLOAD: &[u8] = b"client message";
+    moirai::block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("failed to bind listener");
@@ -53,22 +42,22 @@ fn test_native_tcp_io() {
             let mut client = moirai::TcpStream::connect(&addr.to_string())
                 .await
                 .expect("failed to connect");
-            let data = b"client message";
-            client.write_all(data).await.expect("failed to write");
+            client.write_all(PAYLOAD).await.expect("failed to write");
             client.flush().await.expect("failed to flush");
         };
 
         let server_task = async move {
             let (mut server, _) = listener.accept().await.expect("failed to accept");
-            let mut buf = vec![0; 64];
-            let n = server.read(&mut buf).await.expect("failed to read");
-            assert_eq!(&buf[..n], b"client message");
+            let mut buf = [0; PAYLOAD.len()];
+            server.read_exact(&mut buf).await.expect("failed to read");
+            assert_eq!(&buf, PAYLOAD);
         };
 
         futures::join!(client_task, server_task);
     });
 }
 
+#[cfg(feature = "tokio-compat")]
 #[test]
 fn test_tokio_compat_file_io() {
     let temp_file = NamedTempFile::new().expect("failed to create temp file");
@@ -78,7 +67,7 @@ fn test_tokio_compat_file_io() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .unwrap();
+        .expect("Tokio compatibility runtime must start");
 
     rt.block_on(async {
         let file = File::open_with_options(&path, FileOpenOptions::read_write())
@@ -112,12 +101,14 @@ fn test_tokio_compat_file_io() {
     });
 }
 
+#[cfg(feature = "tokio-compat")]
 #[test]
 fn test_tokio_compat_tcp_io() {
+    const PAYLOAD: &[u8] = b"hello from tokio wrapper";
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .unwrap();
+        .expect("Tokio compatibility runtime must start");
 
     rt.block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -132,7 +123,7 @@ fn test_tokio_compat_tcp_io() {
             let mut compat_client = TokioCompat::new(client);
             use tokio::io::AsyncWriteExt as _;
             compat_client
-                .write_all(b"hello from tokio wrapper")
+                .write_all(PAYLOAD)
                 .await
                 .expect("failed to write");
             compat_client.flush().await.expect("failed to flush");
@@ -142,18 +133,22 @@ fn test_tokio_compat_tcp_io() {
             let (server, _) = listener.accept().await.expect("failed to accept");
             let mut compat_server = TokioCompat::new(server);
             use tokio::io::AsyncReadExt as _;
-            let mut buf = vec![0; 64];
-            let n = compat_server.read(&mut buf).await.expect("failed to read");
-            assert_eq!(&buf[..n], b"hello from tokio wrapper");
+            let mut buf = [0; PAYLOAD.len()];
+            compat_server
+                .read_exact(&mut buf)
+                .await
+                .expect("failed to read");
+            assert_eq!(&buf, PAYLOAD);
         };
 
         tokio::join!(client_task, server_task);
     });
 }
 
+#[cfg(feature = "tokio-compat")]
 #[test]
 fn test_moirai_compat_tokio_io() {
-    futures::executor::block_on(async {
+    moirai::block_on(async {
         let cursor = std::io::Cursor::new(vec![1, 2, 3, 4, 5]);
         let mut compat = MoiraiCompat::new(cursor);
 

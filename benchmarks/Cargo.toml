@@ -18,7 +18,7 @@ moirai-sync = { path = "../moirai-sync", version = "0.12.0" }
 moirai-transport = { path = "../moirai-transport", version = "0.12.0", features = ["scheduler-routes"] }
 moirai-utils = { path = "../moirai-utils", version = "0.12.0" }
 moirai-iter = { path = "../moirai-iter", version = "0.12.0" }
-moirai-async = { path = "../moirai-async", version = "0.12.0", features = ["tokio-compat"] }
+moirai-async = { path = "../moirai-async", version = "0.12.0" }
 moirai-metrics = { path = "../moirai-metrics", version = "0.12.0" }
 mnemosyne = { workspace = true }
 
@@ -26,7 +26,7 @@ mnemosyne = { workspace = true }
 criterion = { version = "0.5", features = ["html_reports"] }
 
 # Comparison libraries
-tokio = { version = "1.0", features = ["full"] }
+tokio = { version = "1.0", default-features = false, features = ["fs", "io-util", "net", "rt-multi-thread", "sync", "time"], optional = true }
 rayon = "1.8"
 crossbeam = "0.8"
 num_cpus = "1.16"
@@ -43,6 +43,7 @@ socket2.workspace = true
 [[bench]]
 name = "industry_comparison"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "collective_ops_comparison"
@@ -59,6 +60,7 @@ harness = false
 [[bench]]
 name = "thread_schedule_comparison"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "performance_benchmarks"
@@ -71,14 +73,17 @@ harness = false
 [[bench]]
 name = "public_result_handle_comparison"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "example_pattern_comparison"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "channel_matrix"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "transport_archive_comparison"
@@ -120,6 +125,7 @@ harness = false
 [[bench]]
 name = "async_iterator_comparison"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "sorting_comparison"
@@ -128,34 +134,42 @@ harness = false
 [[bench]]
 name = "async_fs_comparison"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "async_fs_dir_comparison"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "async_udp_comparison"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "async_tcp_comparison"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "async_tcp_backpressure_comparison"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "async_tcp_readiness_comparison"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "async_tcp_cancel_safety_comparison"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "async_io_compat_comparison"
 harness = false
+required-features = ["tokio-comparison"]
 
 [[bench]]
 name = "metrics_collector_comparison"
@@ -169,7 +183,8 @@ parallel = ["moirai/parallel"]
 local = ["moirai/local"]
 mnemosyne = ["moirai/mnemosyne"]
 mnemosyne-memory = ["mnemosyne"]
-full = ["moirai/full", "tokio/full"]
+full = ["moirai/full"]
+tokio-comparison = ["dep:tokio", "moirai-async/tokio-compat"]
 registry-diagnostics = ["moirai-executor/registry-diagnostics"]
 scheduler-diagnostics = ["moirai-executor/scheduler-diagnostics"]
 result-diagnostics = ["moirai-core/result-diagnostics"]

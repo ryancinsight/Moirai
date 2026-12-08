@@ -6,14 +6,9 @@ use super::{
     gate::{ResizeGate, StealAccessGuard},
     storage::Array,
 };
+use crate::deque::loom_interop::atomic::{AtomicIsize, AtomicPtr, Ordering};
 use moirai_core::CacheAligned;
-use std::{
-    marker::PhantomData,
-    sync::{
-        Mutex,
-        atomic::{AtomicIsize, AtomicPtr, Ordering},
-    },
-};
+use std::{marker::PhantomData, sync::Mutex};
 
 // Compile-time guarantee of the false-sharing fix: wrapping `bottom`/`top` in
 // `CacheAligned` forces the whole deque to ≥64-byte alignment, so two deques in
@@ -93,11 +88,12 @@ where
     P: DequeReclaimPolicy,
 {
     fn drop(&mut self) {
-        // `.0.get_mut()` reaches the inner atomic: `CacheAligned` has its own
-        // inherent `get_mut` that would otherwise shadow `AtomicIsize::get_mut`.
-        let top = *self.top.0.get_mut();
-        let bottom = *self.bottom.0.get_mut();
-        let array_ptr = *self.array.get_mut();
+        // Exclusive `&mut self` in drop means no concurrent access can exist,
+        // so a `Relaxed` load reads the final value on both the std and loom
+        // atomic backends (loom's atomics expose no `get_mut`).
+        let top = self.top.0.load(Ordering::Relaxed);
+        let bottom = self.bottom.0.load(Ordering::Relaxed);
+        let array_ptr = self.array.load(Ordering::Relaxed);
 
         if !array_ptr.is_null() {
             // SAFETY: exclusive &mut self in drop; array_ptr originated from

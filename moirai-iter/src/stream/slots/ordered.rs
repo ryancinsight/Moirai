@@ -7,7 +7,7 @@ use core::task::{Context, Poll};
 
 use futures_core::Stream;
 
-use super::{ORDER_END, RetainedSlots, source_slot_plan};
+use super::{ORDER_END, buffer::BufferedSource};
 
 /// Ordered bounded stream whose future slabs are retained and refilled.
 pub(crate) struct RetainedBuffered<S>
@@ -15,13 +15,10 @@ where
     S: Stream,
     S::Item: Future,
 {
-    source: Pin<Box<S>>,
-    slots: RetainedSlots<S::Item>,
+    buffer: BufferedSource<S>,
     outputs: Vec<MaybeUninit<<S::Item as Future>::Output>>,
     ordered_head: usize,
     ordered_tail: usize,
-    buffered: usize,
-    source_done: bool,
 }
 
 // Moving the stream moves only owning pointers and the output-vector header.
@@ -58,19 +55,15 @@ where
     S: Stream,
     S::Item: Future,
 {
-    let (limit, initial_block_len, eager) = source_slot_plan(&source, limit);
-    let slots = RetainedSlots::new(limit, initial_block_len, eager);
-    let output_capacity = slots.capacity();
+    let buffer = BufferedSource::new(source, limit);
+    let output_capacity = buffer.slots.capacity();
     let mut outputs = Vec::with_capacity(output_capacity);
     outputs.resize_with(output_capacity, MaybeUninit::uninit);
     RetainedBuffered {
-        source: Box::pin(source),
-        slots,
+        buffer,
         outputs,
         ordered_head: ORDER_END,
         ordered_tail: ORDER_END,
-        buffered: 0,
-        source_done: false,
     }
 }
 
@@ -80,57 +73,47 @@ where
     S::Item: Future,
 {
     fn fill(&mut self, context: &mut Context<'_>) {
-        if self.source_done || self.buffered == self.slots.limit() {
-            return;
-        }
-
-        while self.buffered < self.slots.limit() {
-            match self.source.as_mut().poll_next(context) {
-                Poll::Ready(Some(future)) => {
-                    let slot = self.slots.insert(future);
-                    if self.outputs.len() < self.slots.capacity() {
-                        self.outputs
-                            .resize_with(self.slots.capacity(), MaybeUninit::uninit);
-                    }
-                    if self.ordered_tail == ORDER_END {
-                        debug_assert_eq!(self.ordered_head, ORDER_END);
-                        self.ordered_head = slot.global;
-                    } else {
-                        let tail = self.slots.key_from_global(self.ordered_tail);
-                        self.slots.set_order_next(tail, slot.global);
-                    }
-                    self.ordered_tail = slot.global;
-                    self.buffered += 1;
-                }
-                Poll::Ready(None) => {
-                    self.source_done = true;
-                    break;
-                }
-                Poll::Pending => break,
+        let Self {
+            buffer,
+            outputs,
+            ordered_head,
+            ordered_tail,
+        } = self;
+        buffer.fill(context, |slots, slot| {
+            if outputs.len() < slots.capacity() {
+                outputs.resize_with(slots.capacity(), MaybeUninit::uninit);
             }
-        }
+            let global = slot.global_index();
+            if *ordered_tail == ORDER_END {
+                debug_assert_eq!(*ordered_head, ORDER_END);
+                *ordered_head = global;
+            } else {
+                let tail = slots.key_from_global(*ordered_tail);
+                slots.set_order_next(tail, global);
+            }
+            *ordered_tail = global;
+        });
     }
 
     fn take_next_output(&mut self) -> Option<<S::Item as Future>::Output> {
         if self.ordered_head == ORDER_END {
             return None;
         }
-        let slot = self.slots.key_from_global(self.ordered_head);
+        let slot = self.buffer.slots.key_from_global(self.ordered_head);
         let output = self
             .outputs
-            .get_mut(slot.global)
+            .get_mut(self.ordered_head)
             .expect("invariant: retained output slot is in bounds");
-        let next = self.slots.take_completed_next(slot)?;
+        let next = self.buffer.slots.take_completed_next(slot)?;
         self.ordered_head = next;
         if next == ORDER_END {
             self.ordered_tail = ORDER_END;
         }
-        self.buffered -= 1;
         // SAFETY: `Completed` is published only after this physical output
         // cell is initialized. `take_completed_next` transitioned the slot to
         // `Detached`, making this the unique read before vacancy reuse.
         let output = unsafe { output.assume_init_read() };
-        self.slots.return_vacant(slot);
+        self.buffer.release(slot);
         Some(output)
     }
 
@@ -139,13 +122,13 @@ where
             return false;
         }
         let global = self.ordered_head;
-        let slot = self.slots.key_from_global(global);
-        let next = self.slots.order_next(slot);
+        let slot = self.buffer.slots.key_from_global(global);
+        let next = self.buffer.slots.order_next(slot);
         self.ordered_head = next;
         if next == ORDER_END {
             self.ordered_tail = ORDER_END;
         }
-        if self.slots.take_completed_next(slot).is_some() {
+        if self.buffer.slots.take_completed_next(slot).is_some() {
             let output = self
                 .outputs
                 .get_mut(global)
@@ -160,7 +143,7 @@ where
 
     #[cfg(test)]
     pub(super) fn storage_capacities(&self) -> (usize, usize) {
-        (self.slots.capacity(), self.outputs.len())
+        (self.buffer.slots.capacity(), self.outputs.len())
     }
 }
 
@@ -186,37 +169,28 @@ where
         // `source` and each future have independent pinned ownership. The
         // outer value contains no self-reference and may therefore be moved.
         let this = self.get_mut();
-        let had_slots = this.slots.capacity() != 0;
-        this.slots.register(context);
         this.fill(context);
-        if !had_slots {
-            this.slots.register(context);
-        }
 
         if let Some(output) = this.take_next_output() {
             return Poll::Ready(Some(output));
         }
 
-        for _ in 0..this.slots.capacity() {
-            let Some(slot) = this.slots.take_ready() else {
-                break;
-            };
-            if !this.slots.is_pollable(slot) {
-                continue;
-            }
+        let mut budget = this.buffer.slots.capacity();
+        while let Some((slot, output)) = this.buffer.poll_ready(&mut budget) {
             let destination = this
                 .outputs
-                .get_mut(slot.global)
+                .get_mut(slot.global_index())
                 .expect("invariant: retained output index is in bounds");
-            if let Poll::Ready(output) = this.slots.poll(slot) {
-                destination.write(output);
-                this.slots.mark_completed(slot);
-            }
+            destination.write(output);
+            this.buffer.slots.mark_completed(slot);
         }
 
         if let Some(output) = this.take_next_output() {
             Poll::Ready(Some(output))
-        } else if this.source_done && this.buffered == 0 {
+        } else if this.buffer.finish() {
+            // Every initialized output has been yielded when the buffer
+            // finishes, so the remaining cells hold no values to drop.
+            this.outputs = Vec::new();
             Poll::Ready(None)
         } else {
             Poll::Pending

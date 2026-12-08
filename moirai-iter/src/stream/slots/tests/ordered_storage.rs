@@ -70,13 +70,14 @@ fn unknown_sequential_stream_retains_one_output_cell() {
     let values = futures::executor::block_on(async {
         let mut values = Vec::new();
         while let Some(value) = buffered.next().await {
+            assert_eq!(buffered.storage_capacities(), (1, 1));
             values.push(value);
         }
         values
     });
 
     assert_eq!(values, (0..97).collect::<Vec<_>>());
-    assert_eq!(buffered.storage_capacities(), (1, 1));
+    assert_eq!(buffered.storage_capacities(), (0, 0));
 }
 
 #[test]
@@ -95,13 +96,14 @@ fn ordered_outputs_cross_geometric_blocks_and_ragged_tail() {
     let values = futures::executor::block_on(async {
         let mut values = Vec::new();
         while let Some(value) = buffered.next().await {
+            assert_eq!(buffered.storage_capacities(), (130, 130));
             values.push(value);
         }
         values
     });
 
     assert_eq!(values, (0..130).collect::<Vec<_>>());
-    assert_eq!(buffered.storage_capacities(), (130, 130));
+    assert_eq!(buffered.storage_capacities(), (0, 0));
 }
 
 #[test]
