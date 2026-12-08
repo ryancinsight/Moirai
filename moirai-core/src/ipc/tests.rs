@@ -7,7 +7,7 @@ use super::queue::{SendError, SharedQueue};
 /// PID plus monotonic sequence makes names unique across concurrent test runs.
 /// Both u32 components need at most eight hexadecimal digits: total length
 /// is at most 5 + 8 + 1 + 8 = 22, below Darwin PSHMNAMLEN = 31.
-fn segment_name() -> String {
+pub(super) fn segment_name() -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
     static SEQUENCE: AtomicU32 = AtomicU32::new(0);
     let sequence = SEQUENCE

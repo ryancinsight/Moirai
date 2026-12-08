@@ -9,6 +9,10 @@ mod queue;
 #[cfg(test)]
 mod tests;
 
+/// Owner-only segment regression tests (Unix POSIX shared memory only).
+#[cfg(all(test, unix))]
+mod tests_ownership;
+
 pub use error::IpcError;
 pub use memory::SharedMemory;
 pub use queue::{SendError, SharedQueue};
