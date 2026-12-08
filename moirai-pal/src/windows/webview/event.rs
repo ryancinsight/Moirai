@@ -112,6 +112,15 @@ pub enum WebViewEvent {
         /// Requested URI.
         uri: String,
     },
+    /// A navigation or new-window request was denied before its URI could be
+    /// read (over the UTF-16 bound, null, or undecodable), so no URI is
+    /// reported. The WebView2 cancel/handled flag was already set when this
+    /// queued, so the request did not proceed: this is the visible record of
+    /// a fail-closed denial.
+    NavigationRejected {
+        /// Which callback rejected the request: `"navigation"` or `"new-window"`.
+        context: &'static str,
+    },
     /// A bounded JSON message received from the page.
     Message {
         /// Source URI reported by WebView2.

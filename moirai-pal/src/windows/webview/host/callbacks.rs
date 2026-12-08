@@ -20,6 +20,34 @@ use super::error::{callback_context, callback_error, closed_error, push_event, w
 use super::text::{read_task_mem_message, read_task_mem_uri};
 use super::view::WebViewHost;
 
+/// Outcome of one navigation-callback invocation: whether WebView2 must
+/// cancel, and which event to queue. `None` is an unreadable URI (over the
+/// UTF-16 bound, null, or undecodable): deny it, and record the denial
+/// without a URI rather than failing open.
+fn navigation_outcome(uri: Option<String>, allowed: bool) -> (bool, WebViewEvent) {
+    match uri {
+        None => (
+            true,
+            WebViewEvent::NavigationRejected {
+                context: "navigation",
+            },
+        ),
+        Some(uri) => (!allowed, WebViewEvent::NavigationStarting { uri, allowed }),
+    }
+}
+
+/// Event for one new-window invocation. Popups are always denied, so the
+/// handled flag is unconditional; `None` is an unreadable URI, denied with a
+/// rejection event instead of the URI-carrying one.
+fn new_window_outcome(uri: Option<String>) -> WebViewEvent {
+    match uri {
+        None => WebViewEvent::NavigationRejected {
+            context: "new-window",
+        },
+        Some(uri) => WebViewEvent::NewWindowDenied { uri },
+    }
+}
+
 impl WebViewHost {
     pub(super) fn install_callbacks(&mut self) -> io::Result<()> {
         let webview = self.webview.as_ref().ok_or_else(closed_error)?.clone();
@@ -32,26 +60,33 @@ impl WebViewHost {
                     "WebView2 navigation callback omitted arguments",
                 ));
             };
+            // Deny before every fallible inspection, mirroring the permission
+            // handler below. Both flags default to FALSE and are the event's
+            // only output channel, so any `?` after this point must run with
+            // cancellation already in effect — otherwise an over-long or
+            // invalid URI fails open and the navigation proceeds unpoliced.
+            unsafe { args.SetCancel(true)? };
             let mut raw_uri = PWSTR::null();
             unsafe { args.Uri(&mut raw_uri)? };
             // SAFETY: the WebView2 getter above transferred ownership of a
             // task-memory string (or left the pointer null) that nothing else frees.
-            let uri = unsafe { read_task_mem_uri(raw_uri) }.map_err(|_| {
-                callback_error("WebView2 navigation callback returned an invalid URI")
-            })?;
-            let allowed = policy.allows(&uri);
-            if let Ok(mut current) = current_uri.try_borrow_mut() {
-                current.clear();
-                current.push_str(&uri);
-            } else {
-                return Err(callback_error(
-                    "WebView2 navigation state is already borrowed",
-                ));
+            let uri = unsafe { read_task_mem_uri(raw_uri) }.ok();
+            let allowed = uri.as_deref().is_some_and(|uri| policy.allows(uri));
+            let (cancel, event) = navigation_outcome(uri, allowed);
+            if !cancel {
+                unsafe { args.SetCancel(false)? };
             }
-            if !allowed {
-                unsafe { args.SetCancel(true)? };
+            if let WebViewEvent::NavigationStarting { uri, .. } = &event {
+                if let Ok(mut current) = current_uri.try_borrow_mut() {
+                    current.clear();
+                    current.push_str(uri);
+                } else {
+                    return Err(callback_error(
+                        "WebView2 navigation state is already borrowed",
+                    ));
+                }
             }
-            push_event(&state, WebViewEvent::NavigationStarting { uri, allowed })
+            push_event(&state, event)
         }));
         let mut navigation_token = 0;
         unsafe {
@@ -98,15 +133,17 @@ impl WebViewHost {
                     "WebView2 new-window callback omitted arguments",
                 ));
             };
+            // Handle before every fallible inspection: popups are always
+            // denied, and the flag defaults to FALSE, so any `?` after this
+            // point must run with handling already in effect — otherwise an
+            // over-long URI fails open into the runtime's default popup.
+            unsafe { args.SetHandled(true)? };
             let mut raw_uri = PWSTR::null();
             unsafe { args.Uri(&mut raw_uri)? };
             // SAFETY: the WebView2 getter above transferred ownership of a
             // task-memory string (or left the pointer null) that nothing else frees.
-            let uri = unsafe { read_task_mem_uri(raw_uri) }.map_err(|_| {
-                callback_error("WebView2 new-window callback returned an invalid URI")
-            })?;
-            unsafe { args.SetHandled(true)? };
-            push_event(&state, WebViewEvent::NewWindowDenied { uri })
+            let uri = unsafe { read_task_mem_uri(raw_uri) }.ok();
+            push_event(&state, new_window_outcome(uri))
         }));
         let mut new_window_token = 0;
         unsafe {
@@ -266,5 +303,93 @@ pub(super) fn remove_message(
             unsafe { webview.remove_WebMessageReceived(token) }.map_err(windows_error)
     {
         first_error.get_or_insert(error);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::config::MAX_WEBVIEW_URI_UNITS;
+    use super::{WebViewEvent, navigation_outcome, new_window_outcome};
+
+    /// A URI one unit past the bounded read is exactly what the native layer
+    /// hands the pure outcome as `None`; assert the premise, not just the branch.
+    fn over_limit_uri() -> String {
+        let uri = format!(
+            "https://evil.example/?{}",
+            "a".repeat(MAX_WEBVIEW_URI_UNITS)
+        );
+        assert!(
+            uri.encode_utf16().count() > MAX_WEBVIEW_URI_UNITS,
+            "the over-limit fixture must exceed the bounded read"
+        );
+        uri
+    }
+
+    #[test]
+    fn over_limit_navigation_is_cancelled_with_a_rejection_event() {
+        // `None` is the bounded read's verdict on the URI above: the handler
+        // must cancel (fail closed) and queue a rejection the application can
+        // see, never let the navigation proceed silently.
+        let _long = over_limit_uri();
+        let (cancel, event) = navigation_outcome(None, false);
+        assert!(cancel, "an unreadable navigation URI must cancel");
+        assert_eq!(
+            event,
+            WebViewEvent::NavigationRejected {
+                context: "navigation"
+            },
+            "an unreadable navigation URI must queue a rejection event"
+        );
+    }
+
+    #[test]
+    fn allowed_navigation_is_not_cancelled() {
+        let (cancel, event) =
+            navigation_outcome(Some("file:///C:/app/index.html".to_string()), true);
+        assert!(!cancel, "an allowed navigation must proceed");
+        assert_eq!(
+            event,
+            WebViewEvent::NavigationStarting {
+                uri: "file:///C:/app/index.html".to_string(),
+                allowed: true,
+            }
+        );
+    }
+
+    #[test]
+    fn denied_navigation_is_cancelled_with_its_uri() {
+        let (cancel, event) = navigation_outcome(Some("https://evil.example/x".to_string()), false);
+        assert!(cancel, "a disallowed navigation must cancel");
+        assert_eq!(
+            event,
+            WebViewEvent::NavigationStarting {
+                uri: "https://evil.example/x".to_string(),
+                allowed: false,
+            }
+        );
+    }
+
+    #[test]
+    fn over_limit_popup_is_handled_with_a_rejection_event() {
+        // `window.open` with an over-limit URI: handled (no default popup)
+        // and reported, with no URI to leak back to the application.
+        let _long = over_limit_uri();
+        assert_eq!(
+            new_window_outcome(None),
+            WebViewEvent::NavigationRejected {
+                context: "new-window"
+            },
+            "an unreadable popup URI must queue a rejection event"
+        );
+    }
+
+    #[test]
+    fn popup_with_a_readable_uri_is_denied_with_its_uri() {
+        assert_eq!(
+            new_window_outcome(Some("https://evil.example/x".to_string())),
+            WebViewEvent::NewWindowDenied {
+                uri: "https://evil.example/x".to_string(),
+            }
+        );
     }
 }
