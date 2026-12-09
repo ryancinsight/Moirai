@@ -4,7 +4,7 @@ use std::{
     cell::RefCell,
     io, ptr,
     sync::{Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::reactor::kqueue_transition::{
@@ -184,26 +184,59 @@ impl KqueueReactor {
             let mut events = buffer.try_borrow_mut().map_err(|_| {
                 io::Error::other("kqueue polling cannot re-enter on the same thread")
             })?;
-            let timeout_spec = timeout.map(duration_to_timespec);
-            let timeout_ptr = timeout_spec
-                .as_ref()
-                .map_or(ptr::null(), |spec| spec as *const libc::timespec);
+            // A caught signal interrupts the wait with `EINTR`. Retry with the
+            // recomputed remaining timeout so a signal never surfaces as a
+            // terminal driver failure; an exhausted timeout returns the
+            // interruption instead of spinning.
+            let start = Instant::now();
+            let ready = loop {
+                // `None` is an infinite wait; `Some(ZERO)` polls once without
+                // blocking for an already-exhausted timeout.
+                let remaining = match timeout {
+                    None => None,
+                    Some(duration) => Some(
+                        duration
+                            .checked_sub(start.elapsed())
+                            .filter(|left| *left > Duration::ZERO)
+                            .unwrap_or(Duration::ZERO),
+                    ),
+                };
+                let timeout_spec = remaining.map(duration_to_timespec);
+                let timeout_ptr = timeout_spec
+                    .as_ref()
+                    .map_or(ptr::null(), |spec| spec as *const libc::timespec);
 
-            // SAFETY: `events` points to writable storage for `EVENT_CAPACITY`
-            // entries. `timeout_ptr` is null or points to a live timespec.
-            let ready = unsafe {
-                libc::kevent(
-                    self.kqueue_fd,
-                    ptr::null(),
-                    0,
-                    events.as_mut_ptr(),
-                    EVENT_CAPACITY as i32,
-                    timeout_ptr,
-                )
+                // SAFETY: `events` points to writable storage for `EVENT_CAPACITY`
+                // entries. `timeout_ptr` is null or points to a live timespec.
+                let ready = unsafe {
+                    libc::kevent(
+                        self.kqueue_fd,
+                        ptr::null(),
+                        0,
+                        events.as_mut_ptr(),
+                        EVENT_CAPACITY as i32,
+                        timeout_ptr,
+                    )
+                };
+                if ready >= 0 {
+                    break ready;
+                }
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+                let retry = match timeout {
+                    // An infinite wait always has more time to give.
+                    None => true,
+                    Some(duration) => matches!(
+                        duration.checked_sub(start.elapsed()),
+                        Some(left) if left > Duration::ZERO
+                    ),
+                };
+                if !retry {
+                    return Err(error);
+                }
             };
-            if ready < 0 {
-                return Err(io::Error::last_os_error());
-            }
 
             let mut output = Vec::with_capacity(ready as usize);
             let registrations = lock_mutex(&self.registrations);

@@ -52,7 +52,7 @@
 use std::io;
 use std::os::unix::io::RawFd;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::reactor::registration::{
     PlatformUpdateFailure, PolledEvent, RegistrationGeneration, RegistrationTable,
@@ -298,24 +298,51 @@ impl EpollReactor {
         // pollers (the reactor is driven by one event-loop thread in practice).
         let mut events = lock_mutex(&self.event_buffer);
 
-        let timeout_ms = match timeout {
-            Some(duration) => duration.as_millis().min(libc::c_int::MAX as u128) as libc::c_int,
-            None => -1,
-        };
+        // A caught signal interrupts the wait with `EINTR`. Retry with the
+        // recomputed remaining timeout so a signal never surfaces as a
+        // terminal driver failure; an exhausted timeout returns the
+        // interruption instead of spinning.
+        let start = Instant::now();
+        let num_events = loop {
+            let timeout_ms = match timeout {
+                Some(duration) => duration
+                    .checked_sub(start.elapsed())
+                    .map(|remaining| {
+                        remaining.as_millis().min(libc::c_int::MAX as u128) as libc::c_int
+                    })
+                    .unwrap_or(0),
+                None => -1,
+            };
 
-        // SAFETY: `epoll_fd` is live and `events` provides initialized writable
-        // storage for exactly `MAX_EVENTS` entries for the duration of the call.
-        let num_events = unsafe {
-            libc::epoll_wait(
-                self.epoll_fd,
-                events.as_mut_ptr(),
-                MAX_EVENTS as libc::c_int,
-                timeout_ms,
-            )
+            // SAFETY: `epoll_fd` is live and `events` provides initialized writable
+            // storage for exactly `MAX_EVENTS` entries for the duration of the call.
+            let num_events = unsafe {
+                libc::epoll_wait(
+                    self.epoll_fd,
+                    events.as_mut_ptr(),
+                    MAX_EVENTS as libc::c_int,
+                    timeout_ms,
+                )
+            };
+            if num_events >= 0 {
+                break num_events;
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+            let retry = match timeout {
+                // An infinite wait always has more time to give.
+                None => true,
+                Some(duration) => matches!(
+                    duration.checked_sub(start.elapsed()),
+                    Some(remaining) if remaining > Duration::ZERO
+                ),
+            };
+            if !retry {
+                return Err(error);
+            }
         };
-        if num_events < 0 {
-            return Err(io::Error::last_os_error());
-        }
 
         let mut result = Vec::with_capacity(num_events as usize);
         let registrations = lock_mutex(&self.registrations);
