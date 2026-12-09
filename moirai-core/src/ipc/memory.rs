@@ -137,6 +137,12 @@ pub struct SharedMemory {
     name: Option<std::ffi::CString>,
 }
 
+/// Default POSIX creation mode: owner read/write only. A umask only clears
+/// bits, so `0o600` reaches the object intact; only the explicit
+/// [`SharedMemory::create_with_mode`] opt-in adds group/other bits.
+#[cfg(unix)]
+const DEFAULT_SEGMENT_MODE: u32 = 0o600;
+
 #[cfg(unix)]
 fn unix_mapping_length(size: usize) -> Result<libc::off_t, IpcError> {
     if size == 0 {
@@ -159,7 +165,14 @@ unsafe impl Send for SharedMemory {}
 unsafe impl Sync for SharedMemory {}
 
 impl SharedMemory {
-    /// Create a new shared memory segment.
+    /// Create a new shared memory segment, visible only to the creating user.
+    ///
+    /// The object is created mode `0o600`, so no other user can read or write
+    /// it however permissive the umask is. [`SharedMemory::open`] refuses any
+    /// segment that is not owned by the current effective user or that carries
+    /// group/other permission bits, which is what stops another local user
+    /// from pre-creating (squatting) a predictable queue name and then reading
+    /// or injecting everything sent to it.
     ///
     /// Sizes the object with `ftruncate` and then reserves its backing store, so
     /// a segment larger than the store can hold fails here — as the kernel's
@@ -168,6 +181,21 @@ impl SharedMemory {
     /// cannot make that reservation.
     #[cfg(unix)]
     pub fn create(name: &str, size: usize) -> Result<Self, IpcError> {
+        Self::create_with_mode(name, size, DEFAULT_SEGMENT_MODE)
+    }
+
+    /// Create a new shared memory segment with an explicit POSIX mode.
+    ///
+    /// This is the opt-in for callers that manage access out of band (for
+    /// example a broker that hands the name to a known peer and polices reads
+    /// itself). Only the low nine bits of `mode` reach `shm_open`; the umask
+    /// still applies on top of them. Note that [`SharedMemory::open`] only
+    /// attaches to segments owned by the current effective user with no
+    /// group/other permission bits, so a segment created with such bits set
+    /// cannot be reopened through `open` — by design, since widening the mode
+    /// reopens the squatting and eavesdropping attacks `create` closes.
+    #[cfg(unix)]
+    pub fn create_with_mode(name: &str, size: usize, mode: u32) -> Result<Self, IpcError> {
         use std::ffi::CString;
 
         let mapping_length = unix_mapping_length(size)?;
@@ -182,7 +210,7 @@ impl SharedMemory {
             let fd = libc::shm_open(
                 c_name.as_ptr(),
                 libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
-                0o666,
+                mode & 0o777,
             );
 
             if fd < 0 {
@@ -238,6 +266,10 @@ impl SharedMemory {
     /// `size`. `mmap` accepts a length past the end of the object, but the pages
     /// beyond it are not backed: reading them raises `SIGBUS`, so an unchecked
     /// mapping would hand out an `as_slice` that faults instead of reading.
+    ///
+    /// Fails with [`IpcError::PermissionDenied`] for a segment owned by
+    /// another user or carrying group/other bits — otherwise a local user
+    /// could squat a predictable queue name and read or inject its messages.
     #[cfg(unix)]
     pub fn open(name: &str, size: usize) -> Result<Self, IpcError> {
         use std::ffi::CString;
@@ -264,10 +296,20 @@ impl SharedMemory {
                 return Err(error);
             }
 
-            // `fstat` succeeded, so the OS initialized the struct.
-            if segment.assume_init().st_size < mapping_length {
+            // `fstat` succeeded, so the OS initialized the struct. Ownership
+            // and mode are read from the mapped descriptor itself, so no
+            // re-resolution (or attacker name swap) can intervene. A segment
+            // owned by another user, or reachable by group/other, is refused:
+            // `create` makes `0o600` segments, so this rejects no legitimate
+            // peer and stops squatted objects at the size check's blind spot.
+            let status = segment.assume_init();
+            if status.st_size < mapping_length {
                 libc::close(fd);
                 return Err(IpcError::InvalidArgument);
+            }
+            if status.st_uid != libc::geteuid() || status.st_mode & 0o077 != 0 {
+                libc::close(fd);
+                return Err(IpcError::PermissionDenied);
             }
 
             let ptr = libc::mmap(

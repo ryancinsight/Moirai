@@ -132,7 +132,27 @@ impl<T: bytemuck::Pod> SharedQueue<T> {
     pub fn create(name: &str, capacity: usize) -> Result<Self, IpcError> {
         let total_size = layout_for::<T>(capacity)?;
         let memory = SharedMemory::create(name, total_size)?;
+        Self::init(memory, capacity)
+    }
 
+    /// Create a new shared queue with an explicit POSIX segment mode.
+    ///
+    /// This is the queue-level form of the [`SharedMemory::create_with_mode`]
+    /// opt-in, for callers that manage segment access out of band. The same
+    /// caveat applies: [`SharedQueue::open`] only attaches to segments owned
+    /// by the current effective user with no group/other permission bits, so
+    /// a queue created with such bits set cannot be reopened through `open`.
+    ///
+    /// # Errors
+    /// Same as [`SharedQueue::create`].
+    #[cfg(unix)]
+    pub fn create_with_mode(name: &str, capacity: usize, mode: u32) -> Result<Self, IpcError> {
+        let total_size = layout_for::<T>(capacity)?;
+        let memory = SharedMemory::create_with_mode(name, total_size, mode)?;
+        Self::init(memory, capacity)
+    }
+
+    fn init(memory: SharedMemory, capacity: usize) -> Result<Self, IpcError> {
         // SAFETY: `memory.ptr` is the base of a fresh OS mapping (mmap /
         // MapViewOfFile), always page-aligned and so satisfying
         // `QueueMetadata`'s 64-byte alignment, and `total_size` covers the
@@ -157,8 +177,10 @@ impl<T: bytemuck::Pod> SharedQueue<T> {
     ///
     /// # Errors
     /// Returns [`IpcError::InvalidArgument`] for a capacity mismatch (including
-    /// a creator that has not finished initialising), and the OS error when the
-    /// segment is missing or too small.
+    /// a creator that has not finished initialising),
+    /// [`IpcError::PermissionDenied`] for a segment owned by another user or
+    /// carrying group/other permission bits, and the OS error when the segment
+    /// is missing or too small.
     pub fn open(name: &str, capacity: usize) -> Result<Self, IpcError> {
         let total_size = layout_for::<T>(capacity)?;
         let memory = SharedMemory::open(name, total_size)?;
