@@ -41,6 +41,9 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 - [patch] `moirai-http 0.12.7` shares initialized read windows for HTTP
   requests and responses. Verify split delimiters, exact header byte bounds,
   HTTP/1.0 and HTTP/1.1 version reporting, and prefetched payload bytes.
+- [patch] `moirai-http 0.12.8` pre-sizes outgoing request heads using the
+  same field lengths as server responses. Verify exact wire bytes, generated
+  and explicit framing fields, and borrowed uploads across partial writes.
 
 - [x] [patch] Fourteen real Chrome contracts, strict WASM/Windows compilation, and 1,310 native workspace tests.
 - [x] [patch] Checked native method admission, registration compensation and exact callback lifetime.
