@@ -69,6 +69,7 @@ impl<'a, R: AsyncRead + ?Sized + Unpin> Future for ReadExact<'a, R> {
                 Poll::Ready(Ok(n)) => {
                     this.filled += n;
                 }
+                Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => {}
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                 Poll::Pending => return Poll::Pending,
             }
@@ -187,6 +188,7 @@ impl<'a, W: AsyncWrite + ?Sized + Unpin> Future for WriteAll<'a, W> {
                 Poll::Ready(Ok(n)) => {
                     this.written += n;
                 }
+                Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => {}
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
                 Poll::Pending => return Poll::Pending,
             }

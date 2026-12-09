@@ -10,7 +10,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use super::subscribers::{SubscriberRegistry, wake_drained};
@@ -28,6 +28,15 @@ struct WatchState<T> {
     /// cursor is the version that receiver last observed; the slot's waker is
     /// registered while it waits for a newer one.
     subscribers: SubscriberRegistry<u64>,
+}
+
+/// Lock the channel state, recovering from poisoning instead of panicking.
+///
+/// A poisoned payload (a `send_modify` closure that unwound) must never be
+/// served as live data: the unwinding path marks the channel closed before the
+/// poison propagates, so recovered state is always observed as closed.
+fn lock_state<T>(state: &Mutex<WatchState<T>>) -> MutexGuard<'_, WatchState<T>> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl<T: Clone + Send + 'static> Watch<T> {
@@ -65,7 +74,7 @@ impl<T: Clone> WatchSender<T> {
     /// Send a new value, notifying all receivers
     pub fn send(&self, value: T) -> Result<(), WatchError> {
         let wakers = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = lock_state(&self.state);
             if state.closed {
                 return Err(WatchError::Closed);
             }
@@ -79,20 +88,51 @@ impl<T: Clone> WatchSender<T> {
 
     /// Get the current value
     pub fn borrow(&self) -> T {
-        self.state.lock().unwrap().value.clone()
+        lock_state(&self.state).value.clone()
     }
 
-    /// Modify the value in place and notify receivers
+    /// Modify the value in place and notify receivers.
+    ///
+    /// The closure runs under the lock; if it unwinds, the channel is marked
+    /// closed (and receivers woken) before the poison propagates, so the
+    /// partially-modified payload is never served as live data.
     pub fn send_modify<F>(&self, modify: F) -> Result<(), WatchError>
     where
         F: FnOnce(&mut T),
     {
+        /// Marks the channel closed if the `send_modify` closure unwinds.
+        struct CloseOnUnwind<'a, T> {
+            state: &'a Mutex<WatchState<T>>,
+            armed: bool,
+        }
+
+        impl<T> Drop for CloseOnUnwind<'_, T> {
+            fn drop(&mut self) {
+                if self.armed {
+                    let mut state = lock_state(self.state);
+                    state.closed = true;
+                    let wakers = state.subscribers.drain_wakers();
+                    drop(state);
+                    wake_drained(wakers);
+                }
+            }
+        }
+
         let wakers = {
-            let mut state = self.state.lock().unwrap();
+            // Declared before the lock is taken so that, on unwind, the
+            // state guard drops (and poisons) first and this guard drops
+            // second: locking the poisoned mutex in `Drop` then succeeds via
+            // `into_inner` instead of deadlocking on the held lock.
+            let mut close_on_unwind = CloseOnUnwind {
+                state: &self.state,
+                armed: true,
+            };
+            let mut state = lock_state(&self.state);
             if state.closed {
                 return Err(WatchError::Closed);
             }
             modify(&mut state.value);
+            close_on_unwind.armed = false;
             state.version += 1;
             state.subscribers.drain_wakers()
         };
@@ -102,14 +142,16 @@ impl<T: Clone> WatchSender<T> {
 
     /// Get the number of active receivers
     pub fn receiver_count(&self) -> usize {
-        self.state.lock().unwrap().subscribers.len()
+        lock_state(&self.state).subscribers.len()
     }
 }
 
 impl<T> Drop for WatchSender<T> {
     fn drop(&mut self) {
+        // `into_inner` recovery (via `lock_state`) rather than `unwrap`: Drop
+        // must never panic, including while unwinding past a poisoned mutex.
         let wakers = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = lock_state(&self.state);
             state.closed = true;
             state.subscribers.drain_wakers()
         };
@@ -127,7 +169,7 @@ pub struct WatchReceiver<T> {
 impl<T: Clone> WatchReceiver<T> {
     /// Get the current value
     pub fn borrow(&self) -> T {
-        let state = self.state.lock().unwrap();
+        let state = lock_state(&self.state);
         state.value.clone()
     }
 
@@ -138,7 +180,7 @@ impl<T: Clone> WatchReceiver<T> {
 
     /// Check if the value has changed since last check
     pub fn has_changed(&mut self) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_state(&self.state);
         let changed = state.version > self.version;
         if changed {
             let current_version = state.version;
@@ -153,7 +195,7 @@ impl<T: Clone> WatchReceiver<T> {
 
 impl<T> Clone for WatchReceiver<T> {
     fn clone(&self) -> Self {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock_state(&self.state);
         let current_version = state.version;
         let id = state.subscribers.register(current_version);
 
@@ -183,7 +225,7 @@ impl<'a, T: Clone> Future for WatchChanged<'a, T> {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let receiver = &mut *self.receiver;
-        let mut state = receiver.state.lock().unwrap();
+        let mut state = lock_state(&receiver.state);
 
         if state.closed {
             return Poll::Ready(Err(WatchError::Closed));
@@ -211,10 +253,10 @@ impl<'a, T> Drop for WatchChanged<'a, T> {
         // If this future is dropped while pending, the waker left in the
         // subscriber slot would be called by the next `send()` on a
         // now-deallocated task allocation — a use-after-free of the waker.
-        // Clear it here so the sender only wakes live futures.
-        if let Ok(mut state) = self.receiver.state.lock()
-            && let Some(subscriber) = state.subscribers.get_mut(self.receiver.id)
-        {
+        // Clear it here so the sender only wakes live futures. Recovery
+        // (not `if let Ok`) so the slot is cleared even on a poisoned mutex.
+        let mut state = lock_state(&self.receiver.state);
+        if let Some(subscriber) = state.subscribers.get_mut(self.receiver.id) {
             subscriber.waker = None;
         }
     }
@@ -236,3 +278,46 @@ impl std::fmt::Display for WatchError {
 }
 
 impl std::error::Error for WatchError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    #[test]
+    fn panicking_send_modify_closes_channel_without_poison_panics() {
+        let (sender, mut receiver) = Watch::<u32>::new(7);
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = sender.send_modify(|_| panic!("injected failure"));
+        }));
+        assert!(
+            outcome.is_err(),
+            "send_modify must propagate the closure panic"
+        );
+
+        // Recovery must never panic, and the poisoned payload is not served:
+        // the channel reports closed everywhere.
+        assert_eq!(sender.borrow(), 7);
+        assert_eq!(sender.send(8), Err(WatchError::Closed));
+
+        // A pending change future observes the close instead of hanging.
+        let waker = futures::task::noop_waker();
+        let mut context = Context::from_waker(&waker);
+        let mut changed = receiver.changed();
+        assert!(
+            matches!(
+                Pin::new(&mut changed).poll(&mut context),
+                Poll::Ready(Err(WatchError::Closed))
+            ),
+            "changed() must report the close"
+        );
+        drop(changed);
+        drop(receiver);
+
+        // Dropping the sender on poisoned state must be clean.
+        drop(sender);
+    }
+}

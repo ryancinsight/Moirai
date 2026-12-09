@@ -6,8 +6,10 @@
 )]
 
 use std::collections::HashMap;
+use std::future::poll_fn;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 /// Configuration for TCP server behavior
@@ -88,6 +90,11 @@ pub struct ConnectionPool {
     reserved_connections: AtomicUsize,
     next_connection_id: AtomicU64,
     max_connections: Option<usize>,
+    /// Tasks parked in [`Self::acquire`] while the pool is full, keyed by a
+    /// registration id so a cancelled acquire can unregister. Woken in full on
+    /// every slot release; each waiter re-checks admission on wake.
+    waiters: Mutex<Vec<(u64, Waker)>>,
+    next_waiter_id: AtomicU64,
 }
 
 impl ConnectionPool {
@@ -99,6 +106,98 @@ impl ConnectionPool {
             reserved_connections: AtomicUsize::new(0),
             next_connection_id: AtomicU64::new(0),
             max_connections,
+            waiters: Mutex::new(Vec::new()),
+            next_waiter_id: AtomicU64::new(0),
+        }
+    }
+
+    /// Wait until the pool can admit another connection, then reserve the slot.
+    ///
+    /// Unlike [`Self::try_reserve`], an over-limit caller parks here instead of
+    /// failing: the returned reservation is taken before the caller touches the
+    /// kernel backlog, so no connection is dequeued without a slot to hold it.
+    /// Unbounded pools admit immediately.
+    pub(crate) async fn acquire(&self) {
+        /// Removes the waiter registration if the acquire future is dropped
+        /// while still parked (e.g. a cancelled `accept`).
+        struct Parked<'a> {
+            pool: &'a ConnectionPool,
+            id: Option<u64>,
+        }
+
+        impl Drop for Parked<'_> {
+            fn drop(&mut self) {
+                if let Some(id) = self.id.take() {
+                    self.pool.remove_waiter(id);
+                }
+            }
+        }
+
+        let mut parked = Parked {
+            pool: self,
+            id: None,
+        };
+        poll_fn(|cx| {
+            if self.try_reserve() {
+                if let Some(id) = parked.id.take() {
+                    self.remove_waiter(id);
+                }
+                return Poll::Ready(());
+            }
+            match parked.id {
+                Some(id) => self.update_waiter(id, cx.waker().clone()),
+                None => parked.id = Some(self.add_waiter(cx.waker().clone())),
+            }
+            // A release that raced registration either woke the previous
+            // waker (spurious; re-check now) or lands after this point and
+            // observes the fresh registration — no wakeup is missed.
+            if self.try_reserve() {
+                if let Some(id) = parked.id.take() {
+                    self.remove_waiter(id);
+                }
+                return Poll::Ready(());
+            }
+            Poll::Pending
+        })
+        .await;
+    }
+
+    /// Register the caller's waker for admission; returns the registration id.
+    fn add_waiter(&self, waker: Waker) -> u64 {
+        let id = self.next_waiter_id.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut waiters) = self.waiters.lock() {
+            waiters.push((id, waker));
+        }
+        id
+    }
+
+    /// Replace the waker for a live registration (the task re-polled).
+    fn update_waiter(&self, id: u64, waker: Waker) {
+        if let Ok(mut waiters) = self.waiters.lock() {
+            if let Some(slot) = waiters.iter_mut().find(|(slot_id, _)| *slot_id == id) {
+                slot.1 = waker;
+            }
+        }
+    }
+
+    /// Remove a waiter registration (admitted or cancelled).
+    fn remove_waiter(&self, id: u64) {
+        if let Ok(mut waiters) = self.waiters.lock() {
+            waiters.retain(|(slot_id, _)| *slot_id != id);
+        }
+    }
+
+    /// Wake every parked acquirer. Called after any transition that may have
+    /// freed a slot; each waiter re-checks admission before proceeding, so
+    /// spurious wakes only cost a re-poll.
+    fn notify_waiters(&self) {
+        let wakers: Vec<Waker> = self
+            .waiters
+            .lock()
+            .map(|mut waiters| waiters.drain(..).map(|(_, waker)| waker).collect())
+            .unwrap_or_default();
+        for waker in wakers {
+            waker.wake();
         }
     }
 
@@ -132,6 +231,7 @@ impl ConnectionPool {
     pub fn cancel_reservation(&self) {
         if self.max_connections.is_some() {
             self.reserved_connections.fetch_sub(1, Ordering::Relaxed);
+            self.notify_waiters();
         }
     }
 
@@ -178,11 +278,16 @@ impl ConnectionPool {
 
     /// Remove a tracked connection; returns whether it was present.
     pub fn remove_connection(&self, id: ConnectionId) -> bool {
-        self.active_connections
+        let removed = self
+            .active_connections
             .lock()
             .unwrap()
             .remove(&id)
-            .is_some()
+            .is_some();
+        if removed {
+            self.notify_waiters();
+        }
+        removed
     }
 
     /// Return whether the pool can admit another connection.

@@ -93,6 +93,98 @@ impl AsyncWrite for PartialWriter {
     }
 }
 
+/// Returns [`io::ErrorKind::Interrupted`] exactly once, then behaves like an
+/// in-memory reader. Models a signal interrupting a syscall mid-operation.
+struct InterruptedOnceReader<'a> {
+    source: &'a [u8],
+    offset: usize,
+    interrupted: bool,
+}
+
+impl AsyncRead for InterruptedOnceReader<'_> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        if !self.interrupted {
+            self.interrupted = true;
+            return Poll::Ready(Err(io::Error::from(io::ErrorKind::Interrupted)));
+        }
+        let remaining = self.source.len() - self.offset;
+        let count = remaining.min(buf.len());
+        buf[..count].copy_from_slice(&self.source[self.offset..self.offset + count]);
+        self.offset += count;
+        Poll::Ready(Ok(count))
+    }
+}
+
+/// Returns [`io::ErrorKind::Interrupted`] exactly once, then accepts writes
+/// into memory. Models a signal interrupting a syscall mid-operation.
+#[derive(Default)]
+struct InterruptedOnceWriter {
+    bytes: Vec<u8>,
+    interrupted: bool,
+}
+
+impl AsyncWrite for InterruptedOnceWriter {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if !self.interrupted {
+            self.interrupted = true;
+            return Poll::Ready(Err(io::Error::from(io::ErrorKind::Interrupted)));
+        }
+        self.bytes.extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[test]
+fn read_exact_retries_after_a_single_interruption() {
+    futures::executor::block_on(async {
+        let mut reader = InterruptedOnceReader {
+            source: b"abcdef",
+            offset: 0,
+            interrupted: false,
+        };
+        let mut output = [0_u8; 6];
+
+        reader
+            .read_exact(&mut output)
+            .await
+            .expect("read_exact must retry past EINTR");
+
+        assert_eq!(&output, b"abcdef");
+        assert!(reader.interrupted);
+    });
+}
+
+#[test]
+fn write_all_retries_after_a_single_interruption() {
+    futures::executor::block_on(async {
+        let mut writer = InterruptedOnceWriter::default();
+
+        writer
+            .write_all(b"abcdef")
+            .await
+            .expect("write_all must retry past EINTR");
+
+        assert_eq!(writer.bytes, b"abcdef");
+        assert!(writer.interrupted);
+    });
+}
+
 #[test]
 fn read_exact_fills_buffer_across_partial_reads() {
     futures::executor::block_on(async {
