@@ -170,11 +170,33 @@ fn join_waits_for_public_result_tasks_without_shutdown() {
     })
     .unwrap();
 
+    // Latch every task on a release channel: no spawned closure can finish
+    // before the main thread asserts `has_work` and releases it, so the
+    // assertion below observes queued work deterministically instead of
+    // racing the workers. (Spawning unblocked closures and asserting
+    // immediately let the workers drain the queue first on a fast machine.)
+    let (release_sender, release_receiver) = mpsc::channel::<()>();
+    let release_receiver = Arc::new(std::sync::Mutex::new(release_receiver));
     let handles = (0..8)
-        .map(|value| executor.spawn_blocking(move || value + 1).unwrap())
+        .map(|value| {
+            let release_receiver = Arc::clone(&release_receiver);
+            executor
+                .spawn_blocking(move || {
+                    release_receiver
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .recv()
+                        .unwrap();
+                    value + 1
+                })
+                .unwrap()
+        })
         .collect::<Vec<_>>();
 
     assert!(executor.has_work());
+    for _ in 0..8 {
+        release_sender.send(()).unwrap();
+    }
     executor.join().unwrap();
     assert!(!executor.has_work());
 
