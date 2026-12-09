@@ -39,6 +39,8 @@ mod random;
 mod sign;
 #[cfg(feature = "provider")]
 mod verify;
+#[cfg(feature = "provider")]
+mod verify_ecdsa;
 
 pub use primitives::{
     Sha1, Sha256, base64_decode, base64_decode_array, base64_encode, constant_time_eq_32,
