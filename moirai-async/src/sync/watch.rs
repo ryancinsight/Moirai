@@ -293,9 +293,10 @@ mod tests {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = sender.send_modify(|_| panic!("injected failure"));
         }));
-        assert!(
-            outcome.is_err(),
-            "send_modify must propagate the closure panic"
+        let payload = outcome.expect_err("send_modify must propagate the closure panic");
+        assert_eq!(
+            payload.downcast_ref::<&str>().copied(),
+            Some("injected failure")
         );
 
         // Recovery must never panic, and the poisoned payload is not served:
