@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::{remaining_wait, retry_interrupted};
 use crate::reactor::kqueue_transition::{
     FilterChange, InterestFilter, InterestTransition, ReceiptErrorDisposition,
     classify_receipt_error, transition_interest,
@@ -184,24 +185,13 @@ impl KqueueReactor {
             let mut events = buffer.try_borrow_mut().map_err(|_| {
                 io::Error::other("kqueue polling cannot re-enter on the same thread")
             })?;
-            // A caught signal interrupts the wait with `EINTR`. Retry with the
-            // recomputed remaining timeout so a signal never surfaces as a
-            // terminal driver failure; an exhausted timeout returns the
-            // interruption instead of spinning.
+            // A caught signal interrupts the wait with `EINTR` (see
+            // `super::{remaining_wait, retry_interrupted}`): retry with the
+            // remaining budget so a signal never surfaces as a terminal
+            // driver failure.
             let start = Instant::now();
             let ready = loop {
-                // `None` is an infinite wait; `Some(ZERO)` polls once without
-                // blocking for an already-exhausted timeout.
-                let remaining = match timeout {
-                    None => None,
-                    Some(duration) => Some(
-                        duration
-                            .checked_sub(start.elapsed())
-                            .filter(|left| *left > Duration::ZERO)
-                            .unwrap_or(Duration::ZERO),
-                    ),
-                };
-                let timeout_spec = remaining.map(duration_to_timespec);
+                let timeout_spec = remaining_wait(timeout, start).map(duration_to_timespec);
                 let timeout_ptr = timeout_spec
                     .as_ref()
                     .map_or(ptr::null(), |spec| spec as *const libc::timespec);
@@ -222,18 +212,7 @@ impl KqueueReactor {
                     break ready;
                 }
                 let error = io::Error::last_os_error();
-                if error.kind() != io::ErrorKind::Interrupted {
-                    return Err(error);
-                }
-                let retry = match timeout {
-                    // An infinite wait always has more time to give.
-                    None => true,
-                    Some(duration) => matches!(
-                        duration.checked_sub(start.elapsed()),
-                        Some(left) if left > Duration::ZERO
-                    ),
-                };
-                if !retry {
+                if !retry_interrupted(&error, timeout, start) {
                     return Err(error);
                 }
             };
