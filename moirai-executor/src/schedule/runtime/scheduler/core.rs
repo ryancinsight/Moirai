@@ -269,6 +269,11 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_join_waiter(&self) -> bool {
+        self.inner.join_waiters.load(Ordering::Acquire) != 0
+    }
+
     /// Number of worker threads.
     pub fn worker_count(&self) -> usize {
         self.inner.workers.len()
