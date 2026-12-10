@@ -22,15 +22,12 @@ use std::time::{Duration, Instant};
 /// (`EINTR`) retries with the remaining budget instead of surfacing as a
 /// terminal driver failure.
 pub(crate) fn remaining_wait(timeout: Option<Duration>, start: Instant) -> Option<Duration> {
-    match timeout {
-        None => None,
-        Some(duration) => Some(
-            duration
-                .checked_sub(start.elapsed())
-                .filter(|left| *left > Duration::ZERO)
-                .unwrap_or(Duration::ZERO),
-        ),
-    }
+    timeout.map(|duration| {
+        duration
+            .checked_sub(start.elapsed())
+            .filter(|left| *left > Duration::ZERO)
+            .unwrap_or(Duration::ZERO)
+    })
 }
 
 /// Whether a failed platform poll may retry instead of reporting the error.
