@@ -173,10 +173,10 @@ impl ConnectionPool {
 
     /// Replace the waker for a live registration (the task re-polled).
     fn update_waiter(&self, id: u64, waker: Waker) {
-        if let Ok(mut waiters) = self.waiters.lock() {
-            if let Some(slot) = waiters.iter_mut().find(|(slot_id, _)| *slot_id == id) {
-                slot.1 = waker;
-            }
+        if let Ok(mut waiters) = self.waiters.lock()
+            && let Some(slot) = waiters.iter_mut().find(|(slot_id, _)| *slot_id == id)
+        {
+            slot.1 = waker;
         }
     }
 
