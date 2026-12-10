@@ -42,9 +42,12 @@ pub(crate) fn retry_interrupted(
     timeout: Option<Duration>,
     start: Instant,
 ) -> bool {
-    error.kind() == ErrorKind::Interrupted
-        && matches!(
-            remaining_wait(timeout, start),
-            None | Some(remaining) if remaining > Duration::ZERO
-        )
+    if error.kind() != ErrorKind::Interrupted {
+        return false;
+    }
+    match remaining_wait(timeout, start) {
+        // An infinite wait always has more time to give.
+        None => true,
+        Some(remaining) => remaining > Duration::ZERO,
+    }
 }
