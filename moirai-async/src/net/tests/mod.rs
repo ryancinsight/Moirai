@@ -168,8 +168,8 @@ fn listener_accept_cancellation_does_not_leak_reservations() {
 
         // Poll-then-drop several pending accept futures. Each reserves a slot on
         // first poll and is cancelled while `inner.accept()` is pending. Without
-        // the RAII reservation guard these would leak and permanently exhaust the
-        // cap of 2, making every real accept below fail with WouldBlock.
+        // the RAII reservation guard these would leak and permanently exhaust
+        // the cap of 2, making every real accept below pend forever.
         for _ in 0..5 {
             let mut accept = std::pin::pin!(listener.accept());
             let waker = futures::task::noop_waker();
@@ -207,6 +207,54 @@ fn listener_accept_cancellation_does_not_leak_reservations() {
         drop(stream_b);
         drop(stream_c);
         drop((conn_b, conn_c));
+    });
+}
+
+#[test]
+fn listener_accept_pends_over_limit_until_slot_frees() {
+    futures::executor::block_on(async {
+        let config = TcpServerConfig {
+            max_connections: Some(1),
+            ..test_config()
+        };
+        let listener = TcpListener::bind_with_config("127.0.0.1:0", config)
+            .await
+            .expect("listener bind must succeed");
+        let addr = listener.local_addr().expect("listener address must exist");
+
+        // The single slot is occupied by the first connection.
+        let client_a = std::thread::spawn(move || StdTcpStream::connect(addr).unwrap());
+        let (stream_a, _peer_a) = timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("first accept must complete before its deadline")
+            .expect("first accept must succeed");
+        let conn_a = client_a.join().unwrap();
+
+        // A second client completes its handshake against the kernel backlog,
+        // but the second accept must stay pending — no `WouldBlock` spin —
+        // while the slot is held.
+        let client_b = std::thread::spawn(move || StdTcpStream::connect(addr).unwrap());
+        let mut second = std::pin::pin!(listener.accept());
+        let waker = futures::task::noop_waker();
+        let mut context = Context::from_waker(&waker);
+        assert!(
+            matches!(Future::poll(second.as_mut(), &mut context), Poll::Pending),
+            "over-limit accept must pend instead of failing"
+        );
+
+        // Freeing the slot (dropping the tracked stream untracks it by id)
+        // lets the parked accept complete with the backlogged connection.
+        drop(stream_a);
+        drop(conn_a);
+        let (stream_b, _peer_b) = timeout(Duration::from_secs(5), second)
+            .await
+            .expect("second accept must complete once the slot frees")
+            .expect("second accept must succeed");
+        let conn_b = client_b.join().unwrap();
+        assert_eq!(listener.stats().active_connections, 1);
+
+        drop(stream_b);
+        drop(conn_b);
     });
 }
 

@@ -36,13 +36,13 @@ impl TcpListener {
     }
 
     /// Accept the next incoming connection
+    ///
+    /// Admission is taken before the kernel backlog is touched: an over-limit
+    /// caller parks here until a slot frees instead of failing, so no
+    /// connection is dequeued without a slot to hold it and a cancelled
+    /// `accept` never drops an established connection.
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
-        if !self.connection_pool.try_reserve() {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Connection limit reached",
-            ));
-        }
+        self.connection_pool.acquire().await;
 
         // Hold the reservation in an RAII guard so it is released on *every*
         // early exit out of this `await` point — an I/O error (the `?` below) or,

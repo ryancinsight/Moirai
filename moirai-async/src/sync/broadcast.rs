@@ -35,8 +35,17 @@ struct BroadcastState<T> {
 impl<T: Clone + Send + 'static> Broadcast<T> {
     /// Create a new broadcast channel with the given capacity
     /// Returns (sender, receiver) tuple per channel pattern conventions
+    ///
+    /// # Panics
+    ///
+    /// Panics when `capacity` is zero: a zero-capacity channel would drop
+    /// every message while `send` still reports success.
     #[allow(clippy::new_ret_no_self)] // Standard channel pattern per Rust Book Ch.16
     pub fn new(capacity: usize) -> (BroadcastSender<T>, BroadcastReceiver<T>) {
+        assert!(
+            capacity > 0,
+            "broadcast channel capacity must be greater than zero"
+        );
         let state = Arc::new(Mutex::new(BroadcastState {
             messages: VecDeque::new(),
             sequence: 0,
@@ -356,6 +365,12 @@ mod tests {
 
         // The message is still deliverable to a fresh recv on the same receiver.
         assert_eq!(rx.try_recv(), Ok(42));
+    }
+
+    #[test]
+    #[should_panic(expected = "broadcast channel capacity must be greater than zero")]
+    fn zero_capacity_fails_at_construction() {
+        let _ = Broadcast::<u32>::new(0);
     }
 
     #[test]
