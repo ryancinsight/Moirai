@@ -4,9 +4,10 @@ use std::{
     cell::RefCell,
     io, ptr,
     sync::{Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use super::{remaining_wait, retry_interrupted};
 use crate::reactor::kqueue_transition::{
     FilterChange, InterestFilter, InterestTransition, ReceiptErrorDisposition,
     classify_receipt_error, transition_interest,
@@ -184,26 +185,37 @@ impl KqueueReactor {
             let mut events = buffer.try_borrow_mut().map_err(|_| {
                 io::Error::other("kqueue polling cannot re-enter on the same thread")
             })?;
-            let timeout_spec = timeout.map(duration_to_timespec);
-            let timeout_ptr = timeout_spec
-                .as_ref()
-                .map_or(ptr::null(), |spec| spec as *const libc::timespec);
+            // A caught signal interrupts the wait with `EINTR` (see
+            // `super::{remaining_wait, retry_interrupted}`): retry with the
+            // remaining budget so a signal never surfaces as a terminal
+            // driver failure.
+            let start = Instant::now();
+            let ready = loop {
+                let timeout_spec = remaining_wait(timeout, start).map(duration_to_timespec);
+                let timeout_ptr = timeout_spec
+                    .as_ref()
+                    .map_or(ptr::null(), |spec| spec as *const libc::timespec);
 
-            // SAFETY: `events` points to writable storage for `EVENT_CAPACITY`
-            // entries. `timeout_ptr` is null or points to a live timespec.
-            let ready = unsafe {
-                libc::kevent(
-                    self.kqueue_fd,
-                    ptr::null(),
-                    0,
-                    events.as_mut_ptr(),
-                    EVENT_CAPACITY as i32,
-                    timeout_ptr,
-                )
+                // SAFETY: `events` points to writable storage for `EVENT_CAPACITY`
+                // entries. `timeout_ptr` is null or points to a live timespec.
+                let ready = unsafe {
+                    libc::kevent(
+                        self.kqueue_fd,
+                        ptr::null(),
+                        0,
+                        events.as_mut_ptr(),
+                        EVENT_CAPACITY as i32,
+                        timeout_ptr,
+                    )
+                };
+                if ready >= 0 {
+                    break ready;
+                }
+                let error = io::Error::last_os_error();
+                if !retry_interrupted(&error, timeout, start) {
+                    return Err(error);
+                }
             };
-            if ready < 0 {
-                return Err(io::Error::last_os_error());
-            }
 
             let mut output = Vec::with_capacity(ready as usize);
             let registrations = lock_mutex(&self.registrations);
