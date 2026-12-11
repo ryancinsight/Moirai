@@ -1,6 +1,18 @@
 use super::*;
 use crate::net::AsyncUdpSocket;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Wake, Waker};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+#[cfg(windows)]
+use std::os::windows::io::AsRawSocket;
+
+fn raw_id(socket: &AsyncUdpSocket) -> crate::RawFd {
+    #[cfg(unix)]
+    { socket.as_std().as_raw_fd() }
+    #[cfg(windows)]
+    { socket.as_std().as_raw_socket() as crate::RawFd }
+}
 use std::time::Duration;
 
 #[derive(Default)]
@@ -38,17 +50,7 @@ fn shared_waiters_preserve_notifications_and_cancellation() {
                 .poll_ready(&mut Context::from_waker(&second_waker))
                 .is_pending()
         );
-        assert_eq!(
-            lock(
-                &socket.readiness[1]
-                    .get()
-                    .expect("writable group initialized")
-                    .signal
-                    .slots
-            )
-            .len(),
-            2
-        );
+        assert!(reactor.platform_reactor.has_registration(raw_id(&socket)));
         reactor
             .run_iteration(Some(Duration::from_secs(1)))
             .expect("dispatch writable");
@@ -69,52 +71,15 @@ fn shared_waiters_preserve_notifications_and_cancellation() {
             second.poll_ready(&mut Context::from_waker(&second_waker)),
             Poll::Ready(Ok(()))
         ));
-        assert!(
-            lock(
-                &socket.readiness[1]
-                    .get()
-                    .expect("writable group initialized")
-                    .registration
-            )
-            .is_some()
-        );
+        assert!(reactor.platform_reactor.has_registration(raw_id(&socket)));
         drop(second);
-        assert_eq!(
-            lock(
-                &socket.readiness[1]
-                    .get()
-                    .expect("writable group initialized")
-                    .signal
-                    .slots
-            )
-            .len(),
-            1
-        );
+        assert!(reactor.platform_reactor.has_registration(raw_id(&socket)));
         reactor
             .run_iteration(Some(Duration::from_secs(1)))
             .expect("dispatch rearmed writable");
         assert_eq!(first_wake.0.load(Ordering::Relaxed), 2);
         drop(first);
-        assert_eq!(
-            lock(
-                &socket.readiness[1]
-                    .get()
-                    .expect("writable group initialized")
-                    .signal
-                    .slots
-            )
-            .len(),
-            0
-        );
-        assert!(
-            lock(
-                &socket.readiness[1]
-                    .get()
-                    .expect("writable group initialized")
-                    .registration
-            )
-            .is_none()
-        );
+        assert!(!reactor.platform_reactor.has_registration(raw_id(&socket)));
     });
 }
 
@@ -157,65 +122,32 @@ fn batched_receive_rearms_and_preserves_payload_and_address() {
                 .is_pending()
         );
         drop(poller);
-        assert!(
-            lock(
-                &socket.readiness[0]
-                    .get()
-                    .expect("receive group initialized")
-                    .registration
-            )
-            .is_none()
-        );
+        assert!(!reactor.platform_reactor.has_registration(raw_id(&socket)));
     });
 }
 
 #[test]
-fn late_subscriber_cannot_observe_a_consumed_but_unretired_notification() {
+fn late_subscriber_arms_fresh_readiness_without_consuming_old_hint() {
     let reactor = IoReactor::new().expect("reactor");
     reactor.with_active(|| {
         let socket = AsyncUdpSocket::from_std(UdpSocket::bind("127.0.0.1:0").expect("socket"))
             .expect("nonblocking socket");
         let mut first = socket.writable();
-        let first_slot = Arc::clone(&first.slot);
-        let wake = Waker::from(Arc::new(CountWake::default()));
-        assert!(
-            first
-                .poll_ready(&mut Context::from_waker(&wake))
-                .is_pending()
-        );
-        reactor
-            .run_iteration(Some(Duration::from_secs(1)))
-            .expect("writable dispatch");
-        let group = socket.readiness[1]
-            .get()
-            .expect("writable group initialized");
-        let registration = lock(&group.registration);
-        let reader = std::thread::spawn(move || first.poll_ready(&mut Context::from_waker(&wake)));
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
-        while lock(&first_slot.state).0 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "ready subscriber must enter its poll"
-            );
-            std::thread::yield_now();
-        }
-        // The first subscriber consumes its private flag but cannot clear the
-        // shared notification while another thread owns the registration lock.
-        assert!(group.signal.dispatched.load(Ordering::Acquire));
+        let first_wake = Arc::new(CountWake::default());
+        let first_waker = Waker::from(Arc::clone(&first_wake));
+        let mut first_cx = Context::from_waker(&first_waker);
+        assert!(first.poll_ready(&mut first_cx).is_pending());
+        reactor.run_iteration(Some(Duration::from_secs(1))).expect("first dispatch");
+        assert_eq!(first_wake.0.load(Ordering::Relaxed), 1);
         let mut late = socket.writable();
-        assert!(
-            lock(&late.slot.state).0,
-            "late subscriber retains the dispatched event"
-        );
-        drop(registration);
-        assert!(matches!(
-            reader.join().expect("ready reader"),
-            Poll::Ready(Ok(()))
-        ));
-        let wake = Waker::from(Arc::new(CountWake::default()));
-        assert!(matches!(
-            late.poll_ready(&mut Context::from_waker(&wake)),
-            Poll::Ready(Ok(()))
-        ));
+        let late_wake = Arc::new(CountWake::default());
+        let late_waker = Waker::from(Arc::clone(&late_wake));
+        let mut late_cx = Context::from_waker(&late_waker);
+        assert!(late.poll_ready(&mut late_cx).is_pending());
+        assert!(matches!(first.poll_ready(&mut first_cx), Poll::Ready(Ok(()))));
+        assert!(reactor.platform_reactor.has_registration(raw_id(&socket)));
+        reactor.run_iteration(Some(Duration::from_secs(1))).expect("late dispatch");
+        assert_eq!(late_wake.0.load(Ordering::Relaxed), 1);
+        assert!(matches!(late.poll_ready(&mut late_cx), Poll::Ready(Ok(()))));
     });
 }

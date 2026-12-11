@@ -6,7 +6,7 @@ use std::time::Instant;
 
 #[cfg(windows)]
 use super::super::registration::PlatformUpdateFailure;
-use super::types::{FdInfo, FdKey, IoReactor};
+use super::types::{RegisteredFd, FdKey, IoReactor};
 use crate::{Interest, RawFd, Reactor};
 
 impl IoReactor {
@@ -46,11 +46,10 @@ impl IoReactor {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .insert(key, platform_generation);
-        #[cfg(any(unix, windows))]
-        self.waiter_cancellations.clear_interest(key, true, true);
+
         let displaced = fds.insert(
             key,
-            FdInfo {
+            RegisteredFd {
                 interest,
                 registered_at: Instant::now(),
                 event_count: 0,
@@ -83,8 +82,7 @@ impl IoReactor {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .remove(&key);
-        #[cfg(any(unix, windows))]
-        self.waiter_cancellations.clear_interest(key, true, true);
+
         let displaced = fds.remove(&key);
         drop(fds);
         drop(displaced);

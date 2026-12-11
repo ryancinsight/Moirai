@@ -1,5 +1,4 @@
-//! Reactor-bound cancellation for socket readiness waiters.
-
+//! Reactor-bound cancellation for independently owned socket readiness.
 use std::collections::HashMap;
 use std::io;
 use std::sync::{
@@ -8,26 +7,19 @@ use std::sync::{
 };
 use std::task::Waker;
 
-use super::core::{FdInfo, FdKey};
+use super::core::{RegisteredFd, FdKey, IoReactor, WaiterSet};
 use super::driver_failure::DriverFailureState;
 #[cfg(windows)]
 use super::registration::RegistrationGeneration;
 use crate::{Interest, PlatformReactor, RawFd, Reactor};
 
-#[derive(Clone, Copy, Default)]
-struct WaiterIds {
-    read: Option<u64>,
-    write: Option<u64>,
-}
-
 pub(super) struct WaiterCancellationState {
     platform: Arc<PlatformReactor>,
     running: Arc<AtomicBool>,
-    fds: Arc<Mutex<HashMap<FdKey, FdInfo>>>,
+    fds: Arc<Mutex<HashMap<FdKey, RegisteredFd>>>,
     #[cfg(windows)]
     generations: Arc<Mutex<HashMap<FdKey, RegistrationGeneration>>>,
     driver_failure: DriverFailureState,
-    ids: Mutex<HashMap<FdKey, WaiterIds>>,
     next_id: AtomicU64,
 }
 
@@ -35,7 +27,7 @@ impl WaiterCancellationState {
     pub(super) fn new(
         platform: Arc<PlatformReactor>,
         running: Arc<AtomicBool>,
-        fds: Arc<Mutex<HashMap<FdKey, FdInfo>>>,
+        fds: Arc<Mutex<HashMap<FdKey, RegisteredFd>>>,
         #[cfg(windows)] generations: Arc<Mutex<HashMap<FdKey, RegistrationGeneration>>>,
         driver_failure: DriverFailureState,
     ) -> Arc<Self> {
@@ -46,7 +38,6 @@ impl WaiterCancellationState {
             #[cfg(windows)]
             generations,
             driver_failure,
-            ids: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(0),
         })
     }
@@ -58,9 +49,7 @@ impl WaiterCancellationState {
     ) -> io::Result<WaiterCancellation> {
         let id = self
             .next_id
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                current.checked_add(1)
-            })
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| current.checked_add(1))
             .map_err(|_| io::Error::other("reactor waiter cancellation identity exhausted"))?
             + 1;
         Ok(WaiterCancellation {
@@ -71,116 +60,110 @@ impl WaiterCancellationState {
         })
     }
 
-    pub(super) fn publish(&self, cancellation: &WaiterCancellation) {
-        let key = cancellation.key;
-        let mut ids = self.ids.lock().unwrap_or_else(|poison| poison.into_inner());
-        let entry = ids.entry(key).or_default();
-        if cancellation.interest.readable {
-            entry.read = Some(cancellation.id);
-        }
-        if cancellation.interest.writable {
-            entry.write = Some(cancellation.id);
-        }
-    }
-
-    pub(super) fn clear_interest(&self, key: FdKey, read: bool, write: bool) {
-        let mut ids = self.ids.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(entry) = ids.get_mut(&key) else {
-            return;
-        };
-        if read {
-            entry.read = None;
-        }
-        if write {
-            entry.write = None;
-        }
-        if entry.read.is_none() && entry.write.is_none() {
-            ids.remove(&key);
-        }
-    }
-
-    pub(super) fn clear_all(&self) {
-        self.ids
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clear();
-    }
-
     #[cfg(all(test, windows))]
     pub(super) fn has_interest(&self, key: FdKey, interest: Interest) -> bool {
-        let ids = self.ids.lock().unwrap_or_else(|poison| poison.into_inner());
-        ids.get(&key).is_some_and(|entry| {
-            (!interest.readable || entry.read.is_some())
-                && (!interest.writable || entry.write.is_some())
+        let fds = self.fds.lock().unwrap_or_else(|poison| poison.into_inner());
+        fds.get(&key).is_some_and(|entry| {
+            (!interest.readable || entry.read_waker.as_ref().is_some_and(WaiterSet::is_owned))
+                && (!interest.writable || entry.write_waker.as_ref().is_some_and(WaiterSet::is_owned))
         })
     }
 
-    fn cancel(&self, cancellation: &WaiterCancellation) {
-        let mut displaced = Vec::<Waker>::new();
+    fn refresh(&self, cancellation: &WaiterCancellation, waker: &Waker) -> io::Result<bool> {
+        // Clone outside the lock and return all unused/displaced wakers to
+        // this stack frame, so custom callbacks never execute while locked.
+        let read = cancellation.interest.readable.then(|| waker.clone());
+        let write = cancellation.interest.writable.then(|| waker.clone());
         let mut fds = self.fds.lock().unwrap_or_else(|poison| poison.into_inner());
-        let mut ids = self.ids.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(current_ids) = ids.get_mut(&cancellation.key) else {
-            return;
+        if let Some(error) = self.driver_failure.registration_error() {
+            return Err(error);
+        }
+        let Some(info) = fds.get_mut(&cancellation.key) else {
+            return Ok(false);
         };
-        let cancel_read =
-            cancellation.interest.readable && current_ids.read == Some(cancellation.id);
-        let cancel_write =
-            cancellation.interest.writable && current_ids.write == Some(cancellation.id);
-        if !cancel_read && !cancel_write {
-            return;
-        }
-        if cancel_read {
-            current_ids.read = None;
-        }
-        if cancel_write {
-            current_ids.write = None;
-        }
-        if current_ids.read.is_none() && current_ids.write.is_none() {
-            ids.remove(&cancellation.key);
-        }
-        drop(ids);
+        let (read_active, retired_read) = match read {
+            Some(waker) => {
+                let (active, retired) = WaiterSet::refresh(&mut info.read_waker, cancellation.id, waker);
+                (active, Some(retired))
+            }
+            None => (false, None),
+        };
+        let (write_active, retired_write) = match write {
+            Some(waker) => {
+                let (active, retired) = WaiterSet::refresh(&mut info.write_waker, cancellation.id, waker);
+                (active, Some(retired))
+            }
+            None => (false, None),
+        };
+        drop(fds);
+        drop(retired_read);
+        drop(retired_write);
+        Ok((!cancellation.interest.readable || read_active)
+            && (!cancellation.interest.writable || write_active)
+            && (cancellation.interest.readable || cancellation.interest.writable))
+    }
 
+    fn cancel(&self, cancellation: &WaiterCancellation) {
+        let mut fds = self.fds.lock().unwrap_or_else(|poison| poison.into_inner());
         let Some(fd_info) = fds.get_mut(&cancellation.key) else {
             return;
         };
-        if cancel_read && let Some(waker) = fd_info.read_waker.take() {
-            displaced.push(waker);
-        }
-        if cancel_write && let Some(waker) = fd_info.write_waker.take() {
-            displaced.push(waker);
+        let read = if cancellation.interest.readable {
+            WaiterSet::remove(&mut fd_info.read_waker, cancellation.id)
+        } else {
+            None
+        };
+        let write = if cancellation.interest.writable {
+            WaiterSet::remove(&mut fd_info.write_waker, cancellation.id)
+        } else {
+            None
+        };
+        let cancel_read = read.is_some() && fd_info.read_waker.is_none();
+        let cancel_write = write.is_some() && fd_info.write_waker.is_none();
+        if !cancel_read && !cancel_write {
+            drop(fds);
+            drop(read);
+            drop(write);
+            return;
         }
         let remaining = Interest {
             readable: fd_info.interest.readable && !cancel_read,
             writable: fd_info.interest.writable && !cancel_write,
             error: fd_info.interest.error,
         };
-        let platform_result = self
-            .platform
-            .update_registration(cancellation.key.0 as RawFd, remaining);
+        let platform_result = self.platform.update_registration(cancellation.key.0 as RawFd, remaining);
         let mut platform_error = None;
-        match platform_result {
+        let mut stranded = None;
+        let remove = match platform_result {
             Ok(()) => {
-                if remaining.readable || remaining.writable {
-                    fd_info.interest = remaining;
-                } else {
-                    fds.remove(&cancellation.key);
-                    #[cfg(windows)]
-                    self.generations
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .remove(&cancellation.key);
-                }
+                fd_info.interest = remaining;
+                !remaining.readable && !remaining.writable
             }
-            Err(failure) if failure.descriptor_closed() => {
-                fds.remove(&cancellation.key);
-            }
+            Err(failure) if failure.descriptor_closed() => true,
             Err(failure) => {
                 platform_error = Some(failure.into_error());
+                false
             }
+        };
+        if remove {
+            stranded = fds.remove(&cancellation.key);
+            #[cfg(windows)]
+            self.generations
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(&cancellation.key);
         }
         drop(fds);
-        drop(displaced);
-
+        drop(read);
+        drop(write);
+        if let Some(info) = stranded {
+            if let Some(waiters) = info.read_waker {
+                waiters.wake();
+            }
+            if let Some(waiters) = info.write_waker {
+                waiters.wake();
+            }
+        }
         if let Some(error) = platform_error {
             self.publish_failure(error);
         } else if let Err(error) = self.platform.wake() {
@@ -189,25 +172,38 @@ impl WaiterCancellationState {
     }
 
     fn publish_failure(&self, error: io::Error) {
-        let _ = self
-            .driver_failure
-            .publish(error, &self.running, &self.fds, || {
-                #[cfg(windows)]
-                self.generations
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .clear();
-                self.clear_all();
-            });
+        let _ = self.driver_failure.publish(error, &self.running, &self.fds, || {
+            #[cfg(windows)]
+            self.generations.lock().unwrap_or_else(|poison| poison.into_inner()).clear();
+        });
     }
 }
 
-/// Exact per-interest registration cancellation bound to its originating reactor.
+/// An exact registration identity bound to its originating reactor.
 pub(crate) struct WaiterCancellation {
     state: Weak<WaiterCancellationState>,
     key: FdKey,
     id: u64,
     interest: Interest,
+}
+
+impl WaiterCancellation {
+    pub(super) const fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn is_bound_to(&self, reactor: &IoReactor) -> bool {
+        self.state.as_ptr() == Arc::as_ptr(&reactor.waiter_cancellations)
+    }
+
+    /// Update the task waker if the registration is still armed. A false
+    /// result is a consumed readiness hint (or a retired reactor).
+    pub(crate) fn refresh(&self, waker: &Waker) -> io::Result<bool> {
+        match self.state.upgrade() {
+            Some(state) => state.refresh(self, waker),
+            None => Ok(false),
+        }
+    }
 }
 
 impl Drop for WaiterCancellation {

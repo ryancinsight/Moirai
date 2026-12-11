@@ -15,3 +15,6 @@ mod readiness_dispatch;
 mod socket_generation;
 #[cfg(any(unix, windows))]
 mod terminal_failure;
+
+#[cfg(any(unix, windows))]
+mod shared_waiters;
