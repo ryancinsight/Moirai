@@ -49,6 +49,35 @@ pub(crate) fn valid_field_value(value: &str) -> bool {
         .all(|byte| byte == b'\t' || byte >= 0x20 && byte != 0x7f)
 }
 
+/// Read into the unused part of an initialized window, growing it only when
+/// full. The caller tracks the number of bytes filled and its wire budget.
+pub(crate) async fn read_window<S: AsyncRead + Unpin, const BLOCK: usize>(
+    stream: &mut S,
+    bytes: &mut Vec<u8>,
+    filled: usize,
+    budget: usize,
+) -> io::Result<usize> {
+    if filled == bytes.len() {
+        let next = filled.saturating_add(budget.min(BLOCK));
+        let capacity = bytes.capacity();
+        bytes.resize(
+            if filled < capacity {
+                next.min(capacity)
+            } else {
+                next
+            },
+            0,
+        );
+    }
+    let tail = bytes.split_at_mut(filled).1;
+    let available = tail.len().min(budget);
+    let count = stream.read(tail.split_at_mut(available).0).await?;
+    if count > available {
+        return Err(io::Error::other("HTTP read count exceeded its window"));
+    }
+    Ok(count)
+}
+
 /// Extend the output by exactly `len` bytes, consuming prefetched bytes first.
 /// Grow geometrically as the output fills, up to the caller's admitted capacity.
 pub(crate) async fn append_exact<S: AsyncRead + Unpin>(
