@@ -431,7 +431,8 @@ mod tests {
         let mut root =
             AccessibilityNode::new(1, AccessibilityRole::Application, "Viewer").expect("root");
         root.set_children(vec![2]).expect("child identity");
-        let mut child = AccessibilityNode::new(2, AccessibilityRole::Button, "Open").expect("child");
+        let mut child =
+            AccessibilityNode::new(2, AccessibilityRole::Button, "Open").expect("child");
         child.set_focusable(true);
         child.add_action(AccessibilityAction::Activate);
         let tree = AccessibilityTree::from_nodes(1, 2, vec![root.clone(), child.clone()]);

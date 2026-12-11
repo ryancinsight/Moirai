@@ -15,6 +15,6 @@ pub use adapter::WindowsAccessibilityAdapter;
 pub(crate) use adapter::action_request;
 pub use contract::{
     AccessibilityAction, AccessibilityActionRequest, AccessibilityNode, AccessibilityRole,
-    AccessibilityTree,
-    MAX_ACCESSIBILITY_ACTIONS, MAX_ACCESSIBILITY_NODES, MAX_ACCESSIBILITY_TEXT_BYTES,
+    AccessibilityTree, MAX_ACCESSIBILITY_ACTIONS, MAX_ACCESSIBILITY_NODES,
+    MAX_ACCESSIBILITY_TEXT_BYTES,
 };
