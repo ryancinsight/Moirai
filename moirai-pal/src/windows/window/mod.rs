@@ -7,7 +7,7 @@
 
 mod accessibility;
 mod config;
-mod event;
+use crate::window_event as event;
 mod hotkey;
 mod input;
 mod menu_bar;

@@ -6,17 +6,14 @@ use super::placement::WindowPlacement;
 
 pub(super) use crate::frame::validate_frame_dimensions;
 pub use crate::frame::{MAX_FRAME_DIMENSION, MAX_FRAME_PIXELS};
+pub use crate::window_event::{MAX_COMPOSITION_UNITS, MAX_WINDOW_EVENTS};
 
-/// Maximum pending events retained for one native window.
-pub const MAX_WINDOW_EVENTS: usize = 1_024;
 /// Maximum UTF-16 code units accepted for a window title.
 pub const MAX_TITLE_UNITS: usize = 256;
 /// Maximum number of messages dispatched during one pump call.
 pub const MAX_PUMP_MESSAGES: usize = 1_024;
 /// Maximum finite wait accepted by the native event pump.
 pub const MAX_WAIT_MILLISECONDS: u32 = 30_000;
-/// Maximum UTF-16 code units retained for one native IME update.
-pub const MAX_COMPOSITION_UNITS: usize = 4_096;
 
 /// Initial visibility for a native window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

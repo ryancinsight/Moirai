@@ -10,21 +10,9 @@ use windows::Win32::Foundation::*;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use super::{
-    ACCESSIBILITY_WAKE_MESSAGE, AccessibilityAction, AccessibilityTree, MAX_ACCESSIBILITY_ACTIONS,
+    ACCESSIBILITY_WAKE_MESSAGE, AccessibilityAction, AccessibilityActionRequest, AccessibilityTree,
+    MAX_ACCESSIBILITY_ACTIONS,
 };
-
-/// One action requested by a screen reader or UI Automation client.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccessibilityActionRequest {
-    /// Stable target node identity.
-    pub target_node: u64,
-    /// Requested operation.
-    pub action: AccessibilityAction,
-    /// Replacement value, when the action carries text.
-    pub value: Option<String>,
-    /// Signed numeric adjustment, when the action increments or decrements.
-    pub delta: Option<i8>,
-}
 
 /// Windows AccessKit adapter owned by the window thread.
 pub struct WindowsAccessibilityAdapter {

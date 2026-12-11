@@ -39,6 +39,11 @@ pub mod timer;
 
 mod frame;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod window_accessibility;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod window_event;
+
 // Compile shared limits exactly where the WebView2/browser consumers or their tests exist.
 #[cfg(any(all(windows, feature = "webview2"), target_arch = "wasm32", test))]
 mod webview_limits;
