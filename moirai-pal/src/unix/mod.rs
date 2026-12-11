@@ -30,21 +30,78 @@ pub(crate) fn remaining_wait(timeout: Option<Duration>, start: Instant) -> Optio
     })
 }
 
-/// Whether a failed platform poll may retry instead of reporting the error.
+/// What a failed platform poll means for the retry loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitOutcome {
+    /// `EINTR` with budget remaining (or no deadline): poll again.
+    Retry,
+    /// `EINTR` after the bounded wait elapsed: report the empty timeout result.
+    TimedOut,
+    /// Every other error, including `EINTR` on an infinite wait that cannot
+    /// expire: report the driver failure.
+    Failed,
+}
+
+/// Classify a failed `epoll_wait`/`kevent` for the caller's loop.
 ///
-/// Only `Interrupted` errors with remaining budget (or no deadline) retry; an
-/// exhausted timeout reports the interruption instead of spinning forever.
-pub(crate) fn retry_interrupted(
+/// A signal landing after the requested wait has already elapsed surfaces as
+/// `EINTR`; the caller asked for a bounded wait, so the correct observable
+/// result is the empty timeout, not a terminal interruption. Infinite waits
+/// always retry, because they cannot expire.
+pub(crate) fn classify_wait_error(
     error: &io::Error,
     timeout: Option<Duration>,
     start: Instant,
-) -> bool {
+) -> WaitOutcome {
     if error.kind() != ErrorKind::Interrupted {
-        return false;
+        return WaitOutcome::Failed;
     }
     match remaining_wait(timeout, start) {
-        // An infinite wait always has more time to give.
-        None => true,
-        Some(remaining) => remaining > Duration::ZERO,
+        None => WaitOutcome::Retry,
+        Some(remaining) if remaining > Duration::ZERO => WaitOutcome::Retry,
+        Some(_) => WaitOutcome::TimedOut,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn interrupted() -> io::Error {
+        io::Error::from(ErrorKind::Interrupted)
+    }
+
+    #[test]
+    fn an_interruption_with_budget_remaining_retries() {
+        let start = Instant::now();
+        assert_eq!(
+            classify_wait_error(&interrupted(), Some(Duration::from_secs(1)), start),
+            WaitOutcome::Retry
+        );
+    }
+
+    #[test]
+    fn an_interruption_after_the_budget_is_a_timeout() {
+        assert_eq!(
+            classify_wait_error(&interrupted(), Some(Duration::ZERO), Instant::now()),
+            WaitOutcome::TimedOut
+        );
+    }
+
+    #[test]
+    fn an_infinite_wait_always_retries_an_interruption() {
+        assert_eq!(
+            classify_wait_error(&interrupted(), None, Instant::now()),
+            WaitOutcome::Retry
+        );
+    }
+
+    #[test]
+    fn a_non_interrupted_error_is_always_reported() {
+        let error = io::Error::from(ErrorKind::ConnectionReset);
+        assert_eq!(
+            classify_wait_error(&error, Some(Duration::ZERO), Instant::now()),
+            WaitOutcome::Failed
+        );
     }
 }

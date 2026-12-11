@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{remaining_wait, retry_interrupted};
+use super::{WaitOutcome, classify_wait_error, remaining_wait};
 use crate::reactor::kqueue_transition::{
     FilterChange, InterestFilter, InterestTransition, ReceiptErrorDisposition,
     classify_receipt_error, transition_interest,
@@ -212,8 +212,10 @@ impl KqueueReactor {
                     break ready;
                 }
                 let error = io::Error::last_os_error();
-                if !retry_interrupted(&error, timeout, start) {
-                    return Err(error);
+                match classify_wait_error(&error, timeout, start) {
+                    WaitOutcome::Retry => continue,
+                    WaitOutcome::TimedOut => break 0,
+                    WaitOutcome::Failed => return Err(error),
                 }
             };
 

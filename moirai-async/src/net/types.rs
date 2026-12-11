@@ -92,7 +92,8 @@ pub struct ConnectionPool {
     max_connections: Option<usize>,
     /// Tasks parked in [`Self::acquire`] while the pool is full, keyed by a
     /// registration id so a cancelled acquire can unregister. Woken in full on
-    /// every slot release; each waiter re-checks admission on wake.
+    /// every slot release *without* being removed; each waiter re-checks
+    /// admission on wake and removes itself only on admission or cancellation.
     waiters: Mutex<Vec<(u64, Waker)>>,
     next_waiter_id: AtomicU64,
 }
@@ -190,11 +191,16 @@ impl ConnectionPool {
     /// Wake every parked acquirer. Called after any transition that may have
     /// freed a slot; each waiter re-checks admission before proceeding, so
     /// spurious wakes only cost a re-poll.
+    ///
+    /// Registrations are retained, not drained: a woken waiter that loses the
+    /// race for the slot re-parks with its existing id, and draining the list
+    /// here would leave that waiter `Pending` with no registered waker. The
+    /// wakers are cloned under the lock and woken outside it.
     fn notify_waiters(&self) {
         let wakers: Vec<Waker> = self
             .waiters
             .lock()
-            .map(|mut waiters| waiters.drain(..).map(|(_, waker)| waker).collect())
+            .map(|waiters| waiters.iter().map(|(_, waker)| waker.clone()).collect())
             .unwrap_or_default();
         for waker in wakers {
             waker.wake();
