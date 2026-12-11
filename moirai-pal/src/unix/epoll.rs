@@ -54,7 +54,7 @@ use std::os::unix::io::RawFd;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{remaining_wait, retry_interrupted};
+use super::{WaitOutcome, classify_wait_error, remaining_wait};
 use crate::reactor::registration::{
     PlatformUpdateFailure, PolledEvent, RegistrationGeneration, RegistrationTable,
 };
@@ -299,8 +299,7 @@ impl EpollReactor {
         // pollers (the reactor is driven by one event-loop thread in practice).
         let mut events = lock_mutex(&self.event_buffer);
 
-        // EINTR retries with the remaining budget (see `super`), so a caught
-        // signal never surfaces as a terminal driver failure.
+        // EINTR retries on budget; an expired budget is a timeout (see `super`).
         let start = Instant::now();
         let num_events = loop {
             let timeout_ms = remaining_wait(timeout, start)
@@ -321,8 +320,10 @@ impl EpollReactor {
                 break num_events;
             }
             let error = io::Error::last_os_error();
-            if !retry_interrupted(&error, timeout, start) {
-                return Err(error);
+            match classify_wait_error(&error, timeout, start) {
+                WaitOutcome::Retry => continue,
+                WaitOutcome::TimedOut => break 0,
+                WaitOutcome::Failed => return Err(error),
             }
         };
 

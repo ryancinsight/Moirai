@@ -14,7 +14,8 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream as StdTcpStream};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 const BACKPRESSURE_BUFFER_BYTES: usize = 4 * 1024;
@@ -255,6 +256,63 @@ fn listener_accept_pends_over_limit_until_slot_frees() {
 
         drop(stream_b);
         drop(conn_b);
+    });
+}
+
+#[test]
+fn a_woken_acquirer_that_loses_the_race_stays_registered() {
+    struct CountingWaker(AtomicUsize);
+    impl Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    futures::executor::block_on(async {
+        let pool = ConnectionPool::new(Some(1));
+        assert!(
+            pool.try_reserve(),
+            "the first connection holds the only slot"
+        );
+
+        let woken_a = Arc::new(CountingWaker(AtomicUsize::new(0)));
+        let woken_b = Arc::new(CountingWaker(AtomicUsize::new(0)));
+        let mut first = Box::pin(pool.acquire());
+        let mut second = Box::pin(pool.acquire());
+        let first_waker = Waker::from(woken_a.clone());
+        let second_waker = Waker::from(woken_b.clone());
+        let mut first_context = Context::from_waker(&first_waker);
+        let mut second_context = Context::from_waker(&second_waker);
+        assert!(matches!(
+            Future::poll(first.as_mut(), &mut first_context),
+            Poll::Pending
+        ));
+        assert!(matches!(
+            Future::poll(second.as_mut(), &mut second_context),
+            Poll::Pending
+        ));
+
+        // Both are woken by the release, but only one wins the slot.
+        pool.cancel_reservation();
+        assert_eq!(woken_a.0.load(Ordering::SeqCst), 1);
+        assert_eq!(woken_b.0.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            Future::poll(first.as_mut(), &mut first_context),
+            Poll::Ready(())
+        ));
+        assert!(matches!(
+            Future::poll(second.as_mut(), &mut second_context),
+            Poll::Pending
+        ));
+
+        // The loser re-parked. Draining registrations on wake would leave it
+        // Pending with no waker; the next release must wake it again.
+        pool.cancel_reservation();
+        assert_eq!(woken_b.0.load(Ordering::SeqCst), 2);
+        assert!(matches!(
+            Future::poll(second.as_mut(), &mut second_context),
+            Poll::Ready(())
+        ));
     });
 }
 
