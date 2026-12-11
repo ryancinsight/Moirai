@@ -1,5 +1,6 @@
 //! Validated, host-neutral accessibility semantics for native windows.
 
+#[cfg(windows)]
 use accesskit::{Action, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -209,7 +210,7 @@ impl AccessibilityTree {
         Ok(tree)
     }
 
-    pub(super) fn validate(&self) -> io::Result<()> {
+    pub(crate) fn validate(&self) -> io::Result<()> {
         if self.nodes.is_empty() || self.nodes.len() > MAX_ACCESSIBILITY_NODES {
             return Err(limit_error("accessibility node count is outside its bound"));
         }
@@ -287,7 +288,8 @@ impl AccessibilityTree {
         Ok(())
     }
 
-    pub(super) fn to_accesskit(&self) -> TreeUpdate {
+    #[cfg(windows)]
+    pub(crate) fn to_accesskit(&self) -> TreeUpdate {
         let nodes = self
             .nodes
             .iter()
@@ -348,6 +350,7 @@ impl AccessibilityTree {
     }
 }
 
+#[cfg(windows)]
 fn accesskit_role(role: AccessibilityRole) -> Role {
     match role {
         AccessibilityRole::Application => Role::Application,
@@ -371,7 +374,8 @@ fn accesskit_role(role: AccessibilityRole) -> Role {
     }
 }
 
-pub(super) fn accesskit_action(action: AccessibilityAction) -> Action {
+#[cfg(windows)]
+pub(crate) fn accesskit_action(action: AccessibilityAction) -> Action {
     match action {
         AccessibilityAction::Activate | AccessibilityAction::Toggle => Action::Click,
         AccessibilityAction::Focus => Action::Focus,
@@ -403,4 +407,50 @@ fn invalid_error(message: &'static str) -> io::Error {
 
 fn limit_error(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+/// One action requested by an assistive-technology client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessibilityActionRequest {
+    /// Stable target node identity.
+    pub target_node: u64,
+    /// Requested operation.
+    pub action: AccessibilityAction,
+    /// Replacement value, when the action carries text.
+    pub value: Option<String>,
+    /// Signed numeric adjustment, when the action increments or decrements.
+    pub delta: Option<i8>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_accessibility_tree_validates_focus_and_membership() {
+        let mut root =
+            AccessibilityNode::new(1, AccessibilityRole::Application, "Viewer").expect("root");
+        root.set_children(vec![2]).expect("child identity");
+        let mut child = AccessibilityNode::new(2, AccessibilityRole::Button, "Open").expect("child");
+        child.set_focusable(true);
+        child.add_action(AccessibilityAction::Activate);
+        let tree = AccessibilityTree::from_nodes(1, 2, vec![root.clone(), child.clone()]);
+        assert!(tree.is_ok());
+        assert!(AccessibilityTree::from_nodes(1, 2, vec![root.clone()]).is_err());
+        child.set_hidden(true);
+        assert!(AccessibilityTree::from_nodes(1, 2, vec![root, child]).is_err());
+    }
+
+    #[test]
+    fn portable_accessibility_rejects_invalid_identity_and_oversized_text() {
+        assert!(AccessibilityNode::new(0, AccessibilityRole::Button, "Open").is_err());
+        assert!(
+            AccessibilityNode::new(
+                1,
+                AccessibilityRole::Text,
+                "x".repeat(MAX_ACCESSIBILITY_TEXT_BYTES + 1),
+            )
+            .is_err()
+        );
+    }
 }

@@ -1,20 +1,29 @@
-//! Native input and lifecycle values.
+//! Portable native input and lifecycle values.
+//!
+//! Virtual keys and wheel deltas retain the existing Windows-compatible
+//! normalized representation; a host adapter is responsible for translation.
 
-use super::accessibility::AccessibilityActionRequest;
+use crate::window_accessibility::AccessibilityActionRequest;
 
-pub(super) const CONTROL_BITS: u8 = 0b0000_0011;
-pub(super) const CONTROL_LEFT: u8 = 0b0000_0001;
-pub(super) const CONTROL_RIGHT: u8 = 0b0000_0010;
-pub(super) const SHIFT_BITS: u8 = 0b0000_1100;
-pub(super) const SHIFT_LEFT: u8 = 0b0000_0100;
-pub(super) const SHIFT_RIGHT: u8 = 0b0000_1000;
-pub(super) const ALT_BITS: u8 = 0b0011_0000;
-pub(super) const ALT_LEFT: u8 = 0b0001_0000;
-pub(super) const ALT_RIGHT: u8 = 0b0010_0000;
-pub(super) const META_BITS: u8 = 0b1100_0000;
-pub(super) const META_LEFT: u8 = 0b0100_0000;
-pub(super) const META_RIGHT: u8 = 0b1000_0000;
+pub(crate) const CONTROL_BITS: u8 = 0b0000_0011;
+pub(crate) const CONTROL_LEFT: u8 = 0b0000_0001;
+#[cfg(windows)]
+pub(crate) const CONTROL_RIGHT: u8 = 0b0000_0010;
+pub(crate) const SHIFT_BITS: u8 = 0b0000_1100;
+pub(crate) const SHIFT_LEFT: u8 = 0b0000_0100;
+#[cfg(windows)]
+pub(crate) const SHIFT_RIGHT: u8 = 0b0000_1000;
+pub(crate) const ALT_BITS: u8 = 0b0011_0000;
+pub(crate) const ALT_LEFT: u8 = 0b0001_0000;
+#[cfg(windows)]
+pub(crate) const ALT_RIGHT: u8 = 0b0010_0000;
+pub(crate) const META_BITS: u8 = 0b1100_0000;
+pub(crate) const META_LEFT: u8 = 0b0100_0000;
+#[cfg(windows)]
+pub(crate) const META_RIGHT: u8 = 0b1000_0000;
+#[cfg(windows)]
 const WHEEL_FLAG_CONTROL: usize = 0x0008;
+#[cfg(windows)]
 const WHEEL_FLAG_SHIFT: usize = 0x0004;
 
 /// Modifier-key state captured with one native input event.
@@ -33,7 +42,7 @@ impl ModifierState {
     pub const SHIFT: Self = Self { bits: SHIFT_LEFT };
     /// Alt held, recorded as the left key.
     pub const ALT: Self = Self { bits: ALT_LEFT };
-    /// The Windows key held, recorded as the left key.
+    /// The platform meta key held, recorded as the left key.
     pub const META: Self = Self { bits: META_LEFT };
 
     /// Returns whether Control was held for the event.
@@ -54,13 +63,14 @@ impl ModifierState {
         self.bits & ALT_BITS != 0
     }
 
-    /// Returns whether the Windows key was held for the event.
+    /// Returns whether the platform meta key was held for the event.
     #[must_use]
     pub const fn meta(self) -> bool {
         self.bits & META_BITS != 0
     }
 
-    pub(super) const fn set_bits(self, mask: u8, pressed: bool) -> Self {
+    #[cfg(windows)]
+    pub(crate) const fn set_bits(self, mask: u8, pressed: bool) -> Self {
         let bits = if pressed {
             self.bits | mask
         } else {
@@ -69,7 +79,8 @@ impl ModifierState {
         Self { bits }
     }
 
-    pub(super) const fn with_wheel_message_flags(self, wparam: usize) -> Self {
+    #[cfg(windows)]
+    pub(crate) const fn with_wheel_message_flags(self, wparam: usize) -> Self {
         let flags = wparam & 0xffff;
         let mut state = self.set_bits(CONTROL_BITS | SHIFT_BITS, false);
         if flags & WHEEL_FLAG_CONTROL != 0 {
@@ -133,7 +144,7 @@ pub enum CompositionPhase {
 pub enum WindowEvent {
     /// The user requested that the window close.
     CloseRequested,
-    /// The HWND completed destruction.
+    /// The host window completed destruction.
     Destroyed,
     /// The window received keyboard focus.
     FocusGained,
@@ -241,4 +252,63 @@ pub enum WindowEvent {
         /// The bounded action request for the application to interpret.
         request: AccessibilityActionRequest,
     },
+}
+
+/// Maximum pending events retained for one native window.
+pub const MAX_WINDOW_EVENTS: usize = 1_024;
+
+/// Maximum UTF-16 code units retained for one native IME update.
+pub const MAX_COMPOSITION_UNITS: usize = 4_096;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window_accessibility::AccessibilityAction;
+
+    #[test]
+    fn portable_input_preserves_chords_and_signed_coordinates() {
+        let mut keys = ModifierState::CONTROL | ModifierState::SHIFT;
+        keys |= ModifierState::META;
+        assert!(keys.ctrl() && keys.shift() && keys.meta() && !keys.alt());
+        assert_eq!(
+            WindowEvent::PointerWheel {
+                x: -16_777_217,
+                y: 16_777_217,
+                delta_x: -240,
+                delta_y: 120,
+                modifiers: keys,
+            }
+            .clone(),
+            WindowEvent::PointerWheel {
+                x: -16_777_217,
+                y: 16_777_217,
+                delta_x: -240,
+                delta_y: 120,
+                modifiers: keys,
+            }
+        );
+        assert_eq!(MAX_WINDOW_EVENTS, 1024);
+        assert_eq!(MAX_COMPOSITION_UNITS, 4096);
+        let request = AccessibilityActionRequest {
+            target_node: 7,
+            action: AccessibilityAction::AdjustValue,
+            value: None,
+            delta: Some(-1),
+        };
+        assert_eq!(
+            WindowEvent::AccessibilityAction {
+                request: request.clone(),
+            },
+            WindowEvent::AccessibilityAction { request }
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reexports_preserve_type_identity() {
+        let event: crate::windows::window::WindowEvent = WindowEvent::FocusGained;
+        assert_eq!(event, WindowEvent::FocusGained);
+        let keys: crate::windows::window::ModifierState = ModifierState::SHIFT;
+        assert!(keys.shift());
+    }
 }
