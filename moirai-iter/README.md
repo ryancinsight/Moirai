@@ -15,6 +15,11 @@ cooperative reduction and `stream::Stage` for bounded execution. Choose
 `Stage::ordered` for time-dependent inputs. Use `map` on a Stage for local
 futures or `scoped` for borrowed CPU and blocking jobs.
 
+Use `pipeline::source` for overlapping indexed stages. Call `workers`
+before a parallel stage, choose `ordered` or `unordered`, and consume
+with `try_for_each`. The [design](https://github.com/ryancinsight/Moirai/blob/main/docs/stream-fold.md#indexed-pipeline)
+describes cancellation, progress and storage bounds.
+
 `map` and `filter` are synchronous adapters; `collect`, `reduce`, and `for_each`
 are `async` and must be awaited. Async-closure variants (`map_async`,
 `filter_async`, `for_each_async`) take a future-returning closure.

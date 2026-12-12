@@ -14,7 +14,10 @@ or fabricating execution.
 
 For [incremental streaming](docs/stream-fold.md), use moirai-stream for a
 portable synchronous or asynchronous fold. Use moirai-iter's Stage for
-bounded futures and scoped blocking or compute jobs.
+bounded futures and scoped blocking or compute jobs. The runtime exposes
+[ordered and unordered pipelines](docs/stream-fold.md#indexed-pipeline)
+through `moirai::pipeline::source` with independent worker and capacity
+limits, borrowing stages and a caller-thread sink.
 
 The facade crate publishes as **`moirai-runtime`** (the `moirai` registry name
 belongs to an unrelated project) and keeps the Rust library name `moirai`.
