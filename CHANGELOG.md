@@ -468,6 +468,9 @@ establish those runtime outcomes.
 
 ### Added
 
+- [minor] Select inline, scoped, local or scheduled execution with
+  `Stage::with` and `try_map`. Expose the stream module through the runtime
+  iter feature and add sender closure notification to moirai-utils.
 - [minor] Share allocation-free iterator and asynchronous folds in moirai-stream.
   Compose borrowed futures and scoped jobs with bounded moirai-iter stages.
 - [minor] Add indexed pipelines with scoped blocking and compute stages,
@@ -479,6 +482,9 @@ establish those runtime outcomes.
 
 - [patch] Run nested scoped work on the joining blocking worker to prevent
   same-pool circular waits through blocking or compute children.
+- [patch] Cancel pending distributed stream work on consumer drop.
+  An active poll may finish. Dropping the stream no longer leaves a
+  suspended item waiting indefinitely for an external event.
 - [patch] Measure caller-only fold allocations independently of concurrent
   test harness activity. Retain process-wide counts for worker-backed paths.
 - [patch] Run parallel map and filter batch terminals on scoped workers.

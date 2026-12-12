@@ -7,6 +7,8 @@
 mod context;
 #[path = "parallel_terminal_allocations/map.rs"]
 mod map;
+#[path = "parallel_terminal_allocations/policy.rs"]
+mod policy;
 #[path = "parallel_terminal_allocations/support.rs"]
 mod support;
 #[path = "parallel_terminal_allocations/terminal.rs"]

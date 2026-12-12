@@ -1,4 +1,6 @@
 //! Type-selected bounded execution over borrowed data.
+mod policy;
+pub use policy::{Inline, Local, Plan, Scheduled, Scoped};
 mod scoped;
 pub use scoped::StageError;
 
@@ -31,17 +33,21 @@ pub struct Stage<const ORDERED: bool> {
 impl Stage<true> {
     /// Preserve input order, counting completed results against the limit.
     pub const fn ordered(limit: NonZeroUsize) -> Self {
-        Self { limit }
+        Self::bounded(limit)
     }
 }
 impl Stage<false> {
     /// Emit as work completes, breaking simultaneous ties by delivery order.
     pub const fn completion(limit: NonZeroUsize) -> Self {
-        Self { limit }
+        Self::bounded(limit)
     }
 }
 
 impl<const ORDERED: bool> Stage<ORDERED> {
+    pub(super) const fn bounded(limit: NonZeroUsize) -> Self {
+        Self { limit }
+    }
+
     /// Map borrowed futures concurrently on the polling task. Admission
     /// is lazy and at most `limit` inputs await delivery at each stage.
     /// Dropping the stream cancels all retained futures. No job is detached.

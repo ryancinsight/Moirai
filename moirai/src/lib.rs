@@ -293,6 +293,7 @@ pub use moirai_iter::{
     IntoParallelIterator, IntoParallelRefIterator, MoiraiIterator, ParallelContext, ParallelExtend,
     ParallelIterator, PerformanceHistory, RangeParIter, VecParIter, VecRefParIter, async_range,
     moirai_iter, moirai_iter_async, moirai_iter_hybrid, moirai_iter_parallel, par_range, pipeline,
+    stream,
 };
 
 // Re-export GPU functionality
