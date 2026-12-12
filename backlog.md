@@ -5,9 +5,11 @@
 ## Bounded streaming [minor]
 
 - [x] [minor] Share incremental folds and bounded stages under [ADR 0092](docs/adr/0092-incremental-stream-fold.md).
-- [ ] [minor] Qualify explicit cancellation and per-stage worker controls for
-  [#819](https://github.com/ryancinsight/Moirai/issues/819). Keep the existing
-  AsyncIterator migration under ADR 0018.
+- [x] [minor] Qualify [indexed pipelines](docs/adr/0093-indexed-scoped-pipelines.md)
+  with scoped cancellation, independent worker limits and bounded ordering for
+  [#819](https://github.com/ryancinsight/Moirai/issues/819).
+- [x] [patch] Isolate caller-only [fold allocation checks](docs/stream-fold.md#verification).
+- [ ] [arch] Keep the separate AsyncIterator migration under ADR 0018.
 
 <a id="moirai-stable-qualification"></a>
 ## MOIRAI-STABLE-QUALIFICATION — moirai stable-release qualification [major] — todo

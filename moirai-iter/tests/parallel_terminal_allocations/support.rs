@@ -19,12 +19,22 @@ struct CountingAllocator;
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
 
+// Constant initialization and no destructor keep the allocator hook nonallocating.
+thread_local! {
+    static CALLER_ALLOCATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn record_allocation(bytes: usize) {
+    ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    ALLOCATED_BYTES.fetch_add(bytes, Ordering::Relaxed);
+    CALLER_ALLOCATIONS.with(|calls| calls.set(calls.get().wrapping_add(1)));
+}
+
 // SAFETY: every operation forwards its original pointer and layout to the
 // system allocator. Relaxed counters carry no synchronization obligation.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        ALLOCATED_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        record_allocation(layout.size());
         // SAFETY: the caller supplies the GlobalAlloc contract to this method.
         unsafe { System.alloc(layout) }
     }
@@ -35,15 +45,13 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        ALLOCATED_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        record_allocation(layout.size());
         // SAFETY: the caller supplies the GlobalAlloc contract to this method.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        ALLOCATED_BYTES.fetch_add(new_size, Ordering::Relaxed);
+        record_allocation(new_size);
         // SAFETY: pointer and layout are forwarded unchanged with new_size.
         unsafe { System.realloc(pointer, layout, new_size) }
     }
@@ -98,11 +106,20 @@ pub(crate) fn allocation_snapshot() -> (usize, usize) {
 }
 
 pub(crate) fn allocations_of<T>(operation: impl Fn() -> T) -> (T, usize) {
+    count_after_warmup(operation, || allocation_snapshot().0)
+}
+
+/// Only for drivers polled entirely on the terminal caller. Worker-backed
+/// paths must continue to use the process-wide ledger.
+pub(crate) fn caller_allocations_of<T>(operation: impl Fn() -> T) -> (T, usize) {
+    count_after_warmup(operation, || CALLER_ALLOCATIONS.get())
+}
+
+fn count_after_warmup<T>(operation: impl Fn() -> T, snapshot: impl Fn() -> usize) -> (T, usize) {
     let _warm = operation();
-    let (before, _) = allocation_snapshot();
+    let before = snapshot();
     let value = operation();
-    let (after, _) = allocation_snapshot();
-    (value, after.saturating_sub(before))
+    (value, snapshot().wrapping_sub(before))
 }
 
 pub(crate) fn warmed_allocation_ledger<T, R>(

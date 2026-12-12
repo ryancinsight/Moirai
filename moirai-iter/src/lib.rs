@@ -25,6 +25,7 @@ pub mod execution;
 pub mod facade;
 pub mod iter_ops;
 pub mod parallel;
+pub mod pipeline;
 pub mod prefetch;
 pub mod simd_iter;
 pub mod stream;

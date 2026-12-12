@@ -7,8 +7,25 @@ The [bounded stage design](docs/stream-fold.md) covers delivery, progress
 and memory limits. A one-worker blocking → compute → blocking scope timed
 out before the nested caller fix. A signal handshake exposed serialized
 equal-width stages before staggering. Both are regressions in stream_stage.
-Explicit cancellation tokens and general graph controls remain open in
-[#819](https://github.com/ryancinsight/Moirai/issues/819).
+[Indexed pipelines](docs/stream-fold.md#indexed-pipeline) implement the
+remaining [#819](https://github.com/ryancinsight/Moirai/issues/819)
+controls. A single compute worker previously waited indefinitely for
+a cancellation queued to itself. It now services late admissions. The
+pipeline tests also verify that both batch terminals dispatch to workers
+and rejected filter items return to the original typed pool.
+On Linux the warm cooperative fold reported four process allocations.
+A barrier regression reproduced cross-thread contamination (two calls
+for one on the caller). Both the regression and the 65,536-item fold
+passed 100 repetitions with caller accounting. All 15 allocation tests
+passed locally, including the two opt-in attribution runs.
+
+All 14 pipeline tests passed 30 consecutive runs, including 128 seeded graphs
+in each delivery mode per run. The initial full macOS run passed 1,492
+tests with nine skipped. Two IPC ownership fixtures failed during setup
+on both fc4facab and the pipeline branch. The fixtures are unchanged.
+The synthetic 700-slice run bounds admission at seven items. Actual
+DICOM loading belongs to downstream qualification. Channel exhaustion
+and cache adapters remain separate [#800](https://github.com/ryancinsight/Moirai/issues/800) work.
 
 ## PAL 0.12.1 registry verification
 

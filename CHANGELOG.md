@@ -470,11 +470,20 @@ establish those runtime outcomes.
 
 - [minor] Share allocation-free iterator and asynchronous folds in moirai-stream.
   Compose borrowed futures and scoped jobs with bounded moirai-iter stages.
+- [minor] Add indexed pipelines with scoped blocking and compute stages,
+  independent worker and capacity limits, ordered or completion delivery,
+  cancellation and caller-thread sinks. Nested workers can cooperate while
+  waiting on a caller-owned completion.
 
 ### Fixed
 
 - [patch] Run nested scoped work on the joining blocking worker to prevent
   same-pool circular waits through blocking or compute children.
+- [patch] Measure caller-only fold allocations independently of concurrent
+  test harness activity. Retain process-wide counts for worker-backed paths.
+- [patch] Run parallel map and filter batch terminals on scoped workers.
+  Reuse single-job registration storage and return rejected filter values
+  to the caller's pool before any consuming map.
 
 ### Changed
 

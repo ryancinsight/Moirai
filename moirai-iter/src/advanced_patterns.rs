@@ -1,4 +1,4 @@
-//! Advanced iterator patterns with unified memory management.
+//! Batch and channel iterator patterns. For a lazy indexed stage graph use [crate::pipeline].
 //!
 //! This module implements sophisticated iterator patterns that leverage
 //! the unified channel system for zero-copy operations and optimal
@@ -10,13 +10,9 @@
 /// which owns the per-target table).
 use moirai_utils::CACHE_LINE_SIZE;
 
-/// Default ring buffer capacity (power of 2)
-const DEFAULT_RING_BUFFER_CAPACITY: usize = 1024;
 use moirai_core::channel::{ChannelConfig, ChannelError, UnifiedReceiver, UnifiedSender};
-use moirai_core::memory::MemoryPool;
 
 use std::marker::PhantomData;
-use std::sync::Arc;
 
 /// Zero-copy iterator that operates directly on channel streams
 pub struct StreamingIterator<T> {
@@ -232,195 +228,8 @@ where
     }
 }
 
-/// Advanced pipeline builder for complex iterator compositions
-pub struct IteratorPipeline<T> {
-    source: Option<Vec<T>>,
-    channel_capacity: usize,
-    memory_pool: Option<Arc<MemoryPool<T>>>,
-}
-
-impl<T> IteratorPipeline<T> {
-    /// Create a new pipeline with a data source
-    pub fn from_vec(data: Vec<T>) -> Self {
-        Self {
-            source: Some(data),
-            channel_capacity: DEFAULT_RING_BUFFER_CAPACITY,
-            memory_pool: None,
-        }
-    }
-
-    /// Set channel capacity for pipeline stages
-    pub fn with_channel_capacity(mut self, capacity: usize) -> Self {
-        self.channel_capacity = capacity;
-        self
-    }
-
-    /// Enable memory pooling for the pipeline
-    pub fn with_memory_pool(mut self, pool: Arc<MemoryPool<T>>) -> Self {
-        self.memory_pool = Some(pool);
-        self
-    }
-
-    /// Add a map stage to the pipeline
-    pub fn map<F, R>(self, func: F) -> MappedPipeline<T, R, F>
-    where
-        F: Fn(T) -> R + Send + Sync + 'static,
-        T: Send + Sync + 'static,
-        R: Send + Sync + 'static,
-    {
-        MappedPipeline {
-            source: self.source.unwrap_or_default(),
-            stage: MapStage::new(func),
-            channel_capacity: self.channel_capacity,
-            memory_pool: self.memory_pool,
-        }
-    }
-
-    /// Add a filter stage to the pipeline
-    pub fn filter<F>(self, predicate: F) -> FilteredPipeline<T, F>
-    where
-        F: Fn(&T) -> bool + Send + Sync + 'static,
-        T: Send + Sync + 'static,
-    {
-        FilteredPipeline {
-            source: self.source.unwrap_or_default(),
-            stage: FilterStage::new(predicate),
-            channel_capacity: self.channel_capacity,
-            memory_pool: self.memory_pool,
-        }
-    }
-
-    /// Execute pipeline and collect results
-    pub fn collect(self) -> Vec<T> {
-        self.source.unwrap_or_default()
-    }
-}
-
-/// Mapped pipeline stage
-pub struct MappedPipeline<Input, Output, F> {
-    source: Vec<Input>,
-    stage: MapStage<F, Input, Output>,
-    channel_capacity: usize,
-    memory_pool: Option<Arc<MemoryPool<Input>>>,
-}
-
-impl<Input, Output, F> MappedPipeline<Input, Output, F>
-where
-    F: Fn(Input) -> Output + Send + Sync + 'static,
-    Input: Send + Sync + 'static,
-    Output: Send + Sync + 'static,
-{
-    /// Add another map stage
-    pub fn map<G, R>(self, func: G) -> MappedPipeline<Output, R, G>
-    where
-        G: Fn(Output) -> R + Send + Sync + 'static,
-        R: Send + 'static,
-    {
-        // Execute current stage first
-        let intermediate_results = self.stage.process_batch(self.source);
-
-        MappedPipeline {
-            source: intermediate_results,
-            stage: MapStage::new(func),
-            channel_capacity: self.channel_capacity,
-            memory_pool: self.memory_pool.map(|_| {
-                // Create new pool for different type
-                Arc::new(MemoryPool::new(256))
-            }),
-        }
-    }
-
-    /// Add a filter stage  
-    pub fn filter<G>(self, predicate: G) -> FilteredPipeline<Output, G>
-    where
-        G: Fn(&Output) -> bool + Send + Sync + 'static,
-    {
-        // Execute current stage first
-        let intermediate_results = self.stage.process_batch(self.source);
-
-        FilteredPipeline {
-            source: intermediate_results,
-            stage: FilterStage::new(predicate),
-            channel_capacity: self.channel_capacity,
-            memory_pool: None, // Reset pool for different operations
-        }
-    }
-
-    /// Execute pipeline and collect results
-    pub fn collect(self) -> Vec<Output> {
-        // Use memory pool if available for optimization hints
-        if let Some(_pool) = &self.memory_pool {
-            // In production, would use pool for allocations
-        }
-        self.stage.process_batch(self.source)
-    }
-
-    /// Execute pipeline with parallel processing
-    pub async fn collect_parallel(self) -> Vec<Output> {
-        // For simplicity, use sequential processing
-        // In a full implementation, this would use the thread pool
-        self.collect()
-    }
-}
-
-/// Filtered pipeline stage
-pub struct FilteredPipeline<T, F> {
-    source: Vec<T>,
-    stage: FilterStage<F, T>,
-    channel_capacity: usize,
-    memory_pool: Option<Arc<MemoryPool<T>>>,
-}
-
-impl<T, F> FilteredPipeline<T, F>
-where
-    F: Fn(&T) -> bool + Send + Sync + 'static,
-    T: Send + Sync + 'static,
-{
-    /// Add a map stage
-    pub fn map<G, R>(self, func: G) -> MappedPipeline<T, R, G>
-    where
-        G: Fn(T) -> R + Send + Sync + 'static,
-        R: Send + 'static,
-    {
-        // Execute current stage first
-        let intermediate_results = self.stage.process_batch(self.source);
-
-        MappedPipeline {
-            source: intermediate_results,
-            stage: MapStage::new(func),
-            channel_capacity: self.channel_capacity,
-            memory_pool: self.memory_pool,
-        }
-    }
-
-    /// Add another filter stage
-    pub fn filter<G>(self, predicate: G) -> FilteredPipeline<T, G>
-    where
-        G: Fn(&T) -> bool + Send + Sync + 'static,
-    {
-        // Execute current stage first
-        let intermediate_results = self.stage.process_batch(self.source);
-
-        FilteredPipeline {
-            source: intermediate_results,
-            stage: FilterStage::new(predicate),
-            channel_capacity: self.channel_capacity,
-            memory_pool: self.memory_pool,
-        }
-    }
-
-    /// Execute pipeline and collect results
-    pub fn collect(self) -> Vec<T> {
-        self.stage.process_batch(self.source)
-    }
-
-    /// Execute pipeline with parallel processing
-    pub async fn collect_parallel(self) -> Vec<T> {
-        // For simplicity, use sequential processing
-        // In a full implementation, this would use the thread pool
-        self.collect()
-    }
-}
+mod batch;
+pub use batch::{FilteredPipeline, IteratorPipeline, MappedPipeline};
 
 /// Cache-aware iterator for optimal memory access patterns
 pub struct CacheAwareIterator<T> {

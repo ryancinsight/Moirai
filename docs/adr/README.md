@@ -95,3 +95,4 @@
 | [0090](0090-ordered-map-output.md) | Ordered map output ownership | Accepted |
 | [0091](0091-native-double-click.md) | Report native pointer double-clicks | Accepted |
 | [0092](0092-incremental-stream-fold.md) | Incremental streaming folds and scoped stages | Accepted |
+| [0093](0093-indexed-scoped-pipelines.md) | Indexed scoped pipelines | Accepted |

@@ -50,6 +50,25 @@ where
         Ok(())
     }
 
+    /// Service one runnable job or wait for a caller-owned completion.
+    ///
+    /// The wait callback receives no deadline for an external caller. On
+    /// this pool's compute worker it must return within the supplied interval
+    /// to recheck the scheduler. A subsequent admission need not signal the
+    /// caller's condition variable. As in scope drain, only shared stealing
+    /// capabilities are used, never another thread's queue owner.
+    pub fn cooperate(&self, wait: impl FnOnce(Option<std::time::Duration>)) {
+        let Some(id) = self.scheduler.own_worker_id() else {
+            return wait(None);
+        };
+        let inner = &self.scheduler.inner;
+        if let Some(job) = next_shared_job(inner, id) {
+            execute_job(inner, id, job);
+        } else {
+            wait(Some(SCOPE_REPROBE));
+        }
+    }
+
     /// Schedule all jobs currently buffered in this scope.
     ///
     /// `ThreadScheduler::scope` calls this before waiting, so most callers do
@@ -58,18 +77,19 @@ where
     /// executes the second branch locally. The scope still waits for every
     /// flushed job before returning, so borrowed data cannot escape.
     pub fn flush(&self) -> ExecutorResult<()> {
-        let jobs = mem::take(&mut *self.jobs.borrow_mut());
-        if jobs.is_empty() {
-            return Ok(());
-        }
-
-        if jobs.len() == 1 {
-            let job = jobs
-                .into_iter()
-                .next()
-                .expect("single scoped job must exist");
+        // Single-job streaming flushes reuse the registration buffer.
+        // Release the borrow before admission, which can execute user code.
+        let mut pending = self.jobs.borrow_mut();
+        if pending.len() == 1 {
+            let job = pending.pop().expect("one registered job");
+            drop(pending);
             return self.schedule_single(job);
         }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let jobs = mem::take(&mut *pending);
+        drop(pending);
 
         let worker_count = self.scheduler.worker_count();
         let chunk_count = jobs.len().min(worker_count.max(1));
@@ -201,6 +221,9 @@ where
 /// finish-imminently case without an OS park round-trip; the timed park below
 /// then bounds idle-CPU while `complete_task` provides the real wakeup.
 const SCOPE_HELP_SPIN_LIMIT: usize = 64;
+
+/// Upper bound on sleep between worker probes for newly stealable work.
+const SCOPE_REPROBE: std::time::Duration = std::time::Duration::from_micros(50);
 
 impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
     ThreadScheduler<BLOCKING_QUEUE_CAPACITY, SPIN_LIMIT>
@@ -355,7 +378,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             if state.pending_tasks.load(Ordering::Acquire) != 0 {
                 let _ = state
                     .wait_signal
-                    .wait_timeout(guard, std::time::Duration::from_micros(50))
+                    .wait_timeout(guard, SCOPE_REPROBE)
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
             }
         }
