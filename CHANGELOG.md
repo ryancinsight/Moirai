@@ -466,6 +466,16 @@ establish those runtime outcomes.
 
 ## [Unreleased]
 
+### Added
+
+- [minor] Share allocation-free iterator and asynchronous folds in moirai-stream.
+  Compose borrowed futures and scoped jobs with bounded moirai-iter stages.
+
+### Fixed
+
+- [patch] Run nested scoped work on the joining blocking worker to prevent
+  same-pool circular waits through blocking or compute children.
+
 ### Changed
 
 - Moirai's async iterator adapters use its executor and retained stream buffers.

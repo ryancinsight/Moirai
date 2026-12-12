@@ -73,3 +73,38 @@ fn find_any_allocates_sublinearly_and_short_circuits() {
     assert_eq!(found, Some(&target));
     assert!(allocations <= ALLOCATION_BUDGET);
 }
+
+#[test]
+fn ordered_stream_drivers_preserve_state_without_item_allocations() {
+    use core::num::NonZeroUsize;
+    use moirai_iter::stream::Fold;
+    use tracing::info_span;
+    let trace = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::FULL)
+        .finish();
+    tracing::subscriber::with_default(trace, || {
+        let input = info_span!("arrange").in_scope(source);
+        let build = || {
+            Fold::new(0_u64, |sum: &mut u64, x: &u64| {
+                *sum += x;
+                Ok::<_, ()>(())
+            })
+        };
+        let (direct, streamed) = info_span!("act").in_scope(|| {
+            let direct = allocations_of(|| build().run(&input));
+            let streamed = allocations_of(|| {
+                futures::executor::block_on(build().consume(
+                    futures::stream::iter(&input),
+                    NonZeroUsize::new(128).expect("positive batch size"),
+                ))
+            });
+            (direct, streamed)
+        });
+        info_span!("assert").in_scope(|| {
+            let n = LEN as u64;
+            assert_eq!(direct, (Ok(n * (n - 1) / 2), 0));
+            assert_eq!(streamed, direct);
+        });
+    });
+}

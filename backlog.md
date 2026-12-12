@@ -2,6 +2,13 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Bounded streaming [minor]
+
+- [x] [minor] Share incremental folds and bounded stages under [ADR 0092](docs/adr/0092-incremental-stream-fold.md).
+- [ ] [minor] Qualify explicit cancellation and per-stage worker controls for
+  [#819](https://github.com/ryancinsight/Moirai/issues/819). Keep the existing
+  AsyncIterator migration under ADR 0018.
+
 <a id="moirai-stable-qualification"></a>
 ## MOIRAI-STABLE-QUALIFICATION — moirai stable-release qualification [major] — todo
 - priority: verification; milestone: M-async-io-transport; basis: `aae9ba6f0e8279a288df04d7958ee53578cb40eb`.

@@ -1,5 +1,15 @@
 # Moirai gap audit
 
+## Incremental streaming [minor]
+
+The portable fold shares its transition across iterator and Stream inputs.
+The [bounded stage design](docs/stream-fold.md) covers delivery, progress
+and memory limits. A one-worker blocking → compute → blocking scope timed
+out before the nested caller fix. A signal handshake exposed serialized
+equal-width stages before staggering. Both are regressions in stream_stage.
+Explicit cancellation tokens and general graph controls remain open in
+[#819](https://github.com/ryancinsight/Moirai/issues/819).
+
 ## PAL 0.12.1 registry verification
 
 The [dry run](https://github.com/ryancinsight/Moirai/actions/runs/48916563331)

@@ -1346,10 +1346,13 @@ dependencies = [
  "moirai-core",
  "moirai-executor",
  "moirai-scheduler",
+ "moirai-stream",
  "moirai-utils",
  "num_cpus",
  "proptest",
  "themis-topology",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -1471,6 +1474,17 @@ dependencies = [
  "num_cpus",
  "proptest",
  "static_assertions",
+]
+
+[[package]]
+name = "moirai-stream"
+version = "0.12.0"
+dependencies = [
+ "futures",
+ "futures-core",
+ "proptest",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

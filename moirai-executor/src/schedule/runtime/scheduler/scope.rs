@@ -111,6 +111,25 @@ where
     }
 
     fn schedule_job(&self, job: ScheduledJob, locality_hint: Option<usize>) -> ExecutorResult<()> {
+        // Blocking queues have one consumer and cannot steal while joining.
+        // A blocking worker waiting for a child queued to itself (or to
+        // another joining blocking worker) cannot progress. A compute
+        // child can itself join blocking work. Run all nested scoped
+        // jobs through the same completion boundary as a caller
+        // admission. Never apply this to a foreign scheduler's worker.
+        if self
+            .scheduler
+            .inner
+            .blocking_lane
+            .get()
+            .is_some_and(super::super::blocking::BlockingLane::is_current_worker)
+        {
+            if self.scheduler.inner.shutdown.load(Ordering::Acquire) {
+                return Err(ExecutorError::ShuttingDown);
+            }
+            let _ = job.execute(self.scheduler.caller_lane_id());
+            return Ok(());
+        }
         let mut job = Some(job);
         let admitted = self
             .scheduler

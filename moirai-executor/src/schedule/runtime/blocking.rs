@@ -155,10 +155,12 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize> BlockingLane<BLOCKING_QUEUE_CAPACITY>
             let thread_name = format!("{thread_name_prefix}-blocking-{lane_id}");
             let handle = match thread::Builder::new().name(thread_name).spawn(move || {
                 let _ = queue.thread.set(thread::current());
+                current_blocking_lane::set(lane_id);
                 while let Some(job) = queue.pop() {
                     let worker_id = inner.workers.len() + lane_id;
                     execute_blocking_job(&inner, worker_id, job);
                 }
+                current_blocking_lane::clear();
             }) {
                 Ok(handle) => handle,
                 Err(_) => {
@@ -208,13 +210,12 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize> BlockingLane<BLOCKING_QUEUE_CAPACITY>
     }
 
     pub(super) fn is_current_worker(&self) -> bool {
-        let current = thread::current().id();
-        self.queues.iter().any(|queue| {
-            queue
-                .thread
-                .get()
-                .is_some_and(|worker| worker.id() == current)
-        })
+        // Lane numbers are local to each pool. Check thread identity
+        // as well so a worker in another scheduler cannot impersonate us.
+        current_blocking_lane::get()
+            .and_then(|id| self.queues.get(id))
+            .and_then(|queue| queue.thread.get())
+            .is_some_and(|worker| worker.id() == thread::current().id())
     }
 }
 
@@ -222,6 +223,11 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize> Drop for BlockingLane<BLOCKING_QUEUE_
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+melinoe::thread_cached! {
+    /// Current blocking queue index, available only on blocking threads.
+    mod current_blocking_lane: usize;
 }
 
 fn next_lane_ticket() -> usize {

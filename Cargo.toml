@@ -10,6 +10,7 @@ members = [
     "moirai-pal",
     "moirai-webview",
     "moirai-iter",
+    "moirai-stream",
     "moirai-parallel",
     "moirai-crypto",
     "moirai-tls",
@@ -48,6 +49,7 @@ moirai-async = { path = "moirai-async", version = "0.12.1" }
 moirai-async-macros = { path = "moirai-async-macros", version = "0.12.0" }
 moirai-pal = { path = "moirai-pal", version = "0.12.1" }
 moirai-iter = { path = "moirai-iter", version = "0.12.0" }
+moirai-stream = { path = "moirai-stream", version = "0.12.0" }
 moirai-parallel = { path = "moirai-parallel", version = "0.12.0" }
 moirai-tls = { path = "moirai-tls", version = "0.12.2" }
 moirai-crypto = { path = "moirai-crypto", version = "0.12.2" }

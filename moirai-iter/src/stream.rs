@@ -1,3 +1,7 @@
+//! [Fold] reduces incrementally. [Stage::map] polls borrowed futures
+//! locally and [Stage::scoped] joins bounded scheduler jobs. The worker
+//! dispatch rules below apply to [ConcurrentStreamExt].
+//!
 //! Concurrent stream combinators dispatched to the unified hybrid scheduler.
 //!
 //! The caller expresses **how much concurrency the work warrants** via `limit`,
@@ -87,6 +91,9 @@ use futures_util::future::Either;
 use moirai_utils::oneshot;
 
 mod slots;
+mod stage;
+pub use moirai_stream::{Fold, try_fold_async};
+pub use stage::{Stage, StageError};
 
 pub(crate) use slots::{retained_buffered, retained_unordered};
 
