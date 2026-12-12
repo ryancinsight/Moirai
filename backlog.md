@@ -8,6 +8,7 @@
 - [x] [minor] Qualify [indexed pipelines](docs/adr/0093-indexed-scoped-pipelines.md)
   with scoped cancellation, independent worker limits and bounded ordering for
   [#819](https://github.com/ryancinsight/Moirai/issues/819).
+- [x] [patch] Isolate caller-only [fold allocation checks](docs/stream-fold.md#verification).
 - [ ] [arch] Keep the separate AsyncIterator migration under ADR 0018.
 
 <a id="moirai-stable-qualification"></a>

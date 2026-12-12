@@ -13,8 +13,14 @@ controls. A single compute worker previously waited indefinitely for
 a cancellation queued to itself. It now services late admissions. The
 pipeline tests also verify that both batch terminals dispatch to workers
 and rejected filter items return to the original typed pool.
-All 14 new tests passed 30 consecutive runs, including 128 seeded graphs
-in each delivery mode per run. The full local macOS run passed 1,492
+On Linux the warm cooperative fold reported four process allocations.
+A barrier regression reproduced cross-thread contamination (two calls
+for one on the caller). Both the regression and the 65,536-item fold
+passed 100 repetitions with caller accounting. All 15 allocation tests
+passed locally, including the two opt-in attribution runs.
+
+All 14 pipeline tests passed 30 consecutive runs, including 128 seeded graphs
+in each delivery mode per run. The initial full macOS run passed 1,492
 tests with nine skipped. Two IPC ownership fixtures failed during setup
 on both fc4facab and the pipeline branch. The fixtures are unchanged.
 The synthetic 700-slice run bounds admission at seven items. Actual

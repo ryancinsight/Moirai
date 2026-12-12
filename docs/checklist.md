@@ -9,6 +9,8 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
 - [x] [minor] Verify [streaming](stream-fold.md) with prefix, boundedness,
   cancellation, worker overlap, nested progress and allocation tests.
+- [x] [patch] Distinguish caller-only fold allocations from concurrent
+  allocations and retain process-wide worker accounting.
 - [x] [minor] Verify [indexed pipelines](stream-fold.md#indexed-pipeline) with
   stalled heads, single-worker cancellation, panic joins, per-stage bounds
   and full synthetic raster checks through the public graph.

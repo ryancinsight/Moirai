@@ -51,9 +51,12 @@ pool-specific thread identity check identify this case in constant time.
 Run the moirai-stream tests for prefix equivalence, pending steps, failure
 and cancellation. Run moirai-iter's stream_stage tests for bounded pulls,
 borrows, ordering, overlap and nested progress. Use nextest process isolation
-for parallel_terminal_allocations, which counts warm allocations across
-65,536 items. These counts cover the fold drivers, excluding stage storage,
-scheduler setup and allocations made by user code.
+for parallel_terminal_allocations. Both fold drivers run entirely on the
+caller, including the cooperative polls inside block_on. Count allocations
+on that thread after warmup across 65,536 items with an allocation-free
+step. A barrier test distinguishes a simultaneous background allocation
+from a caller allocation. Worker-backed terminals retain process-wide
+allocation and byte counts.
 
 ## Indexed pipeline
 

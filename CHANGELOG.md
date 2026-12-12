@@ -479,6 +479,8 @@ establish those runtime outcomes.
 
 - [patch] Run nested scoped work on the joining blocking worker to prevent
   same-pool circular waits through blocking or compute children.
+- [patch] Measure caller-only fold allocations independently of concurrent
+  test harness activity. Retain process-wide counts for worker-backed paths.
 - [patch] Run parallel map and filter batch terminals on scoped workers.
   Reuse single-job registration storage and return rejected filter values
   to the caller's pool before any consuming map.

@@ -1,4 +1,4 @@
-use super::support::{ALLOCATION_BUDGET, LEN, allocations_of, source};
+use super::support::{ALLOCATION_BUDGET, LEN, allocations_of, caller_allocations_of, source};
 use moirai_iter::parallel::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 
 #[test]
@@ -92,8 +92,8 @@ fn ordered_stream_drivers_preserve_state_without_item_allocations() {
             })
         };
         let (direct, streamed) = info_span!("act").in_scope(|| {
-            let direct = allocations_of(|| build().run(&input));
-            let streamed = allocations_of(|| {
+            let direct = caller_allocations_of(|| build().run(&input));
+            let streamed = caller_allocations_of(|| {
                 futures::executor::block_on(build().consume(
                     futures::stream::iter(&input),
                     NonZeroUsize::new(128).expect("positive batch size"),
@@ -105,6 +105,42 @@ fn ordered_stream_drivers_preserve_state_without_item_allocations() {
             let n = LEN as u64;
             assert_eq!(direct, (Ok(n * (n - 1) / 2), 0));
             assert_eq!(streamed, direct);
+        });
+    });
+}
+
+#[test]
+fn caller_counter_distinguishes_concurrent_allocations() {
+    use std::{hint::black_box, sync::Barrier, thread};
+    use tracing::info_span;
+    let trace = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::FULL)
+        .finish();
+    tracing::subscriber::with_default(trace, || {
+        let barrier = info_span!("arrange").in_scope(|| Barrier::new(2));
+        let before = super::support::allocation_snapshot().0;
+        let (value, calls) = info_span!("act").in_scope(|| {
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    for round in 1..=2 {
+                        barrier.wait();
+                        black_box(Box::new(black_box(round)));
+                        barrier.wait();
+                    }
+                });
+                caller_allocations_of(|| {
+                    barrier.wait();
+                    let local = black_box(Box::new(black_box(7)));
+                    barrier.wait();
+                    local
+                })
+            })
+        });
+        info_span!("assert").in_scope(|| {
+            assert_eq!(*value, 7);
+            assert!(super::support::allocation_snapshot().0 - before >= 4);
+            assert_eq!(calls, 1);
         });
     });
 }
