@@ -15,6 +15,12 @@ cooperative reduction and `stream::Stage` for bounded execution. Choose
 `Stage::ordered` for time-dependent inputs. Use `map` on a Stage for local
 futures or `scoped` for borrowed CPU and blocking jobs.
 
+For fallible item work, call `stage.with(policy).try_map(source, work)`.
+Use Inline or Scoped(SyncTask) on iterators and Local or Scheduled on
+streams. Scheduled polls owned futures on workers and requests cancellation
+on drop. The first delivered error retires the stage. See the
+[policy table](https://github.com/ryancinsight/Moirai/blob/main/docs/stream-fold.md#stage-policies).
+
 Use `pipeline::source` for overlapping indexed stages. Call `workers`
 before a parallel stage, choose `ordered` or `unordered`, and consume
 with `try_for_each`. The [design](https://github.com/ryancinsight/Moirai/blob/main/docs/stream-fold.md#indexed-pipeline)

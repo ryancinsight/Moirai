@@ -124,3 +124,61 @@ polynomial under varied capacities. A 700-slice synthetic raster uses
 512 × 512 unsigned samples per slice. For width W and slice i, column
 values i + j give a sum W²i + W²(W − 1)/2. The test limits outstanding
 slices to seven and checks every sum. It does not measure codec throughput.
+
+## Stage policies
+
+With the runtime's iter feature, import `moirai::stream`. The same API
+is available in `moirai_iter::stream`. Choose a nonzero capacity and
+`Stage::ordered` or `Stage::completion`, then call
+`stage.with(policy).try_map(source, work)`.
+
+| Policy | Input and result | Placement | Lifetime |
+| --- | --- | --- | --- |
+| Inline | Iterator | One item on the caller | Mutable borrowing mapper |
+| Scoped(SyncTask) or Scoped(BlockingTask) | Iterator | Joined window of worker jobs | Shared borrowing mapper |
+| Local | Stream | Futures on the consumer | Borrowing futures, including non-Send |
+| Scheduled | Stream | Futures on the hybrid executor | Send and static futures and outputs |
+
+The placement markers occupy no storage. Distinct input and output traits
+let the caller use native loops and awaits. The scheduled mapper constructs
+each future on the caller, so the source itself may borrow. Only the
+constructed future travels to a worker. Scheduled with one credit still
+dispatches. ConcurrentStreamExt retains inline execution at limits zero
+and one. Both distributed APIs use the same producer and retained slots.
+
+Each policy yields Result values. An item error is StageError::Item.
+StageError::Executor preserves an admission failure. The first delivered
+error retires the driver before returning the error, including when the
+caller retains it. Future polls can panic out of order. Both asynchronous
+policies retain the payload in its slot, release siblings and resume unwind
+at delivery. A panic constructing a future or pulling the source unwinds
+immediately. A scoped mapper panic still propagates after joining its
+window. Effects of previously started work are never rolled back.
+
+### Cancellation invariant
+
+For capacity K, admission consumes a slot until delivery. Both suspended
+and completed results count against K. Each scheduled item has a single
+result channel. The producer checks for receiver closure before polling.
+After Pending, it registers its waker under the same lock as close. If
+close wins, registration observes Closed. If registration wins, close
+takes that waker and wakes it after unlocking. A concurrent external wake
+can coalesce with this notification. The producer registration shares
+storage with the result because only an empty channel can register.
+
+Drop initiates cancellation without blocking. A poll already in progress
+can complete, and a queued worker may still need to run to drop its
+future. Active work must yield or return. Use scoped synchronous jobs
+when borrowed worker state must be joined before returning.
+
+### Reproducing the checks
+
+Run `cargo nextest run --locked -p moirai-iter -p moirai-runtime --test stream_policy`.
+The runtime property suite checks each source index and polynomial value
+for both orders. Worker cases exercise cancellation before registration,
+suspension without external progress, failure while retained and a later
+panic blocked by an earlier item. Run the parallel_terminal_allocations
+test binary under nextest for allocation and timing evidence. The local
+driver must use the same number of allocations for one full window and
+65,536 items. Worker costs include the scheduler and one channel per
+admission. Timing is observational and varies with host load.

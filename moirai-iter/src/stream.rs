@@ -1,3 +1,5 @@
+//! [Stage::with] selects [Inline], [Scoped], [Local] or [Scheduled] for
+//! fallible mapping. The first delivered error retires all remaining slots.
 //! [Fold] reduces incrementally. [Stage::map] polls borrowed futures
 //! locally and [Stage::scoped] joins bounded scheduler jobs. The worker
 //! dispatch rules below apply to [ConcurrentStreamExt].
@@ -26,7 +28,7 @@
 //! - [`concurrent_map_ordered`](ConcurrentStreamExt::concurrent_map_ordered)
 //!   yields in **input order** through retained bounded future slots — a slow
 //!   early item delays later-completed items, but order is preserved without a
-//!   heap task node per input.
+//!   separate reorder task per input.
 //!
 //! Only operations whose per-item work is heavy enough to outweigh a thread hop
 //! belong here. **Cheap, sequential operations — filtering on a simple
@@ -40,7 +42,8 @@
 //! - **Unified scheduler.** At `limit > 1` each item future is spawned on
 //!   [`moirai_executor::global()`] — the same work-stealing scheduler that backs
 //!   `spawn_async` and the parallel iterators. The result is handed back through
-//!   a one-shot channel ([`ScheduledItem`]) using a detached async spawn.
+//!   a one-shot channel ([`ScheduledItem`]). Dropping the receiver stops
+//!   subsequent work and wakes a suspended worker to release its future.
 //!   The consuming stream awaits that channel cooperatively.
 //! - **Bounded by construction.** `limit` caps in-flight item futures — the
 //!   central lesson from `parallel-stream`: stream fan-out must be bounded,
@@ -92,8 +95,9 @@ use moirai_utils::oneshot;
 
 mod slots;
 mod stage;
+mod worker;
 pub use moirai_stream::{Fold, try_fold_async};
-pub use stage::{Stage, StageError};
+pub use stage::{Inline, Local, Plan, Scheduled, Scoped, Stage, StageError};
 
 pub(crate) use slots::{retained_buffered, retained_unordered};
 
@@ -101,7 +105,7 @@ pub(crate) use slots::{retained_buffered, retained_unordered};
 ///
 /// Awaiting it is *cooperative*: it registers the task waker on a one-shot
 /// channel and yields the worker. The future stores only the channel receiver.
-#[must_use = "a ScheduledItem does nothing unless polled to completion"]
+#[must_use = "dropping a ScheduledItem requests cancellation"]
 pub struct ScheduledItem<R> {
     rx: oneshot::Receiver<R>,
 }
@@ -123,23 +127,18 @@ impl<R> Future for ScheduledItem<R> {
     }
 }
 
-/// Spawn `fut` on the global unified scheduler, yielding a [`ScheduledItem`] the
-/// consuming stream can await cooperatively.
-fn spawn_on_scheduler<Fut, R>(fut: Fut) -> ScheduledItem<R>
+/// The receiver is the cancellation handle. Admission and completion are
+/// separate so fallible stages can retain the original executor error.
+fn spawn_on_scheduler<Fut, R>(
+    fut: Fut,
+) -> (ScheduledItem<R>, Result<(), moirai_core::ExecutorError>)
 where
     Fut: Future<Output = R> + Send + 'static,
     R: Send + 'static,
 {
     let (tx, rx) = oneshot::channel();
-    // A rejected spawn drops the future and its sender, so the consumer
-    // observes cancellation through ScheduledItem::poll.
-    let _ = moirai_executor::global().spawn_async_detached(async move {
-        let output = fut.await;
-        // Ignored only when the consumer has already dropped the stream (no
-        // receiver wants the value).
-        let _ = tx.send(output);
-    });
-    ScheduledItem { rx }
+    let admission = moirai_executor::global().spawn_async_detached(worker::Publish::new(fut, tx));
+    (ScheduledItem { rx }, admission)
 }
 
 /// Pin the source and one in-flight future together, keeping the returned
@@ -154,9 +153,14 @@ where
     Box::pin(stream.then(f).fuse())
 }
 
-/// Produce each item future on the consumer and spawn it on the scheduler.
-/// The caller bounds dispatch through its retained buffering policy.
-fn dispatch_items<S, F, Fut, R>(stream: S, mut f: F) -> impl Stream<Item = ScheduledItem<R>> + Send
+/// The infallible API observes rejected admissions through a closed
+/// receiver in delivery order. Both modes reuse Stage's retained slots.
+#[inline]
+fn concurrent<const ORDERED: bool, S, F, Fut, R>(
+    stream: S,
+    limit: usize,
+    mut f: F,
+) -> impl Stream<Item = R> + Send
 where
     S: Stream + Send + 'static,
     S::Item: Send + 'static,
@@ -164,7 +168,14 @@ where
     Fut: Future<Output = R> + Send + 'static,
     R: Send + 'static,
 {
-    stream.map(move |item| spawn_on_scheduler(f(item)))
+    if limit <= 1 {
+        Either::Left(inline_items(stream, f))
+    } else {
+        let stage = Stage::<ORDERED>::bounded(
+            std::num::NonZeroUsize::new(limit).expect("limit exceeds one"),
+        );
+        Either::Right(stage.map(stream, move |item| spawn_on_scheduler(f(item)).0))
+    }
 }
 
 /// Concurrent [`Stream`] combinators dispatched through the unified hybrid
@@ -190,11 +201,7 @@ pub trait ConcurrentStreamExt: Stream + Sized {
         Fut: Future<Output = R> + Send + 'static,
         R: Send + 'static,
     {
-        if limit <= 1 {
-            Either::Left(inline_items(self, f))
-        } else {
-            Either::Right(retained_unordered(dispatch_items(self, f), limit))
-        }
+        concurrent::<false, _, _, _, _>(self, limit, f)
     }
 
     /// Map each item through the async `f`, keeping up to `limit` item futures
@@ -212,11 +219,7 @@ pub trait ConcurrentStreamExt: Stream + Sized {
         Fut: Future<Output = R> + Send + 'static,
         R: Send + 'static,
     {
-        if limit <= 1 {
-            Either::Left(inline_items(self, f))
-        } else {
-            Either::Right(retained_buffered(dispatch_items(self, f), limit))
-        }
+        concurrent::<true, _, _, _, _>(self, limit, f)
     }
 
     /// Run the async `f` for every item with up to `limit` futures in flight,

@@ -1349,6 +1349,7 @@ dependencies = [
  "moirai-stream",
  "moirai-utils",
  "num_cpus",
+ "pin-project-lite",
  "proptest",
  "themis-topology",
  "tracing",

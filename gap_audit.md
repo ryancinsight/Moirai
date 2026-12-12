@@ -1,5 +1,20 @@
 # Moirai gap audit
 
+## Stream stage policies [minor]
+
+On 49c08b39, two suspended worker futures outlived their dropped stream.
+The closure regression timed out without external input. The new one-shot
+registration wakes a pending producer, even if close races its first poll.
+A review regression also caught an out-of-order panic. The typed async
+driver now retires sibling slots before resuming the panic at delivery.
+
+All four policies matched an expanded polynomial over 128 generated
+inputs in both orders. Nine policy and allocation cases passed 100
+consecutive runs. The [execution contract](docs/stream-fold.md#stage-policies)
+allows an active poll to finish. Task retention after a nonreturning poll
+and effects already submitted to external systems remain outside that
+contract. Keep the AsyncIterator migration under ADR 0018.
+
 ## Incremental streaming [minor]
 
 The portable fold shares its transition across iterator and Stream inputs.
