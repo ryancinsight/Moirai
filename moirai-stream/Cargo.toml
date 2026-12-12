@@ -1,0 +1,21 @@
+[package]
+name = "moirai-stream"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Allocation-free fallible state transitions over iterators and asynchronous streams"
+
+[dependencies]
+futures-core = { version = "0.3", default-features = false }
+
+[dev-dependencies]
+futures = "0.3"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

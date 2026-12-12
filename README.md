@@ -12,6 +12,10 @@ are benchmark gates; the architecture target is a single scheduler hierarchy tha
 can grow into GPU, TPU, NPU, and server placement without duplicating algorithms
 or fabricating execution.
 
+For [incremental streaming](docs/stream-fold.md), use moirai-stream for a
+portable synchronous or asynchronous fold. Use moirai-iter's Stage for
+bounded futures and scoped blocking or compute jobs.
+
 The facade crate publishes as **`moirai-runtime`** (the `moirai` registry name
 belongs to an unrelated project) and keeps the Rust library name `moirai`.
 

@@ -10,6 +10,11 @@ concurrency library. One iterator type abstracts over three execution contexts:
 - **Async** — I/O-bound work through async/await.
 - **Hybrid** — mixed workloads, the default for `moirai_iter`.
 
+The incremental stream API on main exposes `stream::Fold` for direct or
+cooperative reduction and `stream::Stage` for bounded execution. Choose
+`Stage::ordered` for time-dependent inputs. Use `map` on a Stage for local
+futures or `scoped` for borrowed CPU and blocking jobs.
+
 `map` and `filter` are synchronous adapters; `collect`, `reduce`, and `for_each`
 are `async` and must be awaited. Async-closure variants (`map_async`,
 `filter_async`, `for_each_async`) take a future-returning closure.

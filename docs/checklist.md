@@ -7,6 +7,10 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
 **Target Version**: 0.12.0 workspace, including moirai-quic and moirai-webview
 
+- [x] [minor] Verify [streaming](stream-fold.md) with prefix, boundedness,
+  cancellation, worker overlap, nested progress and allocation tests.
+- [ ] [minor] Publish moirai-stream before the first moirai-iter release that depends on it.
+
 - [x] [minor] Integrate current main's 0.9.2 WebView fixes; classify pending native QUIC additions and the documented pre-1.0 UDP migration under workspace 0.10.0.
 - [patch] The private allocator edge accepts Mnemosyne-memory 0.10; public
   mnemosyne-memory-core 0.3 budget types and all Rust implementations remain unchanged.
