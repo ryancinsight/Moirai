@@ -54,12 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [patch] Accept EOF-delimited bodies at the exact response wire-byte limit.
   Headers, chunk delimiters and trailers count against the same limit.
 
-## moirai-pal 0.12.1, moirai-async 0.12.1, moirai-tls 0.12.2, and moirai-http 0.12.2 — Unreleased
+## moirai-async 0.12.1, moirai-tls 0.12.2, and moirai-http 0.12.2 — Unreleased
 
 ### Added
 
-- [patch] Native TCP supports vectored writes through the existing readiness
-  registration. Moirai async writers can drain borrowed slices with
+- [patch] Moirai async writers can drain borrowed slices with
   `write_all_vectored`, including partial writes across slice boundaries.
 
 ### Changed
@@ -104,6 +103,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Decode canonical Base64 into a fixed-size array without allocating.
   WebSocket upgrade validation uses the exact 16-byte decoder.
+
+## moirai-pal 0.12.1 — 2026-12-11
+
+### Added
+
+- [patch] Native TCP supports vectored writes through the existing readiness
+  registration. Portable window events and accessibility types are available
+  to native consumers without the Windows WebView feature.
+- [patch] The [registry archive](https://crates.io/crates/moirai-pal/0.12.1)
+  matches the [release revision](https://github.com/ryancinsight/Moirai/releases/tag/crate-moirai-pal-v0.12.1).
+  See the [package verification](gap_audit.md#pal-0121-registry-verification).
 
 ## moirai-crypto 0.12.1 — 2026-11-22
 

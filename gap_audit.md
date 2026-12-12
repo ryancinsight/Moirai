@@ -1,5 +1,21 @@
 # Moirai gap audit
 
+## PAL 0.12.1 registry verification
+
+The [dry run](https://github.com/ryancinsight/Moirai/actions/runs/48916563331)
+and [publication](https://github.com/ryancinsight/Moirai/actions/runs/48916784489)
+use `2bb509c30f803ed660b62a037b128c62ecf1a515`. The tag and packaged
+VCS record match. All 232 files in the downloaded archive match the local
+locked package byte for byte. The sparse index and consumer lock agree on
+SHA-256 `2e73a234a46a914da516ca0fa07744ae1f281b6a07853f01a0197c2722c98e1f`.
+
+All 146 PAL tests passed locally. The patch comparison with 0.12.0 passed
+223 applicable checks and skipped 30. An external consumer resolved only
+registry dependencies on Rust 1.95 with default features off, then used
+the same lock on Rust 1.97 with defaults. Both runs verified modifier bits
+and rejection of an invalid accessibility node ID. This release covers PAL
+alone. The Async, TLS and HTTP dependency order remains in the checklist.
+
 ## Incremental release baseline
 
 Reviewed [moirai-runtime 0.12.0](moirai/Cargo.toml) at [c24b7ad3e2c1](https://github.com/ryancinsight/moirai/tree/c24b7ad3e2c1a91918e7fb620c87be1947f67530). The exact version appears in the [registry](https://crates.io/crates/moirai-runtime/0.12.0).
