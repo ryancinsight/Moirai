@@ -24,7 +24,8 @@ fn native_bridge_preserves_field_identity_and_bounds_action_payloads() {
     let tree = info_span!("arrange").in_scope(|| {
         let mut root = AccessibilityNode::new(1, AccessibilityRole::Application, "Settings")
             .expect("valid root");
-        root.set_children(vec![7]).expect("valid child identity");
+        root.set_children(vec![7, 8, 9])
+            .expect("valid child identity");
         let mut field =
             AccessibilityNode::new(7, AccessibilityRole::TextInput, "Name").expect("valid field");
         field
@@ -32,7 +33,13 @@ fn native_bridge_preserves_field_identity_and_bounds_action_payloads() {
             .expect("valid initial value");
         field.set_focusable(true);
         field.add_action(AccessibilityAction::SetValue);
-        AccessibilityTree::from_nodes(1, 7, vec![root, field]).expect("valid connected tree")
+        let rate = AccessibilityNode::new(8, AccessibilityRole::Text, "Rate: 0.360 mL/hr")
+            .expect("static result");
+        let mut status = AccessibilityNode::new(9, AccessibilityRole::Text, "Status")
+            .expect("explicitly named result");
+        status.set_value(Some("完了".into())).expect("valid result");
+        AccessibilityTree::from_nodes(1, 7, vec![root, field, rate, status])
+            .expect("valid connected tree")
     });
     let request = |text: &str| ActionRequest {
         target_tree: TreeId::ROOT,
@@ -50,6 +57,10 @@ fn native_bridge_preserves_field_identity_and_bounds_action_payloads() {
     });
     let _check = info_span!("assert").entered();
     assert_eq!(update.focus, NodeId(7));
+    assert_eq!(update.nodes[2].1.role(), Role::Label);
+    assert_eq!(update.nodes[2].1.value(), Some("Rate: 0.360 mL/hr"));
+    assert_eq!(update.nodes[3].1.value(), Some("完了"));
+    assert_eq!(update.nodes[3].1.label(), Some("Status"));
     let (id, field) = &update.nodes[1];
     assert_eq!(id, &update.focus);
     assert_eq!(field.role(), Role::TextInput);

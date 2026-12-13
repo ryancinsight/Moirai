@@ -24,6 +24,10 @@ impl AccessibilityTree {
                 }
                 if let Some(value) = &source.value {
                     node.set_value(value.clone());
+                } else if source.role == AccessibilityRole::Text && !source.name.is_empty() {
+                    // AccessKit derives the platform name of a static label
+                    // from its value. PAL text nodes can carry only a name.
+                    node.set_value(source.name.clone());
                 }
                 if let Some(shortcut) = &source.keyboard_shortcut {
                     node.set_keyboard_shortcut(shortcut.clone());

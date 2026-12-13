@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conversion with macOS and Linux through the optional `desktop-accessibility`
   feature. Windows uses the same translation with its existing window provider.
 
+### Fixed
+
+- [patch] Expose static text to assistive clients that derive the displayed
+  label from its AccessKit value. Preserve explicit values.
+
 ## moirai-pal 0.12.2 — Unreleased
 
 ### Fixed
