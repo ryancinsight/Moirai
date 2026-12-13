@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use super::config::windows_error;
+use super::state::SharedWindowState;
 
 /// A private icon, never a shared class or stock handle.
 #[derive(Debug)]
@@ -31,8 +32,8 @@ impl Drop for OwnedIcon {
 
 /// Called on a new, hidden HWND. Both loads precede either assignment so a
 /// failed decode can never leave one installed handle pointing to freed data.
-/// The caller retains both handles through synchronous HWND destruction.
-pub(super) fn install(hwnd: HWND, module: HMODULE) -> io::Result<Option<[OwnedIcon; 2]>> {
+/// The callback state owns both handles through final HWND destruction.
+pub(super) fn install(hwnd: HWND, module: HMODULE, state: &SharedWindowState) -> io::Result<()> {
     // MAKEINTRESOURCEW(1) is an ordinal, never a dereferenceable address.
     let group = PCWSTR(std::ptr::without_provenance(1));
     // SAFETY: module is the process executable and both names are resource ordinals.
@@ -42,7 +43,7 @@ pub(super) fn install(hwnd: HWND, module: HMODULE) -> io::Result<Option<[OwnedIc
         return match error {
             ERROR_RESOURCE_DATA_NOT_FOUND
             | ERROR_RESOURCE_TYPE_NOT_FOUND
-            | ERROR_RESOURCE_NAME_NOT_FOUND => Ok(None),
+            | ERROR_RESOURCE_NAME_NOT_FOUND => Ok(()),
             other => Err(io::Error::from_raw_os_error(other.0 as i32)),
         };
     }
@@ -80,6 +81,12 @@ pub(super) fn install(hwnd: HWND, module: HMODULE) -> io::Result<Option<[OwnedIc
         Ok(OwnedIcon(HICON(handle.0)))
     };
     let icons = [load(SM_CXSMICON, SM_CYSMICON)?, load(SM_CXICON, SM_CYICON)?];
+    assign(hwnd, state, icons);
+    Ok(())
+}
+
+/// Called once per new window. Keep native calls outside the state borrow.
+pub(super) fn assign(hwnd: HWND, state: &SharedWindowState, icons: [OwnedIcon; 2]) {
     for (kind, icon) in [ICON_SMALL, ICON_BIG].into_iter().zip(&icons) {
         // SAFETY: the caller owns this fresh HWND. WM_SETICON borrows each
         // live handle until destruction. No prior application icon is installed.
@@ -92,5 +99,5 @@ pub(super) fn install(hwnd: HWND, module: HMODULE) -> io::Result<Option<[OwnedIc
             );
         }
     }
-    Ok(Some(icons))
+    state.with(|state| state.window_icons = Some(icons));
 }

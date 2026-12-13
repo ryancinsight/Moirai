@@ -12,6 +12,7 @@ use windows::Win32::Foundation::LPARAM;
 use super::config::{MAX_WINDOW_EVENTS, allocation_error};
 use super::event::{CompositionPhase, ModifierState, WindowEvent};
 use super::hotkey::MAX_PENDING_HOTKEY_PRESSES;
+use super::icon::OwnedIcon;
 use super::input::update_modifier;
 use super::menu_bar::MAX_PENDING_MENU_COMMANDS;
 use super::tray::{MAX_PENDING_TRAY_EVENTS, TrayEvent, decode_tray_event};
@@ -30,6 +31,8 @@ pub(super) struct WindowState {
     pub(super) menu_commands: VecDeque<u16>,
     pub(super) tray_events: VecDeque<TrayEvent>,
     pub(super) frame: Option<PresentedFrame>,
+    /// The HWND retains this state even if the owner's DestroyWindow fails.
+    pub(super) window_icons: Option<[OwnedIcon; 2]>,
     pending_high_surrogate: Option<u16>,
     pub(super) composition_active: bool,
     pub(super) modifiers: ModifierState,
@@ -63,6 +66,7 @@ impl WindowState {
             menu_commands,
             tray_events,
             frame: None,
+            window_icons: None,
             pending_high_surrogate: None,
             composition_active: false,
             modifiers: ModifierState::NONE,

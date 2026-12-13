@@ -237,6 +237,9 @@ pub(super) unsafe extern "system" fn window_proc(
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 // Release the caption and other default nonclient resources.
                 let result = DefWindowProcW(hwnd, message, wparam, lparam);
+                // The HWND no longer borrows these handles. Destroy them
+                // outside the state borrow, even if event observers survive.
+                drop(state.with(|state| state.window_icons.take()));
                 // The last message this window receives: return the count that
                 // WM_NCCREATE adopted. `state` is not used afterwards.
                 SharedWindowState::release_userdata(state);

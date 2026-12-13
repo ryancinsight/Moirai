@@ -60,7 +60,6 @@ pub struct NativeWindow {
     pub(super) visible: bool,
     pub(super) show_maximized: bool,
     pub(super) hotkeys: Vec<HotkeyId>,
-    window_icons: Option<[OwnedIcon; 2]>,
     pub(super) tray_icon: Option<OwnedIcon>,
     /// Owned by the window once attached; destroyed with it.
     pub(super) menu_bar: Option<HMENU>,
@@ -152,7 +151,6 @@ impl NativeWindow {
             visible: false,
             show_maximized: false,
             hotkeys: Vec::new(),
-            window_icons: None,
             tray_icon: None,
             menu_bar: None,
             menu_shape: Vec::new(),
@@ -161,7 +159,7 @@ impl NativeWindow {
         if let Some(placement) = config.placement() {
             window.set_placement(placement)?;
         }
-        window.window_icons = icon::install(hwnd, instance)?;
+        icon::install(hwnd, instance, &window.state)?;
         let resized = window.state.with(|state| {
             state
                 .events
@@ -381,7 +379,6 @@ impl NativeWindow {
             unsafe { DestroyWindow(self.hwnd) }.map_err(windows_error)?;
         }
         self.destroyed = true;
-        self.window_icons.take();
         Ok(())
     }
 }

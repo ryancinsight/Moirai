@@ -60,12 +60,16 @@ jobs:
         run: cargo check --locked -p moirai-pal --lib --no-default-features --features webview2
       - name: Lint every Windows PAL target
         run: cargo clippy --locked -p moirai-pal --all-targets --no-default-features --features webview2 -- -D warnings
-      - name: Check the unbranded window before display
-        run: >-
-          cargo nextest run --locked -p moirai-pal --lib
-          --no-default-features --features webview2
-          --config-file .config/nextest.toml --test-threads 1 --retries 0
-          --no-tests fail -E 'test(=windows::window::tests::icons::unbranded_window_has_no_synthetic_icons)'
+      - name: Check Windows icon selection and lifetime
+        shell: pwsh
+        run: |
+          foreach ($case in @(
+            'unbranded_window_has_no_synthetic_icons',
+            'native_destruction_releases_icons_even_with_a_live_state_observer'
+          )) {
+            cargo nextest run --locked -p moirai-pal --lib --no-default-features --features webview2 --config-file .config/nextest.toml --test-threads 1 --retries 0 --no-tests fail -E "test(=windows::window::tests::icons::$case)"
+            if ($LASTEXITCODE -ne 0) { throw "Windows icon test failed: $case" }
+          }
       - name: Run WebView2 policy and complete frame validation
         run: >-
           cargo nextest run --locked -p moirai-pal --lib
