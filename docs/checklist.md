@@ -7,6 +7,9 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
 **Target Version**: 0.12.0 workspace, including moirai-quic and moirai-webview
 
+- [x] [patch] Cross-check the PAL 0.12.2 Windows icon path and tests for x64 MSVC.
+- [ ] [patch] Run the unbranded HWND test and the Métis branded reopen scenario on Windows before releasing PAL 0.12.2.
+
 - [x] [minor] Verify [streaming](stream-fold.md) with prefix, boundedness,
   cancellation, worker overlap, nested progress and allocation tests.
 - [x] [patch] Distinguish caller-only fold allocations from concurrent

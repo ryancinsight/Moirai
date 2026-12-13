@@ -27,8 +27,8 @@ use super::config::{
 };
 use super::event::WindowEvent;
 use super::hotkey::HotkeyId;
+use super::icon::{self, OwnedIcon};
 use super::state::{SharedWindowState, WindowState};
-use super::tray::OwnedIcon;
 
 mod callback;
 mod capture;
@@ -102,15 +102,14 @@ impl NativeWindow {
     /// Creates a native window using the current thread's message queue.
     ///
     /// The configured Unicode title is available even while the window is hidden.
+    /// If the executable supplies icon group 1, the caption and switcher use
+    /// its images at the initial window DPI. Absence preserves system defaults.
     ///
     /// # Errors
-    /// Returns the native error when class registration or window creation
-    /// fails, or `InvalidInput` for invalid configuration.
+    /// Returns `InvalidInput` for invalid configuration or a native error if
+    /// class registration, window creation or icon decoding fails.
     pub fn new(config: &WindowConfig) -> io::Result<Self> {
         let mut window = Self::new_hidden(config)?;
-        if let Some(placement) = config.placement() {
-            window.set_placement(placement)?;
-        }
         if config.visibility() == WindowVisibility::Visible {
             window.show()?;
         }
@@ -144,7 +143,7 @@ impl NativeWindow {
             )
         }
         .map_err(windows_error)?;
-        let window = Self {
+        let mut window = Self {
             hwnd,
             dpi_context,
             state,
@@ -157,6 +156,10 @@ impl NativeWindow {
             menu_shape: Vec::new(),
             destroyed: false,
         };
+        if let Some(placement) = config.placement() {
+            window.set_placement(placement)?;
+        }
+        icon::install(hwnd, instance, &window.state)?;
         let resized = window.state.with(|state| {
             state
                 .events

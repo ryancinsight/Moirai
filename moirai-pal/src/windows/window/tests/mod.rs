@@ -3,6 +3,7 @@
 mod capture_reentry;
 mod destruction;
 mod global_hotkey;
+mod icons;
 mod key_message_encoding;
 mod menu_bar;
 mod native_window_input;

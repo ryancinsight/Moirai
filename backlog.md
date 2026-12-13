@@ -2,6 +2,11 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Win32 application icon [patch]
+
+- [x] [patch] Use executable artwork for both window sizes under [ADR 0049](docs/adr/0049-win32-window-provider.md).
+- [ ] [patch] Qualify the branded and unbranded HWND cases on Windows and verify the released PAL 0.12.2 consumer.
+
 ## Bounded streaming [minor]
 
 - [x] [minor] Share incremental folds and bounded stages under [ADR 0092](docs/adr/0092-incremental-stream-fold.md).

@@ -1,5 +1,19 @@
 # Moirai gap audit
 
+## Win32 application icon [patch]
+
+At `c910832b`, creating an HWND never supplied a caption or Alt+Tab icon.
+The provider now retains two private icon handles independently of the tray.
+The Windows MSVC Clippy run covers PAL with WebView2 and all test targets.
+All 146 no-default-feature PAL library tests pass on macOS. The Windows
+WebView2 workflow selects the unbranded and handle lifetime tests by exact
+name with zero matches treated as failure. It also runs placement regressions.
+Review identified premature handle release on a failed DestroyWindow.
+The HWND now owns both handles through default WM_NCDESTROY processing.
+Windows execution remains open. Check an unbranded window, then the Métis
+icon-bearing executable before first display and after reopen. Monitor
+changes after startup rely on Windows scaling.
+
 ## Stream stage policies [minor]
 
 On 49c08b39, two suspended worker futures outlived their dropped stream.

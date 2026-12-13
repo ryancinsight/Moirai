@@ -22,6 +22,11 @@ queue wait for event-driven hosts; waits beyond its 30-second bound are
 rejected. Each native window enters per-monitor-v2 DPI awareness for its
 thread-owned lifetime and restores the prior thread context on drop, so
 `WM_DPICHANGED` reports real monitor transitions when the host supplies them.
+An executable can link a Windows `RT_GROUP_ICON` resource with ordinal 1.
+Each native window and WebView2 parent loads the small caption and large
+switcher icons before first show. Selection uses the starting monitor DPI.
+An executable without this group keeps Windows defaults.
+
 Native IME start, preedit, commit and cancellation phases are returned as
 bounded UTF-8 snapshots.
 

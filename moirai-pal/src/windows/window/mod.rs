@@ -9,6 +9,7 @@ mod accessibility;
 mod config;
 use crate::window_event as event;
 mod hotkey;
+mod icon;
 mod input;
 mod menu_bar;
 mod native;
