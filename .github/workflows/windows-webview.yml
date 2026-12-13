@@ -60,12 +60,19 @@ jobs:
         run: cargo check --locked -p moirai-pal --lib --no-default-features --features webview2
       - name: Lint every Windows PAL target
         run: cargo clippy --locked -p moirai-pal --all-targets --no-default-features --features webview2 -- -D warnings
+      - name: Check the unbranded window before display
+        run: >-
+          cargo nextest run --locked -p moirai-pal --lib
+          --no-default-features --features webview2
+          --config-file .config/nextest.toml --test-threads 1 --retries 0
+          --no-tests fail -E 'test(=windows::window::tests::icons::unbranded_window_has_no_synthetic_icons)'
       - name: Run WebView2 policy and complete frame validation
         run: >-
           cargo nextest run --locked -p moirai-pal --lib
           --no-default-features --features webview2
           --config-file .config/nextest.toml --test-threads 1 --retries 0
-          --no-tests fail --no-fail-fast -E 'test(windows::webview::) | test(windows::window::tests::destruction::)'
+          --no-tests fail --no-fail-fast
+          -E 'test(windows::webview::) | test(windows::window::tests::destruction::) | test(windows::window::tests::window_placement::)'
       # Each nextest process owns its COM apartment and native message pump.
       # The two stress tests retain their real 100-host concurrent scenarios;
       # nextest runs those scenarios sequentially with a 60-second test limit.
