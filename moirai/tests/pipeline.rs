@@ -149,3 +149,71 @@ fn downstream_failure_keeps_source_position() {
         });
     });
 }
+
+#[test]
+fn three_stage_credit_and_resource_accounting_survives_sink_stop() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    struct Lease<'a>(&'a AtomicUsize, usize);
+    impl Drop for Lease<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, SeqCst);
+        }
+    }
+    traced(|| {
+        for cancel in [false, true] {
+            let live = AtomicUsize::new(0);
+            let sent = Cell::new(0);
+            let retired = Cell::new(0);
+            let stop = CancellationToken::new();
+            let [a, b, c] = [2, 5, 3].map(|x| NonZeroUsize::new(x).expect("positive"));
+            let input = (0..300).map(|i| {
+                sent.set(i + 1);
+                assert!(sent.get() - retired.get() <= a.get() + b.get() + c.get());
+                live.fetch_add(1, SeqCst);
+                Lease(&live, i)
+            });
+            let result = source(input)
+                .with_cancellation(&stop)
+                .workers(a)
+                .stage(BlockingTask, a, Ok::<_, usize>)
+                .workers(b)
+                .stage(SyncTask, b, |mut lease| {
+                    lease.1 *= 7;
+                    Ok(lease)
+                })
+                .workers(c)
+                .stage(SyncTask, c, |mut lease| {
+                    lease.1 += 1;
+                    Ok(lease)
+                })
+                .ordered()
+                .try_for_each(|(index, lease)| {
+                    assert_eq!(index, retired.get());
+                    assert_eq!(lease.1, index * 7 + 1);
+                    retired.set(index + 1);
+                    if index == 63 {
+                        if !cancel {
+                            return Err(index);
+                        }
+                        stop.cancel();
+                    }
+                    Ok(())
+                });
+            if cancel {
+                assert!(matches!(result, Err(PipelineError::Cancelled)));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(PipelineError::Item {
+                        index: 63,
+                        source: 63
+                    })
+                ));
+            }
+            assert!(stop.is_cancelled());
+            assert_eq!(retired.get(), 64);
+            assert!(sent.get() <= 73);
+            assert_eq!(live.load(SeqCst), 0);
+        }
+    });
+}
