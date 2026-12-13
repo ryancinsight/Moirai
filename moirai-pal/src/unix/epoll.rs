@@ -54,7 +54,7 @@ use std::os::unix::io::RawFd;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{WaitOutcome, classify_wait_error, remaining_wait};
+use super::wait::{WaitOutcome, classify_wait_error, remaining_wait};
 use crate::reactor::registration::{
     PlatformUpdateFailure, PolledEvent, RegistrationGeneration, RegistrationTable,
 };
