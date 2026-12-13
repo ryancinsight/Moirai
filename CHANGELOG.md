@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [minor] Preserve tab lists and individual tabs in the desktop accessibility
+  projection, including the selected state.
 - [minor] Share the validated native AccessKit projection and bounded action
   conversion with macOS and Linux through the optional `desktop-accessibility`
   feature. Windows uses the same translation with its existing window provider.

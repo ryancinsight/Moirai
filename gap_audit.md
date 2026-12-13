@@ -5,7 +5,7 @@
 On `60493ecb` the public projection test fails with E0599 outside Windows.
 The [adapter contract](moirai-pal/src/window_accessibility/design.md) keeps
 one projection. Run `cargo test -p moirai-pal --features desktop-accessibility
---test desktop_accessibility` to check static labels, explicit values, multibyte fields and invalid actions.
+--test desktop_accessibility` to check static labels, tabs, explicit values, multibyte fields and invalid actions.
 Application discovery and spoken output need separate consumer evidence.
 
 

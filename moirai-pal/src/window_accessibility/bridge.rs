@@ -96,6 +96,8 @@ fn accesskit_role(role: AccessibilityRole) -> Role {
         AccessibilityRole::Main => Role::Main,
         AccessibilityRole::Navigation => Role::Navigation,
         AccessibilityRole::Complementary => Role::Complementary,
+        AccessibilityRole::TabList => Role::TabList,
+        AccessibilityRole::Tab => Role::Tab,
         AccessibilityRole::Group => Role::Group,
         AccessibilityRole::Toolbar => Role::Toolbar,
         AccessibilityRole::Menu => Role::Menu,

@@ -24,7 +24,7 @@ fn native_bridge_preserves_field_identity_and_bounds_action_payloads() {
     let tree = info_span!("arrange").in_scope(|| {
         let mut root = AccessibilityNode::new(1, AccessibilityRole::Application, "Settings")
             .expect("valid root");
-        root.set_children(vec![7, 8, 9])
+        root.set_children(vec![7, 8, 9, 10])
             .expect("valid child identity");
         let mut field =
             AccessibilityNode::new(7, AccessibilityRole::TextInput, "Name").expect("valid field");
@@ -38,7 +38,12 @@ fn native_bridge_preserves_field_identity_and_bounds_action_payloads() {
         let mut status = AccessibilityNode::new(9, AccessibilityRole::Text, "Status")
             .expect("explicitly named result");
         status.set_value(Some("完了".into())).expect("valid result");
-        AccessibilityTree::from_nodes(1, 7, vec![root, field, rate, status])
+        let mut list =
+            AccessibilityNode::new(10, AccessibilityRole::TabList, "Pages").expect("tabs");
+        list.set_children(vec![11]).expect("page selectors");
+        let mut tab = AccessibilityNode::new(11, AccessibilityRole::Tab, "Details").expect("tab");
+        tab.set_selected(Some(true));
+        AccessibilityTree::from_nodes(1, 7, vec![root, field, rate, status, list, tab])
             .expect("valid connected tree")
     });
     let request = |text: &str| ActionRequest {
@@ -62,6 +67,9 @@ fn native_bridge_preserves_field_identity_and_bounds_action_payloads() {
     assert_eq!(update.nodes[2].1.value(), Some("Rate: 0.360 mL/hr"));
     assert_eq!(update.nodes[3].1.value(), Some("完了"));
     assert_eq!(update.nodes[3].1.label(), Some("Status"));
+    assert_eq!(update.nodes[4].1.role(), Role::TabList);
+    assert_eq!(update.nodes[5].1.role(), Role::Tab);
+    assert_eq!(update.nodes[5].1.is_selected(), Some(true));
     let (id, field) = &update.nodes[1];
     assert_eq!(id, &update.focus);
     assert_eq!(field.role(), Role::TextInput);
