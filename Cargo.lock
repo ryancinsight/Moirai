@@ -1295,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "criterion",
  "loom",
@@ -1334,7 +1334,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-iter"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "criterion",
  "futures",
@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-runtime"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "criterion",
  "fastrand",
@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-utils"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "criterion",
  "proptest",
