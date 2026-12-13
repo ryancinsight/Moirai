@@ -57,6 +57,7 @@ fn native_bridge_preserves_field_identity_and_bounds_action_payloads() {
     });
     let _check = info_span!("assert").entered();
     assert_eq!(update.focus, NodeId(7));
+    assert_eq!(update.nodes[0].1.role(), Role::Window);
     assert_eq!(update.nodes[2].1.role(), Role::Label);
     assert_eq!(update.nodes[2].1.value(), Some("Rate: 0.360 mL/hr"));
     assert_eq!(update.nodes[3].1.value(), Some("完了"));

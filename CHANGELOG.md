@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - [patch] Expose static text to assistive clients that derive the displayed
   label from its AccessKit value. Preserve explicit values.
+- [patch] Project a window's top-level application as an AccessKit window
+  so that AT-SPI can report frame activation to assistive clients.
 
 ## moirai-pal 0.12.2 — Unreleased
 

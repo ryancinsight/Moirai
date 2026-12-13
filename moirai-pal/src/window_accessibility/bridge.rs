@@ -15,7 +15,16 @@ impl AccessibilityTree {
             .nodes
             .iter()
             .map(|source| {
-                let mut node = Node::new(accesskit_role(source.role));
+                // Each adapter represents one window. AT-SPI provides the
+                // application above it and only emits window activation for
+                // the top-level window. Nested applications stay embedded.
+                let role =
+                    if source.id == self.root && source.role == AccessibilityRole::Application {
+                        Role::Window
+                    } else {
+                        accesskit_role(source.role)
+                    };
+                let mut node = Node::new(role);
                 if !source.name.is_empty() {
                     node.set_label(source.name.clone());
                 }
