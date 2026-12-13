@@ -15,11 +15,10 @@ use windows::Win32::UI::Shell::{
     NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT, NINF_KEY, NOTIFY_ICON_MESSAGE,
     NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIcon, DestroyIcon, HICON, WM_APP, WM_CONTEXTMENU,
-};
+use windows::Win32::UI::WindowsAndMessaging::{CreateIcon, WM_APP, WM_CONTEXTMENU};
 
 use super::config::{allocation_error, windows_error};
+use super::icon::OwnedIcon;
 use super::native::NativeWindow;
 
 /// Icon edge lengths the notification area accepts, in pixels.
@@ -122,18 +121,6 @@ impl TrayIconImage {
         let icon = unsafe { CreateIcon(None, edge, edge, 1, 32, mask.as_ptr(), colour.as_ptr()) }
             .map_err(windows_error)?;
         Ok(OwnedIcon(icon))
-    }
-}
-
-/// An icon handle destroyed when dropped.
-#[derive(Debug)]
-pub(super) struct OwnedIcon(HICON);
-
-impl Drop for OwnedIcon {
-    fn drop(&mut self) {
-        // SAFETY: the handle came from CreateIcon and is dropped once, after
-        // the shell no longer displays it.
-        let _ = unsafe { DestroyIcon(self.0) };
     }
 }
 

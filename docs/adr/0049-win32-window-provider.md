@@ -41,6 +41,14 @@ after the capture was lost mid-drag takes it back. The request returns early
 when this window already owns the capture, because `SetCapture` would send
 `WM_CAPTURECHANGED` to the window itself.
 
+Revision 2026-12-12. The provider reads optional executable icon group 1
+after placement, before first show. It loads both sizes at the window DPI
+before sending either [WM_SETICON](https://learn.microsoft.com/windows/win32/winmsg/wm-seticon).
+Per-window private handles avoid shared-size caching and class-global state.
+The owning window keeps them until destruction. Missing artwork preserves
+the system default. Invalid declared artwork fails creation. The native
+and WebView2 paths share this construction and require no new handle API.
+
 Driver: MOI-WINDOW-WIN32-2026-09-08 (delivered; see repository history),
 [Metis desktop](../../metis/backlog.md#METIS-DESKTOP-001)
 
