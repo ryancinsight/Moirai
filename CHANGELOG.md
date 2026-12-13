@@ -5,6 +5,14 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-pal 0.13.0 — Unreleased
+
+### Added
+
+- [minor] Share the validated native AccessKit projection and bounded action
+  conversion with macOS and Linux through the optional `desktop-accessibility`
+  feature. Windows uses the same translation with its existing window provider.
+
 ## moirai-pal 0.12.2 — Unreleased
 
 ### Fixed

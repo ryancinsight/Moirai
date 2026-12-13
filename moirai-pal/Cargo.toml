@@ -1,6 +1,6 @@
 [package]
 name = "moirai-pal"
-version = "0.12.2"
+version = "0.13.0"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -22,6 +22,9 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 # Non-blocking socket creation for `AsyncTcpStream::connect`: std offers only
 # the blocking `TcpStream::connect`.
 socket2.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+accesskit = { version = "0.25", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -168,6 +171,7 @@ name = "webview_bridge_fixture"
 crate-type = ["cdylib"]
 
 [features]
+desktop-accessibility = ["dep:accesskit"]
 default = ["parallel", "mnemosyne-memory"]
 parallel = []
 mnemosyne-memory = []

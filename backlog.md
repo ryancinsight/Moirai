@@ -2,6 +2,12 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Native accessibility [minor]
+
+- [x] [minor] Export [the PAL translation](moirai-pal/src/window_accessibility/design.md)
+  for desktop window hosts without exposing private node state.
+- [ ] [minor] Verify installed assistive technology with the consuming desktop hosts.
+
 ## Win32 application icon [patch]
 
 - [x] [patch] Use executable artwork for both window sizes under [ADR 0049](docs/adr/0049-win32-window-provider.md).

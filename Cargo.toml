@@ -47,7 +47,7 @@ moirai-transport = { path = "moirai-transport", version = "0.12.0" }
 moirai-sync = { path = "moirai-sync", version = "0.12.0" }
 moirai-async = { path = "moirai-async", version = "0.12.1" }
 moirai-async-macros = { path = "moirai-async-macros", version = "0.12.0" }
-moirai-pal = { path = "moirai-pal", version = "0.12.2" }
+moirai-pal = { path = "moirai-pal", version = "0.13.0" }
 moirai-iter = { path = "moirai-iter", version = "0.12.0" }
 moirai-stream = { path = "moirai-stream", version = "0.12.0" }
 moirai-parallel = { path = "moirai-parallel", version = "0.12.0" }

@@ -1,5 +1,14 @@
 # Moirai gap audit
 
+## Desktop accessibility [minor]
+
+On `60493ecb` the public projection test fails with E0599 outside Windows.
+The [adapter contract](moirai-pal/src/window_accessibility/design.md) keeps
+one projection. Run `cargo test -p moirai-pal --features desktop-accessibility
+--test desktop_accessibility` to check a multibyte field and invalid actions.
+Application discovery and spoken output need separate consumer evidence.
+
+
 ## Win32 application icon [patch]
 
 At `c910832b`, creating an HWND never supplied a caption or Alt+Tab icon.

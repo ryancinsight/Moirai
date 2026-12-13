@@ -1,7 +1,13 @@
 //! Validated, host-neutral accessibility semantics for native windows.
 
-#[cfg(windows)]
-use accesskit::{Action, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+#[cfg(any(
+    windows,
+    all(
+        feature = "desktop-accessibility",
+        any(target_os = "macos", target_os = "linux")
+    )
+))]
+mod bridge;
 use std::collections::{HashMap, HashSet};
 use std::io;
 
@@ -286,102 +292,6 @@ impl AccessibilityTree {
             ));
         }
         Ok(())
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn to_accesskit(&self) -> TreeUpdate {
-        let nodes = self
-            .nodes
-            .iter()
-            .map(|source| {
-                let mut node = Node::new(accesskit_role(source.role));
-                if !source.name.is_empty() {
-                    node.set_label(source.name.clone());
-                }
-                if let Some(description) = &source.description {
-                    node.set_description(description.clone());
-                }
-                if let Some(value) = &source.value {
-                    node.set_value(value.clone());
-                }
-                if let Some(shortcut) = &source.keyboard_shortcut {
-                    node.set_keyboard_shortcut(shortcut.clone());
-                }
-                if !source.children.is_empty() {
-                    node.set_children(
-                        source
-                            .children
-                            .iter()
-                            .copied()
-                            .map(NodeId::from)
-                            .collect::<Vec<_>>(),
-                    );
-                }
-                if source.hidden {
-                    node.set_hidden();
-                }
-                if source.disabled {
-                    node.set_disabled();
-                }
-                if source.focusable {
-                    node.add_action(Action::Focus);
-                }
-                if let Some(expanded) = source.expanded {
-                    node.set_expanded(expanded);
-                }
-                if let Some(selected) = source.selected {
-                    node.set_selected(selected);
-                }
-                if let Some(checked) = source.checked {
-                    node.set_toggled(checked.into());
-                }
-                for action in &source.actions {
-                    node.add_action(accesskit_action(*action));
-                }
-                (NodeId::from(source.id), node)
-            })
-            .collect();
-        TreeUpdate {
-            nodes,
-            tree: Some(TreeInfo::new(NodeId::from(self.root))),
-            tree_id: TreeId::ROOT,
-            focus: NodeId::from(self.focus),
-        }
-    }
-}
-
-#[cfg(windows)]
-fn accesskit_role(role: AccessibilityRole) -> Role {
-    match role {
-        AccessibilityRole::Application => Role::Application,
-        AccessibilityRole::Main => Role::Main,
-        AccessibilityRole::Navigation => Role::Navigation,
-        AccessibilityRole::Complementary => Role::Complementary,
-        AccessibilityRole::Group => Role::Group,
-        AccessibilityRole::Toolbar => Role::Toolbar,
-        AccessibilityRole::Menu => Role::Menu,
-        AccessibilityRole::MenuItem => Role::MenuItem,
-        AccessibilityRole::Button => Role::Button,
-        AccessibilityRole::Text => Role::Label,
-        AccessibilityRole::TextInput => Role::TextInput,
-        AccessibilityRole::CheckBox => Role::CheckBox,
-        AccessibilityRole::Radio => Role::RadioButton,
-        AccessibilityRole::Slider => Role::Slider,
-        AccessibilityRole::ComboBox => Role::ComboBox,
-        AccessibilityRole::Dialog => Role::Dialog,
-        AccessibilityRole::Status => Role::Status,
-        AccessibilityRole::Table => Role::Table,
-    }
-}
-
-#[cfg(windows)]
-pub(crate) fn accesskit_action(action: AccessibilityAction) -> Action {
-    match action {
-        AccessibilityAction::Activate | AccessibilityAction::Toggle => Action::Click,
-        AccessibilityAction::Focus => Action::Focus,
-        AccessibilityAction::SetValue => Action::ReplaceSelectedText,
-        AccessibilityAction::AdjustValue => Action::Increment,
-        AccessibilityAction::Open => Action::Expand,
     }
 }
 

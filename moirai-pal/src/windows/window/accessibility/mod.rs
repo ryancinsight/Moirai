@@ -11,8 +11,6 @@ use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 pub(crate) const ACCESSIBILITY_WAKE_MESSAGE: u32 = WM_APP + 0x36;
 
 pub use adapter::WindowsAccessibilityAdapter;
-#[cfg(test)]
-pub(crate) use adapter::action_request;
 pub use contract::{
     AccessibilityAction, AccessibilityActionRequest, AccessibilityNode, AccessibilityRole,
     AccessibilityTree, MAX_ACCESSIBILITY_ACTIONS, MAX_ACCESSIBILITY_NODES,

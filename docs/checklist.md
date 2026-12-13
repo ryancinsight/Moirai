@@ -7,6 +7,9 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
 **Target Version**: 0.12.0 workspace, including moirai-quic and moirai-webview
 
+- [x] [minor] PAL 0.13.0 shares AccessKit identities, text values and action bounds.
+- [ ] [minor] Coordinate PAL 0.13.0 with downstream consumers before publication.
+
 - [x] [patch] Cross-check the PAL 0.12.2 Windows icon path and tests for x64 MSVC.
 - [ ] [patch] Run the unbranded HWND test and the Métis branded reopen scenario on Windows before releasing PAL 0.12.2.
 
