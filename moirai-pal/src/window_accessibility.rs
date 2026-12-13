@@ -30,10 +30,6 @@ pub enum AccessibilityRole {
     Navigation,
     /// A complementary region such as a sidebar.
     Complementary,
-    /// A list of page selectors with one active tab.
-    TabList,
-    /// A selector for an individual page.
-    Tab,
     /// A generic grouping container.
     Group,
     /// A command toolbar or title bar.
@@ -62,6 +58,10 @@ pub enum AccessibilityRole {
     Status,
     /// A table or grid surface.
     Table,
+    /// A list of page selectors with one active tab.
+    TabList,
+    /// A selector for an individual page.
+    Tab,
 }
 
 /// Action admitted by one native accessibility node.

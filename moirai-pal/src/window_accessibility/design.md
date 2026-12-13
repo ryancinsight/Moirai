@@ -13,6 +13,11 @@ text and mismatched action data before enqueueing. Focus, enabled state and
 application-specific value constraints still belong to the live application.
 Windows retains its HWND queue. Other hosts supply their own bounded wakeup.
 
+Map an application root to the window owned by this adapter. Keep nested
+applications embedded. Static labels supply their own display value unless
+the source provided an explicit value. Distinct tabs under a tab list carry
+their selected state. Append new roles to preserve existing discriminants.
+
 The public integration test uses a multibyte field, byte-limit and over-limit
 requests, and invalid targets. Installed clients separately exercise native
 discovery and actions. A successful conversion cannot establish speech.
