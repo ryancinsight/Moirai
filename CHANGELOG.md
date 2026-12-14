@@ -19,6 +19,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in its unreleased 0.12.1. The workspace and fuzz locks move to the
   Mnemosyne, Themis and Melinoe Git tips.
 
+## moirai-utils 0.12.1 and moirai-iter 0.12.1 — Unreleased
+
+### Added
+
+- [patch] Version the additions that main already carries: `moirai_utils::oneshot`
+  (which `moirai-async` 0.12.1 now re-exports) and `moirai_iter::pipeline`
+  (which `moirai-runtime`'s default `iter` feature re-exports). Both were
+  merged without a version bump, so `moirai-async` 0.12.1 and
+  `moirai-runtime` 0.12.1 could not build against utils and iter 0.12.0
+  from crates.io. cargo-semver-checks finds no breaking change in either.
+  The workspace requirements move to `^0.12.1`, and so do the core, executor
+  and scheduler requirements: iter 0.12.1 calls executor 0.12.1's
+  `SchedulerScope::cooperate` and `HybridExecutor::spawn_async_detached`, so a
+  published `^0.12.0` would have let it resolve against an executor without them.
+
 ## moirai-pal 0.12.2 — Unreleased
 
 ### Fixed
