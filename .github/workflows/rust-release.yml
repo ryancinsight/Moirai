@@ -98,5 +98,15 @@ jobs:
     with:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
-      # The three approved 0.12.0 archives are indexed. A new cohort needs release review.
-      cohort-json: '{}'
+      # Mnemosyne Memory 0.11 cohort: core, scheduler, executor and runtime
+      # require it, executor requires PAL 0.12.2 and runtime requires async
+      # 0.12.1, so those two publish with them.
+      cohort-json: >-
+        {
+          "moirai-core":"0.12.1",
+          "moirai-pal":"0.12.2",
+          "moirai-scheduler":"0.12.1",
+          "moirai-executor":"0.12.1",
+          "moirai-async":"0.12.1",
+          "moirai-runtime":"0.12.1"
+        }
