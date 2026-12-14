@@ -690,7 +690,7 @@ dependencies = [
 [[package]]
 name = "mnemosyne-arena"
 version = "0.8.0"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#b0732fbf430403fd19a960077161a0556b07a4f1"
 dependencies = [
  "libc",
  "mnemosyne-backend",
@@ -701,7 +701,7 @@ dependencies = [
 [[package]]
 name = "mnemosyne-backend"
 version = "0.6.0"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#b0732fbf430403fd19a960077161a0556b07a4f1"
 dependencies = [
  "mnemosyne-memory-core",
 ]
@@ -709,12 +709,12 @@ dependencies = [
 [[package]]
 name = "mnemosyne-build-util"
 version = "0.2.1"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#b0732fbf430403fd19a960077161a0556b07a4f1"
 
 [[package]]
 name = "mnemosyne-decay"
 version = "0.4.0"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#b0732fbf430403fd19a960077161a0556b07a4f1"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -724,7 +724,7 @@ dependencies = [
 [[package]]
 name = "mnemosyne-local"
 version = "0.8.0"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#b0732fbf430403fd19a960077161a0556b07a4f1"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -739,7 +739,7 @@ dependencies = [
 [[package]]
 name = "mnemosyne-memory"
 version = "0.11.0"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#b0732fbf430403fd19a960077161a0556b07a4f1"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -751,13 +751,13 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.3.0"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
+version = "0.3.1"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#b0732fbf430403fd19a960077161a0556b07a4f1"
 
 [[package]]
 name = "mnemosyne-prof"
 version = "0.2.1"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#b0732fbf430403fd19a960077161a0556b07a4f1"
 dependencies = [
  "backtrace",
  "mnemosyne-build-util",
