@@ -670,7 +670,7 @@ dependencies = [
 [[package]]
 name = "melinoe"
 version = "0.10.2"
-source = "git+https://github.com/ryancinsight/melinoe.git#002c7b841440120e21c447cc3435b200aa21a0ac"
+source = "git+https://github.com/ryancinsight/melinoe.git#02ffe88aec81ebdf9fd5cbff26730bf080e0643d"
 
 [[package]]
 name = "memchr"
@@ -689,11 +689,10 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.7.1"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#946af714edf8e90d2b48bdcaa2215270f8207436"
+version = "0.8.0"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
 dependencies = [
  "libc",
- "loom",
  "mnemosyne-backend",
  "mnemosyne-memory-core",
  "themis-topology",
@@ -702,7 +701,7 @@ dependencies = [
 [[package]]
 name = "mnemosyne-backend"
 version = "0.6.0"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#946af714edf8e90d2b48bdcaa2215270f8207436"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
 dependencies = [
  "mnemosyne-memory-core",
 ]
@@ -710,12 +709,12 @@ dependencies = [
 [[package]]
 name = "mnemosyne-build-util"
 version = "0.2.1"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#946af714edf8e90d2b48bdcaa2215270f8207436"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
 
 [[package]]
 name = "mnemosyne-decay"
-version = "0.3.3"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#946af714edf8e90d2b48bdcaa2215270f8207436"
+version = "0.4.0"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -724,8 +723,8 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-local"
-version = "0.7.0"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#946af714edf8e90d2b48bdcaa2215270f8207436"
+version = "0.8.0"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -739,8 +738,8 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.10.1"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#946af714edf8e90d2b48bdcaa2215270f8207436"
+version = "0.11.0"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -753,15 +752,12 @@ dependencies = [
 [[package]]
 name = "mnemosyne-memory-core"
 version = "0.3.0"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#946af714edf8e90d2b48bdcaa2215270f8207436"
-dependencies = [
- "loom",
-]
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
 
 [[package]]
 name = "mnemosyne-prof"
 version = "0.2.1"
-source = "git+https://github.com/ryancinsight/Mnemosyne.git#946af714edf8e90d2b48bdcaa2215270f8207436"
+source = "git+https://github.com/ryancinsight/Mnemosyne.git#2e3e632c4ed3068b8ed91e05c27ac795c4506179"
 dependencies = [
  "backtrace",
  "mnemosyne-build-util",
@@ -794,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "bytemuck",
  "libc",
@@ -825,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "melinoe",
  "mnemosyne-memory",
@@ -879,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "loom",
  "mnemosyne-memory",
@@ -1375,8 +1371,8 @@ dependencies = [
 
 [[package]]
 name = "themis-topology"
-version = "0.11.5"
-source = "git+https://github.com/ryancinsight/themis#db7c831168eba93744fd1497fd7feee4b9980c7b"
+version = "0.11.6"
+source = "git+https://github.com/ryancinsight/themis#4e1633c88ffd2f66361955fbfb97fef5c1dd8f4e"
 dependencies = [
  "libc",
  "melinoe",

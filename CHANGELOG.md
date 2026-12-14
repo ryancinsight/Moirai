@@ -5,6 +5,20 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-core 0.12.1, moirai-scheduler 0.12.1, moirai-executor 0.12.1, and moirai-runtime 0.12.1 — Unreleased
+
+### Changed
+
+- [patch] Require mnemosyne-memory 0.11.0 through the canonical Mnemosyne Git
+  source. Its tip moved to 0.11.0, so a fresh resolution of the 0.10
+  requirement failed for every crate that takes Moirai from Git. The 0.11
+  breaking changes (Eunomia 0.13 scratch types, Arena 0.8 segment-pool
+  identity) do not reach Moirai: the `eunomia` feature stays off and the
+  allocator calls remain private, so no source changes. The public GPU budget
+  stays on mnemosyne-memory-core 0.3. `moirai-async`'s dev-dependency follows
+  in its unreleased 0.12.1. The workspace and fuzz locks move to the
+  Mnemosyne, Themis and Melinoe Git tips.
+
 ## moirai-pal 0.12.2 — Unreleased
 
 ### Fixed
