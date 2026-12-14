@@ -426,6 +426,16 @@ pub struct AccessibilityActionRequest {
 mod tests {
     use super::*;
 
+    /// The kind and message of a rejected construction.
+    fn rejection<T: std::fmt::Debug>(result: io::Result<T>) -> (io::ErrorKind, String) {
+        let error = result.expect_err("construction must be rejected");
+        (error.kind(), error.to_string())
+    }
+
+    fn invalid(message: &str) -> (io::ErrorKind, String) {
+        (io::ErrorKind::InvalidInput, message.to_owned())
+    }
+
     #[test]
     fn portable_accessibility_tree_validates_focus_and_membership() {
         let mut root =
@@ -435,23 +445,38 @@ mod tests {
             AccessibilityNode::new(2, AccessibilityRole::Button, "Open").expect("child");
         child.set_focusable(true);
         child.add_action(AccessibilityAction::Activate);
-        let tree = AccessibilityTree::from_nodes(1, 2, vec![root.clone(), child.clone()]);
-        assert!(tree.is_ok());
-        assert!(AccessibilityTree::from_nodes(1, 2, vec![root.clone()]).is_err());
+        let tree = AccessibilityTree::from_nodes(1, 2, vec![root.clone(), child.clone()])
+            .expect("connected tree with a focusable child");
+        assert_eq!(tree.root, 1);
+        assert_eq!(tree.focus, 2);
+        assert_eq!(tree.nodes, [root.clone(), child.clone()]);
+        assert_eq!(tree.nodes[0].children, [2]);
+        assert!(tree.nodes[1].focusable);
+        assert_eq!(tree.nodes[1].actions, [AccessibilityAction::Activate]);
+        assert_eq!(
+            rejection(AccessibilityTree::from_nodes(1, 2, vec![root.clone()])),
+            invalid("accessibility focus node is missing")
+        );
         child.set_hidden(true);
-        assert!(AccessibilityTree::from_nodes(1, 2, vec![root, child]).is_err());
+        assert_eq!(
+            rejection(AccessibilityTree::from_nodes(1, 2, vec![root, child])),
+            invalid("hidden or disabled accessibility nodes cannot expose focus or actions")
+        );
     }
 
     #[test]
     fn portable_accessibility_rejects_invalid_identity_and_oversized_text() {
-        assert!(AccessibilityNode::new(0, AccessibilityRole::Button, "Open").is_err());
-        assert!(
-            AccessibilityNode::new(
+        assert_eq!(
+            rejection(AccessibilityNode::new(0, AccessibilityRole::Button, "Open")),
+            invalid("accessibility node identities must be nonzero")
+        );
+        assert_eq!(
+            rejection(AccessibilityNode::new(
                 1,
                 AccessibilityRole::Text,
                 "x".repeat(MAX_ACCESSIBILITY_TEXT_BYTES + 1),
-            )
-            .is_err()
+            )),
+            invalid("accessibility text exceeds its byte bound")
         );
     }
 }

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{WaitOutcome, classify_wait_error, remaining_wait};
+use super::wait::{WaitOutcome, classify_wait_error, remaining_wait};
 use crate::reactor::kqueue_transition::{
     FilterChange, InterestFilter, InterestTransition, ReceiptErrorDisposition,
     classify_receipt_error, transition_interest,
@@ -186,7 +186,7 @@ impl KqueueReactor {
                 io::Error::other("kqueue polling cannot re-enter on the same thread")
             })?;
             // A caught signal interrupts the wait with `EINTR` (see
-            // `super::{remaining_wait, retry_interrupted}`): retry with the
+            // `super::wait::{remaining_wait, classify_wait_error}`): retry with the
             // remaining budget so a signal never surfaces as a terminal
             // driver failure.
             let start = Instant::now();

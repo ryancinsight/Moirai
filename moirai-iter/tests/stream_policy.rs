@@ -340,7 +340,12 @@ fn mapper_construction_panic_retires_the_driver() {
         let panic = info_span!("act")
             .in_scope(|| catch_unwind(AssertUnwindSafe(|| stage.next().now_or_never())));
         info_span!("assert").in_scope(|| {
-            assert!(panic.is_err());
+            let payload = panic.expect_err("mapper construction panic");
+            let message = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied());
+            assert_eq!(message, Some("mapper construction"));
             assert!(matches!(stage.next().now_or_never(), Some(None)));
             block_on(gate.cancellation());
         });
