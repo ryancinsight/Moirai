@@ -99,10 +99,13 @@ jobs:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
       # Mnemosyne Memory 0.11 cohort: core, scheduler, executor and runtime
-      # require it, executor requires PAL 0.12.2 and runtime requires async
-      # 0.12.1, so those two publish with them.
+      # require it. Executor requires PAL 0.12.2, runtime requires async
+      # 0.12.1 and iter 0.12.1, and async requires utils 0.12.1 (oneshot), so
+      # those publish with them.
       cohort-json: >-
         {
+          "moirai-utils":"0.12.1",
+          "moirai-iter":"0.12.1",
           "moirai-core":"0.12.1",
           "moirai-pal":"0.12.2",
           "moirai-scheduler":"0.12.1",
