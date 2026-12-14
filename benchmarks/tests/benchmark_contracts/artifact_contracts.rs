@@ -252,12 +252,40 @@ fn version_artifacts_are_synchronized_for_current_target() {
         .expect("workspace manifest must declare [workspace.package] version")
         .to_string();
 
+    // Members may carry their own patch versions (core 0.12.1 under a 0.12.0
+    // workspace), so a path requirement agrees when it accepts the member's
+    // version and stays in the workspace's compatible series: a workspace move
+    // to 0.13 that leaves a `0.12` requirement behind still fails here, and so
+    // does a requirement newer than the member it names.
+    let workspace_series = caret_series(&workspace_version);
     for crate_name in ["moirai-core", "moirai-executor", "moirai-iter"] {
-        let expected =
-            format!("{crate_name} = {{ path = \"{crate_name}\", version = \"{workspace_version}\" }}");
+        let prefix = format!("{crate_name} = {{ path = \"{crate_name}\", version = \"");
+        let requirement = manifest
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_else(|| panic!("workspace must declare {prefix}<version>\" }}"));
+        let member_manifest = read_benchmark(&format!("../{crate_name}/Cargo.toml"));
+        let member_version = member_manifest
+            .lines()
+            .find_map(|line| line.strip_prefix("version = \""))
+            .and_then(|rest| rest.split('"').next())
+            .map_or_else(|| workspace_version.clone(), str::to_string);
+        assert_eq!(
+            caret_series(requirement),
+            workspace_series,
+            "{crate_name} path requirement {requirement} must stay in the workspace's \
+             {workspace_version} compatible series"
+        );
+        assert_eq!(
+            caret_series(&member_version),
+            workspace_series,
+            "{crate_name} {member_version} must stay in the workspace's \
+             {workspace_version} compatible series"
+        );
         assert!(
-            manifest.contains(&expected),
-            "workspace path dependency must carry the workspace version: expected {expected}"
+            semver_triple(requirement) <= semver_triple(&member_version),
+            "{crate_name} path requirement {requirement} must accept its member version {member_version}"
         );
     }
 
@@ -457,4 +485,21 @@ fn result_handle_diagnostics_separates_slot_and_scheduler_costs() {
             "result-handle diagnostic benchmark must contain {required}"
         );
     }
+}
+
+/// `major.minor.patch` of a plain version or caret requirement.
+fn semver_triple(version: &str) -> (u64, u64, u64) {
+    let mut parts = version.split('.').map(|part| {
+        part.parse::<u64>()
+            .unwrap_or_else(|_| panic!("{version} must be a plain major.minor.patch version"))
+    });
+    let mut next = || parts.next().unwrap_or(0);
+    (next(), next(), next())
+}
+
+/// The leading components that a caret requirement holds fixed: the major
+/// version from 1.0, and `0.minor` before it.
+fn caret_series(version: &str) -> (u64, u64) {
+    let (major, minor, _) = semver_triple(version);
+    if major == 0 { (0, minor) } else { (major, 0) }
 }
