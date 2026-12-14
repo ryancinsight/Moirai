@@ -61,12 +61,12 @@ jobs:
   semver:
     name: SemVer gate (release)
     needs: release-package
-    uses: ryancinsight/atlas/.github/workflows/semver-gate.yml@0227830912a12dbae0ff62b3f16575899fc9087e
+    uses: ryancinsight/atlas/.github/workflows/semver-gate.yml@7d51d14243fab1bc36b681d3ac3250756df26658
     with:
       release-gate: true
       package: ${{ needs.release-package.outputs.package }}
       rust-toolchain: 1.97.0
-      atlas-ref: 0227830912a12dbae0ff62b3f16575899fc9087e
+      atlas-ref: 7d51d14243fab1bc36b681d3ac3250756df26658
     permissions:
       contents: read
 
@@ -91,7 +91,7 @@ jobs:
   # and schedules. The shared planner verifies registry dependencies first.
   publish-pending:
     if: github.event_name == 'push' || github.event_name == 'schedule'
-    uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@1bf5e7456114e89c4f53eee3d26bb11cb045e6df
+    uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@7d51d14243fab1bc36b681d3ac3250756df26658
     permissions:
       contents: write # release tags for the published versions
       id-token: write # OIDC trusted publishing; no stored registry token.
