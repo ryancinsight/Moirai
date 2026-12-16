@@ -67,6 +67,7 @@ fn test_wait_group_misuse_panic_does_not_poison_future_calls() {
         wg.add(1);
         wg.done();
         wg.wait();
+        let _ = format!("{wg:?}");
     })) {
         Ok(()) => {}
         Err(payload) => {
@@ -77,7 +78,7 @@ fn test_wait_group_misuse_panic_does_not_poison_future_calls() {
                 .unwrap_or_else(|| "<non-string panic payload>".to_string());
             panic!(
                 "WaitGroup must stay usable after a caught misuse panic, \
-                 but a later add/done/wait panicked: {msg}"
+                 but a later add/done/wait/Debug panicked: {msg}"
             );
         }
     }

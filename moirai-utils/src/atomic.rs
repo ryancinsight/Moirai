@@ -162,4 +162,16 @@ mod tests {
         assert_eq!(prev, 42);
         assert_eq!(counter.get(), 0);
     }
+
+    #[test]
+    fn compare_and_swap_succeeds_exactly_when_the_stored_value_matches() {
+        let counter = AtomicCounter::with_initial(5);
+
+        assert_eq!(counter.compare_and_swap(5, 5), (5, true));
+        assert_eq!(counter.get(), 5);
+        assert_eq!(counter.compare_and_swap(5, 9), (5, true));
+        assert_eq!(counter.get(), 9);
+        assert_eq!(counter.compare_and_swap(5, 1), (9, false));
+        assert_eq!(counter.get(), 9);
+    }
 }
