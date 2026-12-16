@@ -40,6 +40,34 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  pal-readiness-draft:
+    name: PAL readiness draft (${{ matrix.os }})
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Rust 1.97.0
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.97.0
+          components: rustfmt,clippy
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc
+        with:
+          cache-on-failure: false
+      - name: Run PAL network regressions
+        run: cargo test --locked -p moirai-pal --lib net::
+      - name: Run PAL reactor regressions
+        run: cargo test --locked -p moirai-pal --lib reactor::
+
   workflow-lint:
     name: Workflow analyzers
     uses: ryancinsight/atlas/.github/workflows/workflow-lint.yml@f019a0e2f51d0f4f0ed90496392a0a160cebce17

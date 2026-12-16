@@ -6,7 +6,7 @@ use std::fmt;
 use std::io;
 use std::sync::{Arc, Mutex, atomic::Ordering};
 
-use super::core::{FdInfo, FdKey, IoReactor};
+use super::core::{RegisteredFd, FdKey, IoReactor};
 
 #[derive(Debug)]
 struct RetainedDriverFailure(Arc<io::Error>);
@@ -39,7 +39,7 @@ impl DriverFailureState {
         &self,
         error: io::Error,
         running: &std::sync::atomic::AtomicBool,
-        registered_fds: &Mutex<HashMap<FdKey, FdInfo>>,
+        registered_fds: &Mutex<HashMap<FdKey, RegisteredFd>>,
         cleanup_platform_state: impl FnOnce(),
     ) -> io::Error {
         let mut fds = registered_fds
@@ -108,8 +108,7 @@ impl IoReactor {
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .clear();
-                #[cfg(any(unix, windows))]
-                self.waiter_cancellations.clear_all();
+
             })
     }
 

@@ -5,7 +5,7 @@
 use std::io::{self, IoSlice};
 use std::net::{Shutdown, SocketAddr};
 use std::net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::task::Poll;
 use std::{future::poll_fn, task::Context};
 
@@ -86,13 +86,25 @@ fn poll_ready_op<T>(
         }
         Err(ref error) if error.kind() == io::ErrorKind::WouldBlock => {
             let registration = IoReactor::with_current(|reactor| {
-                reactor.map(|reactor| register_readiness(reactor, &owner, interest, cx))
+                reactor.map(|reactor| {
+                    if let Some(token) = waiter.as_ref()
+                        && token.is_bound_to(reactor)
+                        && token.refresh(cx.waker())?
+                    {
+                        return Ok(None);
+                    }
+                    // A retired token cannot cancel a subsequently issued id.
+                    // Migration retires the previous reactor's registration.
+                    waiter.take();
+                    register_readiness(reactor, &owner, interest, cx).map(Some)
+                })
             });
             match registration {
-                Some(Ok(registration)) => {
+                Some(Ok(Some(registration))) => {
                     *waiter = Some(registration);
                     Poll::Pending
                 }
+                Some(Ok(None)) => Poll::Pending,
                 Some(Err(error)) => {
                     waiter.take();
                     Poll::Ready(Err(error))
@@ -325,7 +337,6 @@ impl AsyncTcpListener {
 
 /// Non-blocking UDP socket driven by the fd-readiness reactor.
 pub struct AsyncUdpSocket {
-    readiness: [OnceLock<Arc<datagram::ReadyGroup>>; 2],
     inner: Arc<std::net::UdpSocket>,
 }
 
@@ -361,12 +372,7 @@ impl AsyncUdpSocket {
     pub fn from_std(inner: std::net::UdpSocket) -> io::Result<Self> {
         inner.set_nonblocking(true)?;
         let inner = Arc::new(inner);
-        Ok(Self {
-            // Legacy UDP operations allocate no readiness fan-out state. Only
-            // clients of the shared poller API initialize these owned groups.
-            readiness: [OnceLock::new(), OnceLock::new()],
-            inner,
-        })
+        Ok(Self { inner })
     }
 
     /// Borrow the native socket for batched datagram I/O and ancillary metadata.
@@ -380,11 +386,7 @@ impl AsyncUdpSocket {
     /// one waiter preserves its siblings; dropping the last retires the
     /// registration before closing the descriptor.
     pub fn writable(&self) -> UdpReady {
-        datagram::ReadyGroup::subscribe(
-            self.readiness[1].get_or_init(|| {
-                datagram::ReadyGroup::new(Arc::clone(&self.inner), Interest::WRITABLE)
-            }),
-        )
+        UdpReady::new(Arc::clone(&self.inner), Interest::WRITABLE)
     }
 
     /// Create a poller for caller-supplied nonblocking receive operations.
@@ -392,11 +394,7 @@ impl AsyncUdpSocket {
     /// This admits batched reads without losing source address, ECN or local
     /// destination metadata. The closure must return `WouldBlock` when drained.
     pub fn recv_poller(&self) -> UdpIoPoller {
-        UdpIoPoller::new(datagram::ReadyGroup::subscribe(
-            self.readiness[0].get_or_init(|| {
-                datagram::ReadyGroup::new(Arc::clone(&self.inner), Interest::READABLE)
-            }),
-        ))
+        UdpIoPoller::new(UdpReady::new(Arc::clone(&self.inner), Interest::READABLE))
     }
 
     /// Send one datagram to `target`, awaiting readiness.
