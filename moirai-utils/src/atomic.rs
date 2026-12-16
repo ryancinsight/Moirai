@@ -84,10 +84,14 @@ impl AtomicCounter {
 
     /// Compare and swap the counter value.
     /// Returns the previous value and whether the swap was successful.
+    ///
+    /// Uses the strong `compare_exchange`, not the weak form: a weak exchange
+    /// may fail spuriously even when the current value equals `current`, and
+    /// this method has no retry loop to absorb that.
     pub fn compare_and_swap(&self, current: usize, new: usize) -> (usize, bool) {
         match self
             .value
-            .compare_exchange_weak(current, new, Ordering::Relaxed, Ordering::Relaxed)
+            .compare_exchange(current, new, Ordering::Relaxed, Ordering::Relaxed)
         {
             Ok(prev) => (prev, true),
             Err(prev) => (prev, false),
@@ -157,5 +161,17 @@ mod tests {
         let prev = counter.reset();
         assert_eq!(prev, 42);
         assert_eq!(counter.get(), 0);
+    }
+
+    #[test]
+    fn compare_and_swap_succeeds_exactly_when_the_stored_value_matches() {
+        let counter = AtomicCounter::with_initial(5);
+
+        assert_eq!(counter.compare_and_swap(5, 5), (5, true));
+        assert_eq!(counter.get(), 5);
+        assert_eq!(counter.compare_and_swap(5, 9), (5, true));
+        assert_eq!(counter.get(), 9);
+        assert_eq!(counter.compare_and_swap(5, 1), (9, false));
+        assert_eq!(counter.get(), 9);
     }
 }

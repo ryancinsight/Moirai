@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in its unreleased 0.12.1. The workspace and fuzz locks move to the
   Mnemosyne, Themis and Melinoe Git tips.
 
+## moirai-sync 0.12.0 — Unreleased
+
+### Fixed
+
+- [patch] `WaitGroup::add`, `done`, `wait`, and its `Debug` impl recover a
+  poisoned `Mutex` after a misuse panic (an extra `done()` or a counter
+  overflow). The counter is left unchanged, and later calls keep working,
+  matching the rest of the workspace.
+
 ## moirai-utils 0.12.1 and moirai-iter 0.12.1 — Unreleased
 
 ### Added
@@ -33,6 +42,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and scheduler requirements: iter 0.12.1 calls executor 0.12.1's
   `SchedulerScope::cooperate` and `HybridExecutor::spawn_async_detached`, so a
   published `^0.12.0` would have let it resolve against an executor without them.
+
+### Fixed
+
+- [patch] `AtomicCounter::compare_and_swap` uses the strong
+  `compare_exchange`. The weak form can report a failed swap when the stored
+  value already equals `current`, and this method does not retry.
 
 ## moirai-pal 0.12.2 — Unreleased
 
