@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use moirai_core::{
     error::{ExecutorError, ExecutorResult, TaskError},
@@ -104,9 +105,7 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
                 spawn_time: metadata.created_at,
                 start_time: metadata.started_at,
                 completion_time: metadata.completed_at,
-                cpu_time_ns: metadata
-                    .execution_duration()
-                    .map_or(0, |duration| duration.as_nanos() as u64),
+                elapsed: metadata.execution_duration().unwrap_or(Duration::ZERO),
             })
     }
 }

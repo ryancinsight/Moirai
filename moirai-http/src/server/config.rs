@@ -24,12 +24,18 @@ pub struct ServerConfig {
     /// Maximum number of concurrent accepted connections.
     pub max_connections: usize,
     /// Maximum bytes read while parsing one request head.
+    ///
+    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub max_header_bytes: usize,
     /// Maximum request and response header count.
     pub max_header_count: usize,
     /// Maximum request body size.
+    ///
+    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub max_body_bytes: usize,
     /// Maximum logical response size, including the response body.
+    ///
+    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub max_response_bytes: usize,
     /// Deadline for one complete request read or response write.
     pub request_timeout: Duration,

@@ -10,6 +10,8 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Window, console};
 
+use crate::AnimationTimestamp;
+
 /// A one-shot `requestAnimationFrame` callback that releases its browser
 /// registration when the future is dropped.
 #[must_use = "poll the animation-frame future to receive the frame timestamp"]
@@ -24,8 +26,9 @@ impl WebAnimationFrame {
     /// Schedules one callback at the browser's next rendering opportunity.
     ///
     /// The returned future resolves with the browser's high-resolution frame
-    /// timestamp in milliseconds. Dropping it cancels the callback before the
-    /// JavaScript closure is released.
+    /// timestamp, a time point in milliseconds since the page time origin.
+    /// Dropping it cancels the callback before the JavaScript closure is
+    /// released.
     ///
     /// # Errors
     /// Returns [`io::ErrorKind::Unsupported`] when no browser window exists,
@@ -68,7 +71,7 @@ impl WebAnimationFrame {
 }
 
 impl Future for WebAnimationFrame {
-    type Output = io::Result<f64>;
+    type Output = io::Result<AnimationTimestamp>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
@@ -81,14 +84,12 @@ impl Future for WebAnimationFrame {
                     )
                 });
                 Poll::Ready(timestamp.and_then(|timestamp| {
-                    if timestamp.is_finite() {
-                        Ok(timestamp)
-                    } else {
-                        Err(io::Error::new(
+                    AnimationTimestamp::from_dom_millis(timestamp).ok_or_else(|| {
+                        io::Error::new(
                             io::ErrorKind::InvalidData,
                             "Browser animation frame returned a non-finite timestamp",
-                        ))
-                    }
+                        )
+                    })
                 }))
             }
             Poll::Ready(Err(_)) => Poll::Ready(Err(io::Error::other(

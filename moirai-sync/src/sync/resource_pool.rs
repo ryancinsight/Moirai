@@ -104,6 +104,7 @@ impl<T> Shard<T> {
 pub struct ShardedResourcePool<T> {
     shards: [Shard<T>; SHARD_COUNT],
     max_buffers: usize,
+    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     max_bytes: u64,
     #[cfg(test)]
     test_hook: test_support::Hook,
@@ -124,6 +125,10 @@ impl<T> std::fmt::Debug for ShardedResourcePool<T> {
 
 impl<T: SizeBounded> ShardedResourcePool<T> {
     /// Construct a new pool with the given capacity limits.
+    ///
+    /// `max_bytes` stays a `u64` byte count.
+    /// TODO(aequitas#223): integer `Information` in `Byte` is not constructible yet.
+    /// The checked atomic reservation below keeps that exact `u64`.
     #[must_use]
     pub fn new(max_buffers: usize, max_bytes: u64) -> Self {
         Self {

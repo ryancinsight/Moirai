@@ -1,3 +1,6 @@
+use std::time::Duration;
+
+use moirai_core::time::AtomicDuration;
 use std::sync::atomic::AtomicU64;
 
 /// Statistics for async executor performance monitoring.
@@ -5,7 +8,7 @@ use std::sync::atomic::AtomicU64;
 pub(super) struct AsyncExecutorStats {
     pub(super) tasks_spawned: AtomicU64,
     pub(super) tasks_completed: AtomicU64,
-    pub(super) total_execution_time_ns: AtomicU64,
+    pub(super) total_execution_time: AtomicDuration,
     /// Currently untracked: no executor path increments this counter, so it
     /// always reads 0. The increment sites belong in the waker/poll paths of
     /// `executor/core.rs`/`executor/waker.rs`; wiring is pending there.
@@ -26,8 +29,8 @@ pub struct ExecutorStats {
     pub tasks_completed: u64,
     /// Number of tasks currently pending
     pub tasks_pending: u64,
-    /// Total execution time in nanoseconds
-    pub total_execution_time_ns: u64,
+    /// Total task execution time.
+    pub total_execution_time: Duration,
     /// Number of waker notifications sent.
     ///
     /// Currently untracked: the executor does not increment this counter yet,

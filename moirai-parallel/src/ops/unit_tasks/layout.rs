@@ -12,6 +12,7 @@ use crate::policy::ExecutionPolicy;
 /// 2026-09-09), and leto-ops' batched transpose settled on the same width. It
 /// stays inside one core's L2.
 pub const UNIT_TASK_BYTES: usize = 64 * 1024;
+// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
 
 /// Units one task carries when each unit moves `unit_bytes`, never fewer than
 /// one: a unit at or above [`UNIT_TASK_BYTES`] is a task on its own.

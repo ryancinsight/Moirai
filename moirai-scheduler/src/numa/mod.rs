@@ -8,3 +8,4 @@
 pub mod backoff;
 
 pub use backoff::AdaptiveBackoff;
+pub use backoff::{BaseDelay, MaxDelay};

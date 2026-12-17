@@ -12,6 +12,7 @@ use web_sys::{DragEvent, File, FileList, HtmlInputElement, MouseEvent};
 pub struct DroppedFile {
     name: String,
     media_type: String,
+    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     size_bytes: u64,
 }
 

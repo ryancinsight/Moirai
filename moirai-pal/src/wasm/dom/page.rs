@@ -36,7 +36,12 @@ impl WebLocation {
     /// First URLSearchParams value with browser decoding rules.
     /// # Errors
     /// Rejects a value exceeding the caller's byte bound.
-    pub fn parameter(&self, name: &str, max_bytes: usize) -> io::Result<Option<String>> {
+    pub fn parameter(
+        &self,
+        name: &str,
+        // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
+        max_bytes: usize,
+    ) -> io::Result<Option<String>> {
         let value = self.url.search_params().get(name);
         if value.as_ref().is_some_and(|value| value.len() > max_bytes) {
             return Err(io::Error::new(

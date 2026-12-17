@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
 /// Default maximum size of one browser WebSocket message.
+///
+/// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
 pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Default maximum number of messages retained per browser WebSocket.
@@ -16,6 +18,7 @@ pub const DEFAULT_MAX_QUEUED_MESSAGES: usize = 64;
 /// Limits applied before browser data is copied into Rust-owned memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WebSocketLimits {
+    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     max_message_bytes: usize,
     max_queued_messages: usize,
 }

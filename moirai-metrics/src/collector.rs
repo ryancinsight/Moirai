@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     sync::{Mutex, MutexGuard},
-    time::{SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 
 use crate::{Counter, Gauge, Histogram, MetricsSnapshot};
@@ -105,7 +105,7 @@ impl MetricsCollector {
             .collect();
 
         MetricsSnapshot {
-            timestamp: unix_timestamp_seconds(),
+            timestamp: SystemTime::now(),
             counters,
             gauges,
             histograms,
@@ -117,10 +117,4 @@ fn lock_map<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn unix_timestamp_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs())
 }

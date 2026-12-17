@@ -191,10 +191,9 @@ impl AsyncExecutor {
                     self.stats.tasks_completed.fetch_add(1, Ordering::Relaxed);
                     self.stats.tasks_pending.fetch_sub(1, Ordering::Relaxed);
 
-                    let execution_time = task_start.elapsed().as_nanos() as u64;
                     self.stats
-                        .total_execution_time_ns
-                        .fetch_add(execution_time, Ordering::Relaxed);
+                        .total_execution_time
+                        .fetch_add(task_start.elapsed(), Ordering::Relaxed);
                 }
                 std::task::Poll::Pending => {}
             }
@@ -207,7 +206,7 @@ impl AsyncExecutor {
             tasks_spawned: self.stats.tasks_spawned.load(Ordering::Relaxed),
             tasks_completed: self.stats.tasks_completed.load(Ordering::Relaxed),
             tasks_pending: self.stats.tasks_pending.load(Ordering::Relaxed),
-            total_execution_time_ns: self.stats.total_execution_time_ns.load(Ordering::Relaxed),
+            total_execution_time: self.stats.total_execution_time.load(Ordering::Relaxed),
             waker_notifications: self.stats.waker_notifications.load(Ordering::Relaxed),
             io_operations: self.stats.io_operations.load(Ordering::Relaxed),
         }

@@ -79,7 +79,7 @@ impl TaskRegistry {
     #[cold]
     #[inline(never)]
     pub fn diagnostic_mark_started(&self, task_id: u64, worker_id: usize) -> u64 {
-        self.with_state(task_id, |state| state.mark_started(worker_id))
+        self.with_state(task_id, |state| state.mark_started(worker_id).as_nanos())
             .unwrap_or(TIMESTAMP_NOT_RECORDED)
     }
 
@@ -89,6 +89,7 @@ impl TaskRegistry {
     #[inline(never)]
     pub fn diagnostic_mark_completed_since(&self, task_id: u64, started_after_ns: u64) -> Duration {
         self.with_state(task_id, |state| {
+            let started_after_ns = super::state::OriginOffset::from_nanos(started_after_ns);
             state.mark_completed_since(started_after_ns).notify()
         })
         .unwrap_or(Duration::ZERO)

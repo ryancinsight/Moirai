@@ -59,6 +59,6 @@ pub struct ExecutorStats {
     pub tasks_executed: u64,
     /// Number of tasks in queue
     pub tasks_queued: usize,
-    /// Average task execution time
-    pub avg_execution_time_ns: u64,
+    /// Average task execution time.
+    pub avg_execution_time: core::time::Duration,
 }

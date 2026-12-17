@@ -116,10 +116,9 @@ impl IoReactor {
         }
 
         // Update metrics
-        let iteration_time = iteration_start.elapsed().as_nanos() as u64;
         self.metrics
-            .avg_event_time_ns
-            .store(iteration_time, Ordering::Relaxed);
+            .avg_event_time
+            .store(iteration_start.elapsed(), Ordering::Relaxed);
 
         Ok(())
     }
@@ -142,8 +141,8 @@ impl IoReactor {
     pub fn metrics(&self) -> ReactorMetrics {
         ReactorMetrics {
             events_processed: AtomicU64::new(self.metrics.events_processed.load(Ordering::Relaxed)),
-            avg_event_time_ns: AtomicU64::new(
-                self.metrics.avg_event_time_ns.load(Ordering::Relaxed),
+            avg_event_time: moirai_core::time::AtomicDuration::new(
+                self.metrics.avg_event_time.load(Ordering::Relaxed),
             ),
             peak_fd_count: AtomicU64::new(self.metrics.peak_fd_count.load(Ordering::Relaxed)),
             start_time: std::sync::OnceLock::new(),

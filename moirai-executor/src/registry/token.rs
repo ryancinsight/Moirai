@@ -135,7 +135,7 @@ pub(crate) struct TaskLifecycleToken<L: StateLease = OwnedStateLease> {
 #[derive(Debug)]
 pub(crate) struct RunningTaskToken<L: StateLease = OwnedStateLease> {
     lease: Option<L>,
-    pub(super) started_after_ns: u64,
+    pub(super) started_after_ns: super::state::OriginOffset,
 }
 
 // The async task state moves these tokens between polling threads through a
