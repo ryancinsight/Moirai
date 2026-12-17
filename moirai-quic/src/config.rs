@@ -26,11 +26,9 @@ impl Identity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuicConfig {
     pub(super) alpn: Arc<[u8]>,
-    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub(super) max_frame_bytes: u32,
     pub(super) max_streams: u32,
     pub(super) max_connections: u32,
-    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub(super) max_handshake_bytes: u32,
     pub(super) operation_timeout: Duration,
     pub(super) idle_timeout: Duration,
