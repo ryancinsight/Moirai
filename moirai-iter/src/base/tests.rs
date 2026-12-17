@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 
 #[test]
@@ -92,4 +94,37 @@ fn test_tree_reduce_parallel() {
     let items: Vec<i32> = (1..=1000).collect();
     let result = tree_reduce(items, |a, b| a + b);
     assert_eq!(result, Some(500500));
+}
+
+fn historical_throughput(items: usize, nanos: u64) -> f64 {
+    if nanos == 0 {
+        0.0
+    } else {
+        (items as f64 * 1_000_000_000.0) / nanos as f64
+    }
+}
+
+#[test]
+fn throughput_matches_the_historical_nanosecond_quotient() {
+    for (items, nanos) in [
+        (0, 0),
+        (10, 0),
+        (1, 1),
+        (1, 3),
+        (7, 1_000),
+        (1_000, 1_000_000_000),
+        (3, 2_000_000_003),
+        (usize::MAX, u64::MAX),
+    ] {
+        let metrics = PerformanceMetrics {
+            total_items: items,
+            execution_time: Duration::from_nanos(nanos),
+            memory_used_bytes: 0,
+            strategy_used: String::new(),
+        };
+        assert_eq!(
+            metrics.throughput_per_sec(),
+            historical_throughput(items, nanos)
+        );
+    }
 }

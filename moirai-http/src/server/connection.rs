@@ -166,7 +166,11 @@ impl HttpRequest {
     }
 }
 
-fn request_body_length(head: &HttpRequestHead, max_body_bytes: usize) -> io::Result<usize> {
+fn request_body_length(
+    head: &HttpRequestHead,
+    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
+    max_body_bytes: usize,
+) -> io::Result<usize> {
     if head.header("transfer-encoding").is_some() {
         return Err(invalid_data(
             "transfer-encoded HTTP request bodies are not supported",

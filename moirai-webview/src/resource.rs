@@ -8,6 +8,7 @@ use std::{
 /// Largest single packaged resource, matching a WebAssembly module's bounded
 /// loading contract rather than allowing unbounded allocation from a URL.
 pub const MAX_RESOURCE_BYTES: u64 = 64 * 1024 * 1024;
+// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
 pub(crate) const ORIGIN: &str = "metis://app";
 
 /// Canonical, bounded resource directory for one application.

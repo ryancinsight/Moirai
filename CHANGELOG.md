@@ -5,6 +5,69 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - Unreleased
+
+### Changed
+
+- [breaking] Wall-clock durations and instants are `std::time` values, and
+  permit rates are `aequitas` 0.11.0 `Frequency`. Byte budgets stay integers
+  until [aequitas#223](https://github.com/ryancinsight/aequitas/issues/223).
+  The crates below move to 0.13.0. Inherited workspace members that did not
+  change their API stay on their 0.12 patch.
+
+#### moirai-core 0.13.0
+
+- `PreemptionConfig::time_slice_us` and `min_execution_time_us` (`u64`
+  microseconds) are `time_slice` and `min_execution_time`
+  (`core::time::Duration`). Defaults remain 10 ms and 1 ms.
+- With the `metrics` feature, `ExecutorStats::avg_execution_time_ns` is
+  `avg_execution_time: Duration`.
+- `TaskStats::cpu_time_ns` is `elapsed: Duration`, the wall interval between
+  start and completion (zero when either instant is absent).
+
+#### moirai-scheduler 0.13.0
+
+- `AdaptiveBackoff::new(base_delay_ns, max_delay_ns)` is
+  `new(BaseDelay, MaxDelay)`. `BaseDelay::from_nanos` and
+  `MaxDelay::from_nanos` build those bounds. Swapping the two arguments does
+  not compile. The live delay is an `AtomicU64` of nanoseconds, so a delay
+  above `u32::MAX` nanoseconds is not truncated on 32-bit targets. The
+  exponential cap and yield band are unchanged.
+
+#### moirai-executor 0.13.0
+
+- `ExecutorMetrics::total_execution_time` is an `AtomicDuration`. `load`
+  returns a `Duration` whose nanosecond count matches the previous `AtomicU64`.
+- `last_updated_after_ns` is `last_updated_offset: AtomicOriginOffset`.
+  `last_updated()` still returns the same `Instant`.
+
+#### moirai-async 0.13.0
+
+- `ExecutorStats::total_execution_time_ns` is `total_execution_time: Duration`.
+- `RateLimiter::new` takes `aequitas::Frequency<f64>` (hertz). An integral
+  rate in `0..=u32::MAX` keeps the previous period `1s / permits` and the
+  same bucket size. Callers add `aequitas` 0.11.0 and pass
+  `Frequency::from_unit::<Hertz>(n as f64)`.
+
+#### moirai-iter 0.13.0
+
+- `PerformanceMetrics::execution_time_ns` is `execution_time: Duration`.
+  `throughput_per_sec` returns the same `f64` as `items * 1e9 / nanos`.
+
+#### moirai-pal 0.13.0
+
+- `ReactorMetrics::avg_event_time_ns` is `avg_event_time: AtomicDuration`.
+- On `wasm32`, `WebAnimationFrame` resolves to `AnimationTimestamp` (a
+  `DOMHighResTimeStamp` point). `millis_since_origin` recovers the browser
+  `f64`. `since` returns a `Duration`.
+
+#### moirai-metrics 0.13.0 and moirai-runtime 0.13.0
+
+- `MetricsSnapshot::timestamp` is `SystemTime`. The Prometheus gauge
+  `moirai_snapshot_timestamp_seconds` is still whole Unix seconds, and the
+  default snapshot is the Unix epoch (exported as 0). `moirai-runtime`
+  re-exports the changed core types.
+
 ## moirai-core 0.12.1, moirai-scheduler 0.12.1, moirai-executor 0.12.1, and moirai-runtime 0.12.1 — Unreleased
 
 ### Changed

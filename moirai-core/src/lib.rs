@@ -28,6 +28,7 @@ pub mod memory;
 pub mod pool;
 pub mod scheduler;
 pub mod task;
+pub mod time;
 
 // Unified channel implementation
 #[cfg(feature = "std")]

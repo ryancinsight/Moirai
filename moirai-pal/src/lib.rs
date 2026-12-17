@@ -29,6 +29,9 @@
 #![cfg_attr(nightly_tls_active, feature(thread_local))]
 #![deny(missing_docs)]
 
+pub mod animation_timestamp;
+pub use animation_timestamp::AnimationTimestamp;
+
 pub mod fs;
 #[cfg(any(unix, windows))]
 pub mod instance;

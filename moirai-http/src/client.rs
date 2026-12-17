@@ -25,6 +25,7 @@ pub struct HttpClient {
     idle_timeout: Duration,
     max_redirects: usize,
     request_timeout: Duration,
+    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     max_response_bytes: usize,
 }
 

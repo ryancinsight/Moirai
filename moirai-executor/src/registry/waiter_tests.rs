@@ -19,7 +19,7 @@ use std::{
 use crate::counting_wake::counting_waker;
 
 use super::registry::TaskRegistry;
-use super::state::{TaskState, elapsed_nanos_since};
+use super::state::{OriginOffset, TaskState, elapsed_nanos_since, instant_from_offset};
 use super::token::TaskLifecycleToken;
 
 #[derive(Clone, Copy)]
@@ -236,12 +236,23 @@ fn completion_clamps_to_recorded_start_offset() {
         .started_after_ns
         .store(future_start, Ordering::Release);
 
-    let elapsed = state.mark_completed_since(future_start).notify();
+    let elapsed = state
+        .mark_completed_since(OriginOffset::from_nanos(future_start))
+        .notify();
     let snapshot = state.snapshot(7);
 
     assert_eq!(elapsed, Duration::ZERO);
     assert_eq!(snapshot.started_at, snapshot.completed_at);
     assert_eq!(snapshot.execution_duration(), Some(Duration::ZERO));
+}
+
+#[test]
+fn origin_offset_reproduces_the_nanosecond_instant() {
+    let origin = std::time::Instant::now();
+    let offset = OriginOffset::from_nanos(1_500);
+    let instant = instant_from_offset(origin, offset).expect("recorded offset");
+    assert_eq!(instant.duration_since(origin), Duration::from_nanos(1_500));
+    assert!(instant_from_offset(origin, OriginOffset::NOT_RECORDED).is_none());
 }
 
 #[test]

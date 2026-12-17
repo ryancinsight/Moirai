@@ -22,6 +22,27 @@ pub(crate) const PRIORITY_FROM_INDEX: [Priority; Priority::Critical.index() + 1]
 
 pub(crate) const NO_WORKER: u32 = u32::MAX;
 pub(crate) const TIMESTAMP_NOT_RECORDED: u64 = u64::MAX;
+
+/// Nanoseconds after a task's creation instant.
+///
+/// The all-ones pattern is "not recorded", so this is not a `Duration`: a
+/// duration cannot be passed where a start offset is required.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OriginOffset(u64);
+
+impl OriginOffset {
+    pub(crate) const NOT_RECORDED: Self = Self(TIMESTAMP_NOT_RECORDED);
+
+    #[inline]
+    pub(crate) const fn from_nanos(nanos: u64) -> Self {
+        Self(nanos)
+    }
+
+    #[inline]
+    pub(crate) const fn as_nanos(self) -> u64 {
+        self.0
+    }
+}
 pub(crate) const TASK_STATE_BLOCK_SIZE: usize = 1024;
 
 /// Which settled blocks a retirement sweep may release.
@@ -262,7 +283,7 @@ impl TaskState {
     }
 
     #[inline]
-    pub(super) fn mark_started(&self, worker_id: usize) -> u64 {
+    pub(super) fn mark_started(&self, worker_id: usize) -> OriginOffset {
         let started_after_ns = elapsed_nanos_since(self.created_at);
         self.started_after_ns
             .store(started_after_ns, Ordering::Release);
@@ -272,11 +293,12 @@ impl TaskState {
             u32::try_from(worker_id).unwrap_or(NO_WORKER),
             Ordering::Release,
         );
-        started_after_ns
+        OriginOffset::from_nanos(started_after_ns)
     }
 
     #[inline]
-    pub(super) fn mark_completed_since(&self, started_after_ns: u64) -> TaskCompletion {
+    pub(super) fn mark_completed_since(&self, started: OriginOffset) -> TaskCompletion {
+        let started_after_ns = started.as_nanos();
         // `Instant` documents saturation for rare platform monotonicity
         // violations. Preserve that contract across thread/core migration by
         // clamping the published completion offset to the recorded start.
@@ -298,7 +320,7 @@ impl TaskState {
         } else {
             started_after_ns
         };
-        self.mark_completed_since(started_after_ns)
+        self.mark_completed_since(OriginOffset::from_nanos(started_after_ns))
     }
 
     /// Register a waker to be notified when the task completes.
@@ -334,7 +356,7 @@ impl TaskState {
     pub(super) fn completed_at(&self) -> Option<Instant> {
         instant_from_offset(
             self.created_at,
-            self.completed_after_ns.load(Ordering::Acquire),
+            OriginOffset::from_nanos(self.completed_after_ns.load(Ordering::Acquire)),
         )
     }
 
@@ -351,7 +373,7 @@ impl TaskState {
             created_at: self.created_at,
             started_at: instant_from_offset(
                 self.created_at,
-                self.started_after_ns.load(Ordering::Acquire),
+                OriginOffset::from_nanos(self.started_after_ns.load(Ordering::Acquire)),
             ),
             completed_at: self.completed_at(),
             worker_id,
@@ -469,11 +491,11 @@ pub(crate) fn elapsed_nanos_since(origin: Instant) -> u64 {
     elapsed.min(u128::from(TIMESTAMP_NOT_RECORDED - 1)) as u64
 }
 
-pub(crate) fn instant_from_offset(origin: Instant, offset_ns: u64) -> Option<Instant> {
-    if offset_ns == TIMESTAMP_NOT_RECORDED {
+pub(crate) fn instant_from_offset(origin: Instant, offset: OriginOffset) -> Option<Instant> {
+    if offset == OriginOffset::NOT_RECORDED {
         None
     } else {
-        origin.checked_add(Duration::from_nanos(offset_ns))
+        origin.checked_add(Duration::from_nanos(offset.as_nanos()))
     }
 }
 

@@ -46,6 +46,7 @@ pub use self::permissions::{
 };
 pub use self::timer::WebTimer;
 pub use self::webview::{WebViewBridge, WebViewMessageListener};
+pub use crate::AnimationTimestamp;
 pub use crate::local_task::LocalTaskHandle;
 pub use crate::websocket_state::{WebSocketLimits, WebSocketOpen, WebSocketReceive};
 

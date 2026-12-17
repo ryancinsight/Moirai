@@ -1,5 +1,7 @@
 //! Whole-unit tasks sized by the bytes each unit moves (ADR 0059).
 //!
+//! TODO(aequitas#223): `unit_bytes` stays `usize` until `Information` can be built in `Byte` exactly.
+//!
 //! A unit is a lane, row or matrix: a fixed run of elements that one closure
 //! call transforms together. How many units a task carries, and whether the
 //! pass runs in parallel at all, depend on the bytes a unit moves â€” including

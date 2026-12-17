@@ -14,6 +14,7 @@ pub const MAX_READ_BYTES: usize = crate::file_policy::MAX_READ_BYTES;
 /// Owns a browser `File` and a validated sequential read cursor.
 pub struct WebFile {
     file_handle: web_sys::File,
+    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     size_bytes: u64,
     position: u64,
 }

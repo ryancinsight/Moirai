@@ -180,9 +180,12 @@ pub struct TaskStats {
     pub start_time: Option<Instant>,
     /// When the task completed (if completed)
     pub completion_time: Option<Instant>,
-    /// Total CPU time used (nanoseconds), derived from the lifecycle
-    /// start/completion timestamps.
-    pub cpu_time_ns: u64,
+    /// Wall-clock interval from start to completion, or zero when either
+    /// instant is absent.
+    ///
+    /// Filled from the same monotonic instants as [`Self::execution_time`].
+    /// It is not accounted CPU time.
+    pub elapsed: core::time::Duration,
 }
 
 impl TaskStats {

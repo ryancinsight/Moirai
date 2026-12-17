@@ -52,11 +52,35 @@ impl TaskMetadata {
         self.completed_at = Some(Instant::now());
     }
 
-    /// Get task execution duration
+    /// Get task execution duration.
+    ///
+    /// The nanosecond count of this duration is what task statistics store in
+    /// `elapsed`. For every interval that fits in `u64` nanoseconds the two
+    /// are the same value.
     pub fn execution_duration(&self) -> Option<Duration> {
         match (self.started_at, self.completed_at) {
             (Some(start), Some(end)) => Some(end.duration_since(start)),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn execution_duration_nanoseconds_match_the_elapsed_field() {
+        let start = Instant::now();
+        let nanos = 1_500_u64;
+        let mut metadata = TaskMetadata::new(7);
+        metadata.started_at = Some(start);
+        metadata.completed_at = Some(start + Duration::from_nanos(nanos));
+        let duration = metadata
+            .execution_duration()
+            .expect("start and completion are ordered");
+        let historical = duration.as_nanos() as u64;
+        assert_eq!(historical, nanos);
+        assert_eq!(Duration::from_nanos(historical), duration);
     }
 }

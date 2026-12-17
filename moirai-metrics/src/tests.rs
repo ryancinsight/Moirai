@@ -1,4 +1,6 @@
-use super::{Histogram, Metrics, MetricsCollector, PrometheusExporter};
+use std::time::{Duration, UNIX_EPOCH};
+
+use super::{Histogram, Metrics, MetricsCollector, MetricsSnapshot, PrometheusExporter};
 
 fn assert_close(actual: f64, expected: f64) {
     let tolerance = f64::EPSILON * 16.0 * expected.abs().max(1.0);
@@ -106,7 +108,11 @@ fn collector_snapshot_contains_registered_values() {
     collector.histogram("latency_seconds").record(0.25);
 
     let snapshot = collector.collect();
-    assert!(snapshot.timestamp > 0);
+    let secs = snapshot
+        .timestamp
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
+    assert!(secs > 0);
     assert_eq!(snapshot.counters["requests_total"], 7);
     assert_eq!(snapshot.gauges["queue_depth"], -2);
     assert_eq!(snapshot.histograms["latency_seconds"].count, 1);
@@ -128,4 +134,30 @@ fn prometheus_exporter_emits_deterministic_values() {
     assert!(output.contains("# TYPE latency_seconds_count gauge"));
     assert!(output.contains("latency_seconds_count 1"));
     assert!(output.contains("latency_seconds_sum 0.5"));
+}
+
+#[test]
+fn snapshot_timestamp_exports_whole_unix_seconds() {
+    let timestamp = UNIX_EPOCH + Duration::from_secs(1_700_000_000) + Duration::from_millis(250);
+    let snapshot = MetricsSnapshot {
+        timestamp,
+        counters: std::collections::HashMap::new(),
+        gauges: std::collections::HashMap::new(),
+        histograms: std::collections::HashMap::new(),
+    };
+    let output = PrometheusExporter::new().export(&snapshot);
+    assert!(
+        output.contains("moirai_snapshot_timestamp_seconds 1700000000\n")
+            || output.contains("moirai_snapshot_timestamp_seconds 1700000000")
+    );
+    assert!(!output.contains("1700000000.25"));
+
+    let epoch = MetricsSnapshot {
+        timestamp: UNIX_EPOCH,
+        counters: std::collections::HashMap::new(),
+        gauges: std::collections::HashMap::new(),
+        histograms: std::collections::HashMap::new(),
+    };
+    let epoch_output = PrometheusExporter::new().export(&epoch);
+    assert!(epoch_output.contains("moirai_snapshot_timestamp_seconds 0"));
 }

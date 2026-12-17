@@ -1,6 +1,7 @@
 //! Prometheus text exposition.
 
 use std::fmt::Write;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{HistogramStats, MetricsSnapshot};
 
@@ -23,7 +24,7 @@ impl PrometheusExporter {
             &mut output,
             "moirai_snapshot_timestamp_seconds",
             "gauge",
-            snapshot.timestamp,
+            unix_seconds(snapshot.timestamp),
         );
 
         let mut counters: Vec<_> = snapshot.counters.iter().collect();
@@ -46,6 +47,16 @@ impl PrometheusExporter {
 
         output
     }
+}
+
+/// Whole Unix seconds, or zero when `timestamp` precedes the epoch.
+///
+/// This is the previous `duration_since(UNIX_EPOCH).map_or(0, Duration::as_secs)`
+/// conversion, so the exported gauge matches the old `u64` field.
+fn unix_seconds(timestamp: SystemTime) -> u64 {
+    timestamp
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
 }
 
 fn write_group<T>(output: &mut String, name: &str, metric_type: &str, value: T)

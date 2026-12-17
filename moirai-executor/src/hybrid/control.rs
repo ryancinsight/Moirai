@@ -66,7 +66,7 @@ impl<S: WorkScheduler> Executor for HybridExecutor<S> {
         ExecutorStats {
             tasks_executed: self.metrics.tasks_completed.load(Ordering::Acquire),
             tasks_queued: self.scheduler.pending_tasks(),
-            avg_execution_time_ns: self.metrics.average_task_duration().as_nanos() as u64,
+            avg_execution_time: self.metrics.average_task_duration(),
         }
     }
 }

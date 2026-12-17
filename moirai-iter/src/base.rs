@@ -5,6 +5,7 @@
 
 use std::marker::PhantomData;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 static PROCESS_PARALLELISM: OnceLock<usize> = OnceLock::new();
 
@@ -302,9 +303,11 @@ impl<I> BatchAdapter<I> {
 pub struct PerformanceMetrics {
     /// Total number of items processed.
     pub total_items: usize,
-    /// Total execution time in nanoseconds.
-    pub execution_time_ns: u64,
-    /// Approximate memory used, in bytes.
+    /// Total execution time.
+    pub execution_time: Duration,
+    /// Approximate memory used.
+    ///
+    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub memory_used_bytes: usize,
     /// Name of the execution strategy that produced the metrics.
     pub strategy_used: String,
@@ -312,11 +315,17 @@ pub struct PerformanceMetrics {
 
 impl PerformanceMetrics {
     /// Return the throughput in items per second, or 0.0 when no time was recorded.
+    ///
+    /// The scale is one second expressed in nanoseconds, so the historical
+    /// `items * 1e9 / nanos` quotient is unchanged for every duration the
+    /// previous `u64` nanosecond field could store.
     pub fn throughput_per_sec(&self) -> f64 {
-        if self.execution_time_ns == 0 {
+        let nanos = self.execution_time.as_nanos();
+        if nanos == 0 {
             0.0
         } else {
-            (self.total_items as f64 * 1_000_000_000.0) / self.execution_time_ns as f64
+            let nanos_per_second = Duration::from_secs(1).as_nanos() as f64;
+            (self.total_items as f64 * nanos_per_second) / (nanos as f64)
         }
     }
 }

@@ -20,6 +20,7 @@ pub const MAX_EXTERNAL_LINKS: usize = 64;
 ///
 /// This admission bound matches Metis's existing 2048-byte opener budget.
 pub const MAX_EXTERNAL_LINK_BYTES: usize = 2048;
+// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
 
 /// Exact HTTPS destinations authorized by the native application host.
 ///
