@@ -14,14 +14,20 @@ pub struct ConnectionMetrics {
     /// UDP datagrams received.
     pub received_datagrams: u64,
     /// Bytes transmitted inside UDP datagrams.
+    ///
+    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub sent_bytes: u64,
     /// Bytes received inside UDP datagrams.
+    ///
+    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub received_bytes: u64,
     /// Recovery engine's lost-packet count.
     pub lost_packets: u64,
     /// Congestion events observed by the recovery engine.
     pub congestion_events: u64,
     /// Current congestion window in bytes.
+    ///
+    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub congestion_window_bytes: u64,
     /// Current smoothed path round-trip estimate.
     pub round_trip_time: Duration,
