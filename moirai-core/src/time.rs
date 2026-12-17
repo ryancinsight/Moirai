@@ -1,7 +1,7 @@
 //! Atomic storage for a wall-clock [`Duration`].
 //!
 //! Moirai's executor and reactor clocks are operating-system monotonic time.
-//! Those intervals stay [`Duration`](core::time::Duration). This cell keeps the
+//! Those intervals stay [`Duration`]. This cell keeps the
 //! historical `AtomicU64` nanosecond representation so a value that already fit
 //! in `u64` nanoseconds round-trips exactly.
 
