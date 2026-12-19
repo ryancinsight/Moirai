@@ -16,8 +16,6 @@ description = "Async/await support for Moirai concurrency library"
 [dependencies]
 aequitas = { workspace = true }
 moirai-core = { workspace = true }
-moirai-executor = { workspace = true }
-moirai-transport = { workspace = true }
 moirai-utils = { workspace = true }
 moirai-pal = { workspace = true }
 moirai-async-macros = { workspace = true }

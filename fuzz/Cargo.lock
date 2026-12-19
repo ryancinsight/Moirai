@@ -547,12 +547,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hermit-abi"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
-
-[[package]]
 name = "hkdf"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -807,9 +801,7 @@ dependencies = [
  "libc",
  "moirai-async-macros",
  "moirai-core",
- "moirai-executor",
  "moirai-pal",
- "moirai-transport",
  "moirai-utils",
  "tracing",
 ]
@@ -818,7 +810,6 @@ dependencies = [
 name = "moirai-async-macros"
 version = "0.12.0"
 dependencies = [
- "proc-macro2",
  "quote",
  "syn 2.0.119",
 ]
@@ -859,7 +850,6 @@ name = "moirai-executor"
 version = "0.13.0"
 dependencies = [
  "melinoe",
- "mnemosyne-memory",
  "moirai-core",
  "moirai-pal",
  "moirai-scheduler",
@@ -915,8 +905,6 @@ dependencies = [
  "loom",
  "mnemosyne-memory",
  "moirai-core",
- "moirai-utils",
- "num_cpus",
 ]
 
 [[package]]
@@ -928,17 +916,6 @@ dependencies = [
  "moirai-crypto",
  "rustls-pki-types",
  "webpki-roots",
-]
-
-[[package]]
-name = "moirai-transport"
-version = "0.13.0"
-dependencies = [
- "bytemuck",
- "libc",
- "moirai-core",
- "moirai-scheduler",
- "moirai-utils",
 ]
 
 [[package]]
@@ -961,16 +938,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "num_cpus"
-version = "1.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
-dependencies = [
- "hermit-abi",
- "libc",
 ]
 
 [[package]]

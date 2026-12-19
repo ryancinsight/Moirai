@@ -16,8 +16,6 @@ description = "Unified transport layer for Moirai concurrency library - seamless
 [dependencies]
 moirai-core = { workspace = true }
 moirai-executor = { workspace = true, optional = true }
-moirai-scheduler = { workspace = true }
-moirai-utils = { workspace = true }
 # Pod frame for the shared-memory IPC transport (see src/ipc.rs).
 bytemuck = { workspace = true }
 
