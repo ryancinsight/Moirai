@@ -55,7 +55,28 @@ class RealStateObservations(unittest.TestCase):
                 observed += trace['observed_states']
         self.assertGreater(observed, 162)
         from quic_observation.prepare import verify_provenance
-        verify_provenance(self.evidence['engine_observation'], Path(__file__).resolve().parents[2])
+        verify_provenance(self.evidence['engine_observation'], Path(__file__).resolve().parents[2],
+                          archived=True)
+
+    def test_archived_lock_is_pinned_and_live_validation_is_separate(self):
+        from quic_observation.prepare import recovery_lock, verify_provenance
+        root = Path(__file__).resolve().parents[2]
+        original = recovery_lock(root)
+        report = self.evidence['engine_observation']
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = Path(temporary)
+            snapshot = fixture/'moirai-quic/measurements/recovery/2026-10-14/Cargo.lock.snapshot'
+            snapshot.parent.mkdir(parents=True)
+            snapshot.write_bytes(original.encode() + b'\n')
+            with self.assertRaisesRegex(ValueError, 'archived recovery lock'):
+                recovery_lock(fixture)
+            (fixture/'Cargo.lock').write_bytes(snapshot.read_bytes())
+            (fixture/'scripts').symlink_to(root/'scripts', target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'diagnostic build provenance'):
+                verify_provenance(report, fixture)
+        for field in ('canonical_lock_sha256', 'diagnostic_lock_sha256', 'registry_checksum'):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'diagnostic build provenance'):
+                verify_provenance({**report, field: '0'*64}, root, archived=True)
 
     def test_missing_states_corrupt_flight_credit_and_frame_ranges_fail(self):
         import copy
