@@ -19,6 +19,8 @@ mod pack {
 
 use pack::{AtomicPacked, GEN_SHIFT, INDEX_MASK, Packed};
 
+const _: () = assert!(Packed::BITS > GEN_SHIFT && INDEX_MASK == (1 << GEN_SHIFT) - 1);
+
 #[inline]
 fn pack(index: usize, generation: Packed) -> Packed {
     let idx = Packed::try_from(index).expect("invariant: slab index fits within Packed");
@@ -45,11 +47,24 @@ fn unpack(val: Packed) -> (usize, Packed) {
 pub struct SlabAllocator<T> {
     /// Storage for all items
     entries: Box<[SlabEntry<T>]>,
-    /// Next free slot (generation-packed to prevent ABA; cache-line isolated)
+    /// Next free slot (generation-packed to prevent ABA; destructive-interference-sector isolated)
     next_free: CacheAligned<AtomicPacked>,
-    /// Number of allocated items
+    /// Number of allocated items (destructive-interference-sector isolated)
     len: CacheAligned<AtomicUsize>,
 }
+
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+    use moirai_utils::DESTRUCTIVE_INTERFERENCE_SIZE;
+
+    let sector = DESTRUCTIVE_INTERFERENCE_SIZE;
+    assert!(align_of::<SlabAllocator<u64>>() == sector);
+    assert!(size_of::<SlabAllocator<u64>>() == 3 * sector);
+    let entries = offset_of!(SlabAllocator<u64>, entries) / sector;
+    let next_free = offset_of!(SlabAllocator<u64>, next_free) / sector;
+    let len = offset_of!(SlabAllocator<u64>, len) / sector;
+    assert!(entries != next_free && entries != len && next_free != len);
+};
 
 struct SlabEntry<T> {
     /// The stored value (if occupied)
@@ -110,8 +125,10 @@ impl<T> SlabAllocator<T> {
 
             let new_packed = pack(next_idx, r#gen.wrapping_add(1));
 
-            // Acquire on success pairs with `remove`'s Release when pushing the
-            // slot onto the free list so prior reads/drops happen-before reuse.
+            // Acquire on success pairs with `remove`'s Release push (closing
+            // any ABA-wrap ordering edge; logical ABA relies on generation
+            // width). The initial Acquire load is still required before
+            // reading `entry.next`.
             if self
                 .next_free
                 .0
@@ -125,20 +142,22 @@ impl<T> SlabAllocator<T> {
             {
                 // Successfully claimed the slot
                 // SAFETY: winning the free-list CAS grants exclusive
-                // ownership of `free_idx` until it re-enters the list; the
-                // value cell starts uninit and was moved out on any prior
-                // removal, so writing here cannot alias or double-drop.
+                // ownership of `free_idx` until it re-enters the list; writing
+                // `MaybeUninit::write` never drops the previous value and
+                // cannot alias a live reader or writer (absent ABA wraparound).
                 unsafe {
                     (*entry.value.get()).write(value);
                 }
 
-                // Mark as occupied after writing the value
+                // Increment `len` before publishing `occupied = true` so a
+                // racing `remove` cannot observe `occupied` and wrap `len`
+                // from 0 to `usize::MAX` via `fetch_sub`.
+                self.len.0.fetch_add(1, Ordering::Relaxed);
                 debug_assert!(
                     !entry.occupied.load(Ordering::Relaxed),
                     "Slot should be vacant before marking occupied"
                 );
                 entry.occupied.store(true, Ordering::Release);
-                self.len.0.fetch_add(1, Ordering::Relaxed);
 
                 return Some(free_idx);
             }
@@ -163,6 +182,10 @@ impl<T> SlabAllocator<T> {
         // The data was initialized in insert() with write(value).
         let value = unsafe { (*entry.value.get()).assume_init_read() };
 
+        // Decrement `len` before returning the slot to the free list so a
+        // racing reuse cannot transiently push `len` above `capacity`.
+        self.len.0.fetch_sub(1, Ordering::Relaxed);
+
         // Add to free list
         loop {
             let packed_free = self.next_free.0.load(Ordering::Relaxed);
@@ -186,7 +209,6 @@ impl<T> SlabAllocator<T> {
             }
         }
 
-        self.len.0.fetch_sub(1, Ordering::Relaxed);
         Some(value)
     }
 
@@ -195,14 +217,16 @@ impl<T> SlabAllocator<T> {
     /// # Safety
     ///
     /// The caller must ensure that no concurrent `remove` call targets `idx`
-    /// while the returned reference is live. Concurrent read access to different
-    /// indices is safe, but concurrent read/write to the same index requires external synchronization.
+    /// during this call and for as long as the returned reference is live.
+    /// Concurrent read access to different indices is safe, but concurrent
+    /// read/write to the same index requires external synchronization.
     pub unsafe fn get(&self, idx: usize) -> Option<&T> {
         let entry = self.entries.get(idx)?;
         if entry.occupied.load(Ordering::Acquire) {
             // SAFETY: `occupied` Acquire load pairs with `insert`'s Release
             // store after initialization, and the caller guarantees no
-            // concurrent `remove` targets `idx` while the returned `&T` lives.
+            // concurrent `remove` targets `idx` during this call or while the
+            // returned `&T` lives.
             unsafe { Some(&*(*entry.value.get()).as_ptr()) }
         } else {
             None
