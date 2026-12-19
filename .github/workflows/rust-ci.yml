@@ -242,7 +242,7 @@ jobs:
         run: >-
           cargo nextest run --locked
           -p moirai-core --test loom_mpmc_waiter --test loom_spsc_ring
-          -p moirai-async --test loom_wake_dedup --test loom_connection_pool
+          -p moirai-async --test loom_result_slot --test loom_wake_dedup --test loom_connection_pool
           -p moirai-iter --test loom_retained_ready_set
           -p moirai-scheduler
           --test loom_chase_lev
@@ -250,6 +250,7 @@ jobs:
           --test loom_chase_lev_resize_gate
           --test loom_chase_lev_slot_claim
           -p moirai-executor
+          --test loom_async_future_state
           --test loom_wake_handshake
           --test loom_join_quiescence
           --test loom_scope_completion
