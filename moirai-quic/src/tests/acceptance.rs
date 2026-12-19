@@ -65,6 +65,8 @@ fn upstream_peer_observes_exact_frame_bytes_and_eof() {
     assert!(after.congestion_window_bytes >= u64::from(after.path_mtu));
     assert!(after.round_trip_time > Duration::ZERO);
     assert_eq!(client_connection.alpn(), ALPN);
+    // Admission verifies the negotiated protocol without copying it.
+    assert_eq!(client_connection.alpn().as_ptr(), config.alpn().as_ptr());
     assert_eq!(
         client_connection
             .peer_certificates()

@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   thread, down from 3 allocations of 20,260 bytes. The bytes copied are the
   same, and loopback throughput is unchanged within run-to-run noise. A new
   allocation-counting test binary holds these counts.
+- Connection admission no longer copies the negotiated ALPN into a new
+  `Arc<[u8]>`. It is checked byte for byte against the configured protocol,
+  so every connection and stream now shares the endpoint's allocation. This
+  saves one allocation per accepted or connected connection.
 
 ## [0.13.0] - Unreleased
 
