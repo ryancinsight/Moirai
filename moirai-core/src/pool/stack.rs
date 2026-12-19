@@ -48,9 +48,12 @@ struct StackNode<T> {
     next: AtomicU32,
 }
 
-// Safety: StackNode is Send and Sync because access is controlled by LockFreeStack
+// SAFETY: `LockFreeStack` only writes via `.write(item)` and moves out via
+// `.assume_init_read()` on an exclusively acquired slot; `T: Send` suffices.
 unsafe impl<T: Send> Send for StackNode<T> {}
-unsafe impl<T: Sync> Sync for StackNode<T> {}
+// SAFETY: `LockFreeStack` never exposes `&T` to `StackNode` payloads; slot
+// ownership transfers across threads under the exclusive freelist protocol.
+unsafe impl<T: Send> Sync for StackNode<T> {}
 
 /// Lock-free stack for object pooling.
 ///

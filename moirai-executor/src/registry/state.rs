@@ -153,6 +153,7 @@ impl WakerSlot {
 // with the `locked` flag; a `Waker` is `Send`, so moving one between threads
 // through the slot is sound.
 unsafe impl Send for WakerSlot {}
+// SAFETY: see above; `with_slot` serializes every access to the slot with `locked`.
 unsafe impl Sync for WakerSlot {}
 
 /// Shared lifecycle state for one task.

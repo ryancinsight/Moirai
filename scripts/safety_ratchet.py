@@ -9,8 +9,11 @@ pending `// SAFETY:` on each consumed `unsafe` block and across non-comment
 statement boundaries (`;`, `{`, `}`) so one comment cannot excuse multiple
 blocks.
 
-Note: `unsafe fn`, `unsafe trait`, and `unsafe impl` are tracked separately
-through `#![deny(unsafe_op_in_unsafe_fn)]` and code review.
+Note: `unsafe fn` bodies are enforced via `unsafe_op_in_unsafe_fn = "deny"`
+in `[workspace.lints.rust]`. `unsafe impl` and `unsafe` block safety comments
+are enforced on Linux `--all-features` production targets via CI
+`clippy::undocumented_unsafe_blocks`; `unsafe trait` safety docs require
+`clippy::missing_safety_doc` and code review.
 
     python3 scripts/safety_ratchet.py          # list undocumented sites
     python3 scripts/safety_ratchet.py check    # exit 1 above BASELINE
@@ -28,7 +31,7 @@ BASELINE = 0  # all production unsafe blocks documented; never raise above 0
 EXCLUDED_TOP_DIRS = {".git", "benchmarks", "tests", "fuzz", "target", "docs", "scripts"}
 EXCLUDED_SUBDIRS = {"tests", "benches", "examples"}
 SAFETY_COMMENT = re.compile(r"//\s*SAFETY:\s*\S")
-BLOCK_SAFETY = re.compile(r"SAFETY:\s*\S")
+BLOCK_SAFETY = re.compile(r"\bSAFETY:\s*\S")
 CFG_TEST_ATTR = re.compile(r"^#\s*\[\s*cfg\s*\(\s*(?:all\s*\(\s*)?test\b")
 
 

@@ -89,7 +89,7 @@ pub struct LockFreeQueue<T> {
     tail: CacheAligned<AtomicUsize>,
 }
 
-// Safety: The sequence-number protocol ensures that each slot's data is
+// SAFETY: The sequence-number protocol ensures that each slot's data is
 // accessed by at most one thread at a time: a producer writes between
 // sequence == pos and sequence == pos+1; a consumer takes between
 // sequence == pos+1 and sequence == pos+ring_len. The head and tail atomics
@@ -97,6 +97,9 @@ pub struct LockFreeQueue<T> {
 // is sufficient because ownership of the value transfers between threads
 // through the slot, never shared concurrently.
 unsafe impl<T: Send> Send for LockFreeQueue<T> {}
+// SAFETY: `&LockFreeQueue<T>` never exposes `&T` or `&mut T`; values only move
+// in/out via the sequence-number Acquire/Release edges, so concurrent `&self`
+// access is sound whenever `T: Send`.
 unsafe impl<T: Send> Sync for LockFreeQueue<T> {}
 
 impl<T> LockFreeQueue<T> {
@@ -380,20 +383,25 @@ impl<T> Default for LockFreeQueue<T> {
 
 impl<T> Drop for LockFreeQueue<T> {
     fn drop(&mut self) {
+        if !core::mem::needs_drop::<T>() {
+            return;
+        }
         // Exclusive access: walk the published range and drop what nobody took,
         // reading the sequence numbers without atomics.
         let head = *self.head.0.get_mut();
         let tail = *self.tail.0.get_mut();
 
-        for pos in head..tail {
+        let mut pos = head;
+        while pos != tail {
             let slot = &mut self.buffer[pos & self.mask];
             if *slot.sequence.get_mut() == pos.wrapping_add(1) {
                 // SAFETY: the published sequence marks the payload
                 // initialized, and each position is visited once.
                 unsafe {
-                    (*slot.data.get()).assume_init_drop();
+                    slot.data.get_mut().assume_init_drop();
                 }
             }
+            pos = pos.wrapping_add(1);
         }
     }
 }

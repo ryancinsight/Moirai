@@ -136,6 +136,7 @@ impl<T> fmt::Debug for FutexMutex<T> {
 // threads, but is never shared by two at once — and it is the same bound
 // `std::sync::Mutex` carries for the same reason.
 unsafe impl<T: Send> Send for FutexMutex<T> {}
+// SAFETY: see above; mutual exclusion ensures `&FutexMutex<T>` never exposes `&T`/`&mut T` to two threads at once.
 unsafe impl<T: Send> Sync for FutexMutex<T> {}
 
 impl<T> FutexMutex<T> {
