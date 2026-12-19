@@ -208,6 +208,7 @@ belong in [gap_audit.md](gap_audit.md).
 ## MOI-BROWSER-PERMISSION-POSITIVE-2026-10-13 — Verify consented grant and late cleanup [minor]
 - status: blocked
 - priority: verification
+- milestone: M-1.0
 - outcome: Real granted geolocation, camera/microphone leases and notification values establish browser resource cleanup under completion, deadline and cancellation.
 - acceptance: With explicit human consent and real available devices, verify every acquired track stops on lease drop and late success after cancellation; verify watch clearing, stale callback isolation, notification granted/denied/default and busy admission while native settlement remains outstanding. Record actual guard/dispatcher counts through stop/remount; an ignored geolocation completion can remain retained until document destruction.
 - scope: browser permission provider and a consented ordinary-browser fixture. Native WebView2 DENY policy remains the host contract.
@@ -385,6 +386,7 @@ belong in [gap_audit.md](gap_audit.md).
 ## MOI-NUMA-STEAL-BENCH-001 — Measure two-pass stealing on multi-socket hardware
 - status: blocked
 - priority: tightening
+- milestone: M-core-execution
 - outcome: The two-pass NUMA victim scan has a measured latency and throughput cost under a real cross-node steal storm.
 - acceptance: Criterion compares one-pass and current two-pass scans on the same multi-socket host, including no-local-work fallback, and any correction preserves the deterministic cross-node completion test.
 - scope: `steal_job` scan order and Criterion instrumentation; no inference from single-socket CI.
@@ -396,6 +398,7 @@ belong in [gap_audit.md](gap_audit.md).
 ## MOI-WASM-DOM-FILE-SAFARI-2026-09-14 — Recover bounded WebKit file reads
 - status: blocked
 - priority: feature
+- milestone: M-1.0
 - outcome: WebKit reads a user-selected file through the bounded browser provider or returns a typed provider error.
 - acceptance: A hosted Safari chooser run reads the selected public fixture within the 1 MiB per-read bound, releases stream state on completion/error, and leaves native/WASM warning-denied gates green.
 - scope: Safari/WebKit selected-file authorization and the existing bounded reader; no DICOM parser, native permission policy, or unbounded fallback.
@@ -521,6 +524,7 @@ belong in [gap_audit.md](gap_audit.md).
 ## MOI-REL-061 — Publish reusable Rust crates
 - status: blocked
 - priority: feature
+- milestone: M-1.0
 - outcome: Every reusable workspace crate resolves from crates.io and subsequent workspace releases use the OIDC workflow.
 - acceptance: Clean archives publish in dependency order, sparse-index resolution passes, and each package's trusted publisher matches the release workflow identity.
 - scope: crates.io publication and trusted-publisher registration; no local private key or long-lived CI token.
@@ -532,6 +536,7 @@ belong in [gap_audit.md](gap_audit.md).
 ## MOI-REL-060 — Enable PyPI trusted publication
 - status: blocked
 - priority: feature
+- milestone: M-1.0
 - outcome: Tagged cross-platform wheels publish through PyPI's trusted publisher after the existing build, install, import, metadata, and attestation gates pass.
 - acceptance: PyPI accepts the repository/environment identity and a release uploads the already verified wheel matrix without a long-lived token.
 - scope: PyPI account verification and trusted-publisher registration; wheel implementation is already delivered.

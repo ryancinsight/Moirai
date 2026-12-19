@@ -42,6 +42,7 @@ env:
 jobs:
   workflow-lint:
     name: Workflow analyzers
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     uses: ryancinsight/atlas/.github/workflows/workflow-lint.yml@f019a0e2f51d0f4f0ed90496392a0a160cebce17
     permissions:
       contents: read
@@ -65,18 +66,20 @@ jobs:
   # any package absent from the base inventory (moirai-quic is new here).
   semver:
     name: SemVer gate
-    uses: ryancinsight/atlas/.github/workflows/semver-gate.yml@7d51d14243fab1bc36b681d3ac3250756df26658
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    uses: ryancinsight/atlas/.github/workflows/semver-gate.yml@8a47e50309b770b7e7a89c81fafc1d13039df568
     with:
       # Proc-macro-only targets have no library surface for this checker;
       # the workspace gate still compiles and tests moirai-async-macros.
       package: moirai-async,moirai-core,moirai-crypto,moirai-executor,moirai-gpu,moirai-http,moirai-iter,moirai-metrics,moirai-pal,moirai-parallel,moirai-quic,moirai-scheduler,moirai-sync,moirai-tls,moirai-transport,moirai-utils,moirai-runtime
       rust-toolchain: 1.97.0
-      atlas-ref: 7d51d14243fab1bc36b681d3ac3250756df26658
+      atlas-ref: 8a47e50309b770b7e7a89c81fafc1d13039df568
     permissions:
       contents: read
 
   adr-index:
     name: ADR index is current
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     # atlas owns the one generator (ATLAS-ADR-FORM-NORMALIZATION-2026-09-02); strict: the ADRs carry the canonical heading form and numbering.
     uses: ryancinsight/atlas/.github/workflows/adr-index-guard.yml@191617bffed5f78de9d840fee8755963fccaaa67
     permissions:
@@ -108,6 +111,9 @@ jobs:
 
       - name: Reject tracked ELF core dumps
         run: python3 scripts/check_core_dumps.py
+
+      - name: SAFETY comment ratchet
+        run: python3 scripts/safety_ratchet.py check
 
       - name: Set up Rust 1.97.0
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
@@ -607,9 +613,10 @@ jobs:
       - name: Require every job to have passed
         env:
           NEEDS: ${{ toJSON(needs) }}
+          EVENT_NAME: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          if [ "$DRAFT" = "true" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$DRAFT" != "false" ]; then
             echo "A draft pull request is not verified: mark it ready to run the gate." >&2
             exit 1
           fi
