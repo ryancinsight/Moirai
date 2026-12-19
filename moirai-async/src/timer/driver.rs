@@ -1,8 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -108,7 +103,10 @@ impl TimerDriver {
     }
 
     pub(super) fn schedule(&self, deadline: Instant, registration: Arc<TimerRegistration>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sequence = state.next_sequence;
         state.next_sequence = state.next_sequence.wrapping_add(1);
         registration.mark_in_heap();
@@ -132,7 +130,10 @@ impl TimerDriver {
     /// heap size stays bounded below 2x the live timer count instead of
     /// growing with the cancel-rate x timeout-horizon product.
     pub(super) fn cancel(&self, registration: &TimerRegistration) -> Option<std::task::Waker> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut wake_driver = false;
         // First cancellation of a still-resident entry: count it dead. Both
         // checks happen under the state mutex, so they cannot race the driver
@@ -174,7 +175,11 @@ impl TimerDriver {
     /// Test-only observability for the compaction invariant.
     #[cfg(test)]
     pub(super) fn scheduled_len(&self) -> usize {
-        self.state.lock().unwrap().timers.len()
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .timers
+            .len()
     }
 
     #[cfg(test)]
@@ -183,7 +188,10 @@ impl TimerDriver {
     }
 
     fn run(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             while state
                 .timers
@@ -198,7 +206,10 @@ impl TimerDriver {
             }
 
             let Some(next_deadline) = state.timers.peek().map(|timer| timer.deadline) else {
-                state = self.available.wait(state).unwrap();
+                state = self
+                    .available
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 continue;
             };
 
@@ -211,12 +222,18 @@ impl TimerDriver {
                     diagnostics::wake(timer.deadline);
                     wake_registration(&timer.registration);
                 }
-                state = self.state.lock().unwrap();
+                state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 continue;
             }
 
             let timeout = next_deadline - now;
-            let (guard, _) = self.available.wait_timeout(state, timeout).unwrap();
+            let (guard, _) = self
+                .available
+                .wait_timeout(state, timeout)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state = guard;
         }
     }

@@ -1,7 +1,4 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
+#![cfg_attr(test, allow(clippy::unwrap_used, reason = "test scope"))]
 
 use moirai_core::{Priority, TaskId};
 use moirai_pal::reactor::IoReactor;
@@ -178,12 +175,23 @@ impl AsyncExecutor {
             // finished future anyway. Testing inside the critical section makes
             // the guard and the poll atomic with respect to the completing
             // writer below.
-            let _lock = task.future_lock.lock().unwrap();
+            let Ok(_lock) = task.future_lock.lock() else {
+                // A prior poll panicked while holding `future_lock`; mark the task
+                // completed once and never re-poll the panicked future.
+                if !task.completed.swap(true, Ordering::AcqRel) {
+                    self.stats.tasks_pending.fetch_sub(1, Ordering::Relaxed);
+                }
+                continue;
+            };
 
             if task.completed.load(Ordering::Acquire) {
                 continue;
             }
 
+            // SAFETY: `_lock` (`task.future_lock`) grants exclusive access to
+            // `task.future` for the duration of this poll, and the `completed`
+            // check under the same guard ensures a finished or panicked future
+            // is never polled again.
             let future_mut = unsafe { &mut *task.future.get() };
             match future_mut.poll(&mut context) {
                 std::task::Poll::Ready(()) => {
@@ -473,5 +481,44 @@ mod tests {
         let stats = executor.stats();
         assert_eq!(stats.tasks_spawned, 3);
         assert_eq!(stats.tasks_pending, 3);
+    }
+
+    #[test]
+    fn panicking_future_is_not_repolled_after_lock_poison() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicUsize;
+
+        let executor = AsyncExecutor::new().unwrap();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let captured_waker = Arc::new(Mutex::new(None::<Waker>));
+        let future_polls = Arc::clone(&polls);
+        let future_waker = Arc::clone(&captured_waker);
+
+        let _handle: AsyncHandle<()> = executor.spawn(futures::future::poll_fn(move |context| {
+            let n = future_polls.fetch_add(1, Ordering::SeqCst);
+            *future_waker
+                .lock()
+                .expect("captured-waker mutex must remain available") =
+                Some(context.waker().clone());
+            assert_eq!(n, 0, "panicked future must never be polled again");
+            panic!("boom during poll");
+        }));
+
+        let first = catch_unwind(AssertUnwindSafe(|| executor.process_pending_tasks()));
+        assert!(first.is_err());
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+        assert_eq!(executor.stats().tasks_pending, 1);
+
+        captured_waker
+            .lock()
+            .expect("captured-waker mutex must remain available")
+            .take()
+            .expect("future captured its waker before panicking")
+            .wake();
+        executor.process_pending_tasks();
+
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+        assert_eq!(executor.stats().tasks_pending, 0);
     }
 }
