@@ -11,7 +11,7 @@ pub(super) fn segment_name() -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
     static SEQUENCE: AtomicU32 = AtomicU32::new(0);
     let sequence = SEQUENCE
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
             value.checked_add(1)
         })
         .expect("test segment sequence does not wrap");

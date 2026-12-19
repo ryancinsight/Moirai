@@ -21,7 +21,7 @@ impl StreamAdmission {
         // The counter publishes no payload. Its atomic modification order alone
         // proves 0 <= active <= limit, even when admission/drop race.
         this.active
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |active| {
                 active.checked_add(1).filter(|next| *next <= this.limit)
             })
             .map_err(|_| QuicError::StreamCapacity)?;
