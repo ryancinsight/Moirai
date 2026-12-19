@@ -65,8 +65,10 @@ impl WebViewHost {
             // only output channel, so any `?` after this point must run with
             // cancellation already in effect — otherwise an over-long or
             // invalid URI fails open and the navigation proceeds unpoliced.
+            // SAFETY: `args` is a live COM event-args pointer supplied by WebView2 for this callback.
             unsafe { args.SetCancel(true)? };
             let mut raw_uri = PWSTR::null();
+            // SAFETY: `args` is a live COM event-args pointer and `raw_uri` is a valid out-parameter.
             unsafe { args.Uri(&mut raw_uri)? };
             // SAFETY: the WebView2 getter above transferred ownership of a
             // task-memory string (or left the pointer null) that nothing else frees.
@@ -74,6 +76,7 @@ impl WebViewHost {
             let allowed = uri.as_deref().is_some_and(|uri| policy.allows(uri));
             let (cancel, event) = navigation_outcome(uri, allowed);
             if !cancel {
+                // SAFETY: `args` is a live COM event-args pointer supplied by WebView2 for this callback.
                 unsafe { args.SetCancel(false)? };
             }
             if let WebViewEvent::NavigationStarting { uri, .. } = &event {
@@ -89,6 +92,7 @@ impl WebViewHost {
             push_event(&state, event)
         }));
         let mut navigation_token = 0;
+        // SAFETY: `webview`, `&navigation`, and `&mut navigation_token` are valid COM inputs/out-param.
         unsafe {
             webview
                 .add_NavigationStarting(&navigation, &mut navigation_token)
@@ -105,6 +109,7 @@ impl WebViewHost {
                 ));
             };
             let mut success = BOOL(0);
+            // SAFETY: `args` is a live COM event-args pointer and `success` is a valid out-parameter.
             unsafe { args.IsSuccess(&mut success)? };
             let uri = current_uri
                 .try_borrow()
@@ -119,6 +124,7 @@ impl WebViewHost {
             )
         }));
         let mut completed_token = 0;
+        // SAFETY: `webview`, `&completed`, and `&mut completed_token` are valid COM inputs/out-param.
         unsafe {
             webview
                 .add_NavigationCompleted(&completed, &mut completed_token)
@@ -137,8 +143,10 @@ impl WebViewHost {
             // denied, and the flag defaults to FALSE, so any `?` after this
             // point must run with handling already in effect — otherwise an
             // over-long URI fails open into the runtime's default popup.
+            // SAFETY: `args` is a live COM event-args pointer supplied by WebView2 for this callback.
             unsafe { args.SetHandled(true)? };
             let mut raw_uri = PWSTR::null();
+            // SAFETY: `args` is a live COM event-args pointer and `raw_uri` is a valid out-parameter.
             unsafe { args.Uri(&mut raw_uri)? };
             // SAFETY: the WebView2 getter above transferred ownership of a
             // task-memory string (or left the pointer null) that nothing else frees.
@@ -146,6 +154,7 @@ impl WebViewHost {
             push_event(&state, new_window_outcome(uri))
         }));
         let mut new_window_token = 0;
+        // SAFETY: `webview`, `&new_window`, and `&mut new_window_token` are valid COM inputs/out-param.
         unsafe {
             webview
                 .add_NewWindowRequested(&new_window, &mut new_window_token)
@@ -164,6 +173,7 @@ impl WebViewHost {
             // disabled for this actual request. Browser request coalescing
             // inside a document is separate from persistence in the profile;
             // an API call does not itself prove another native callback.
+            // SAFETY: `args` is a live COM event-args pointer supplied by WebView2 for this callback.
             unsafe { args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY) }
                 .map_err(|error| callback_context("WebView2 permission DENY", error))?;
             let persistence = args
@@ -171,10 +181,12 @@ impl WebViewHost {
                 .map_err(|error| {
                     callback_context("WebView2 permission persistence interface", error)
                 })?;
+            // SAFETY: `persistence` is a live queried COM interface pointer for this callback.
             unsafe { persistence.SetSavesInProfile(false) }.map_err(|error| {
                 callback_context("WebView2 disable saved permission decision", error)
             })?;
             let mut raw_uri = PWSTR::null();
+            // SAFETY: `args` is a live COM event-args pointer and `raw_uri` is a valid out-parameter.
             unsafe { args.Uri(&mut raw_uri) }
                 .map_err(|error| callback_context("WebView2 permission URI getter", error))?;
             // SAFETY: the WebView2 getter above transferred ownership of a
@@ -182,9 +194,11 @@ impl WebViewHost {
             let uri = unsafe { read_task_mem_uri(raw_uri) }
                 .map_err(|error| callback_context("WebView2 permission callback URI", error))?;
             let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+            // SAFETY: `args` is a live COM event-args pointer and `kind` is a valid out-parameter.
             unsafe { args.PermissionKind(&mut kind) }
                 .map_err(|error| callback_context("WebView2 permission kind getter", error))?;
             let mut user_initiated = BOOL(0);
+            // SAFETY: `args` is a live COM event-args pointer and `user_initiated` is a valid out-parameter.
             unsafe { args.IsUserInitiated(&mut user_initiated) }.map_err(|error| {
                 callback_context("WebView2 permission activation getter", error)
             })?;
@@ -198,6 +212,7 @@ impl WebViewHost {
             )
         }));
         let mut permission_token = 0;
+        // SAFETY: `webview`, `&permission`, and `&mut permission_token` are valid COM inputs/out-param.
         unsafe {
             webview
                 .add_PermissionRequested(&permission, &mut permission_token)
@@ -214,12 +229,14 @@ impl WebViewHost {
                 ));
             };
             let mut raw_source = PWSTR::null();
+            // SAFETY: `args` is a live COM event-args pointer and `raw_source` is a valid out-parameter.
             unsafe { args.Source(&mut raw_source)? };
             // SAFETY: the WebView2 getter above transferred ownership of a
             // task-memory string (or left the pointer null) that nothing else frees.
             let source = unsafe { read_task_mem_uri(raw_source) }
                 .map_err(|error| callback_context("WebView2 message callback source URI", error))?;
             let mut raw_message = PWSTR::null();
+            // SAFETY: `args` is a live COM event-args pointer and `raw_message` is a valid out-parameter.
             unsafe { args.WebMessageAsJson(&mut raw_message)? };
             // SAFETY: the WebView2 getter above transferred ownership of a
             // task-memory string (or left the pointer null) that nothing else frees.
@@ -231,6 +248,7 @@ impl WebViewHost {
             push_event(&state, WebViewEvent::Message { source, json })
         }));
         let mut message_token = 0;
+        // SAFETY: `webview`, `&message`, and `&mut message_token` are valid COM inputs/out-param.
         unsafe {
             webview
                 .add_WebMessageReceived(&message, &mut message_token)
@@ -248,6 +266,7 @@ pub(super) fn remove_navigation_starting(
 ) {
     if let Some((token, _handler)) = callback.take()
         && let Err(error) =
+            // SAFETY: `webview` is live and `token` was returned by `add_NavigationStarting`.
             unsafe { webview.remove_NavigationStarting(token) }.map_err(windows_error)
     {
         first_error.get_or_insert(error);
@@ -261,6 +280,7 @@ pub(super) fn remove_navigation_completed(
 ) {
     if let Some((token, _handler)) = callback.take()
         && let Err(error) =
+            // SAFETY: `webview` is live and `token` was returned by `add_NavigationCompleted`.
             unsafe { webview.remove_NavigationCompleted(token) }.map_err(windows_error)
     {
         first_error.get_or_insert(error);
@@ -274,6 +294,7 @@ pub(super) fn remove_new_window(
 ) {
     if let Some((token, _handler)) = callback.take()
         && let Err(error) =
+            // SAFETY: `webview` is live and `token` was returned by `add_NewWindowRequested`.
             unsafe { webview.remove_NewWindowRequested(token) }.map_err(windows_error)
     {
         first_error.get_or_insert(error);
@@ -287,6 +308,7 @@ pub(super) fn remove_permission_requested(
 ) {
     if let Some((token, _handler)) = callback.take()
         && let Err(error) =
+            // SAFETY: `webview` is live and `token` was returned by `add_PermissionRequested`.
             unsafe { webview.remove_PermissionRequested(token) }.map_err(windows_error)
     {
         first_error.get_or_insert(error);
@@ -300,6 +322,7 @@ pub(super) fn remove_message(
 ) {
     if let Some((token, _handler)) = callback.take()
         && let Err(error) =
+            // SAFETY: `webview` is live and `token` was returned by `add_WebMessageReceived`.
             unsafe { webview.remove_WebMessageReceived(token) }.map_err(windows_error)
     {
         first_error.get_or_insert(error);
