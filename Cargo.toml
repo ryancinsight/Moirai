@@ -46,8 +46,8 @@ aequitas = { version = "0.11.0", default-features = false }
 moirai-core = { path = "moirai-core", version = "0.13.0" }
 moirai-executor = { path = "moirai-executor", version = "0.13.0" }
 moirai-scheduler = { path = "moirai-scheduler", version = "0.13.0" }
-moirai-transport = { path = "moirai-transport", version = "0.12.0" }
-moirai-sync = { path = "moirai-sync", version = "0.12.0" }
+moirai-transport = { path = "moirai-transport", version = "0.13.0" }
+moirai-sync = { path = "moirai-sync", version = "0.13.0" }
 moirai-async = { path = "moirai-async", version = "0.13.0" }
 moirai-async-macros = { path = "moirai-async-macros", version = "0.12.0" }
 moirai-pal = { path = "moirai-pal", version = "0.13.0" }
@@ -61,11 +61,11 @@ moirai-quic = { path = "moirai-quic", version = "0.12.0" }
 moirai-metrics = { path = "moirai-metrics", version = "0.13.0" }
 moirai-utils = { path = "moirai-utils", version = "0.12.1", features = ["std"] }
 moirai-gpu = { path = "moirai-gpu", version = "0.12.0" }
-melinoe = { git = "https://github.com/ryancinsight/melinoe.git", version = "0.10.0", default-features = false }
-themis = { package = "themis-topology", git = "https://github.com/ryancinsight/themis", version = "0.11.1", default-features = false, features = ["std"] }
+melinoe = { version = "0.10.2", default-features = false }
+themis = { package = "themis-topology", version = "0.11.6", default-features = false, features = ["std"] }
 # Kernel resource budget vocabulary for the GPU occupancy planner (atlas ADR 0002).
-mnemosyne-core = { git = "https://github.com/ryancinsight/Mnemosyne.git", version = "0.3.0", package = "mnemosyne-memory-core", default-features = false }
-mnemosyne = { git = "https://github.com/ryancinsight/Mnemosyne.git", version = "0.11.0", package = "mnemosyne-memory", default-features = false }
+mnemosyne-core = { version = "0.4.0", package = "mnemosyne-memory-core", default-features = false }
+mnemosyne = { version = "0.12.0", package = "mnemosyne-memory", default-features = false }
 
 # Network stack (ADR-015): sans-I/O, runtime-agnostic, NOT tokio-coupled.
 # Pure-Rust crypto via moirai-crypto (RustCrypto backend) — no ring, no aws-lc-rs,
