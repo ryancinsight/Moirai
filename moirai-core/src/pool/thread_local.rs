@@ -26,24 +26,29 @@ impl<T> ThreadLocalPool<T> {
     where
         F: FnOnce() -> T,
     {
-        // SAFETY: `ThreadLocalPool` is !Sync (and !Send) via its raw-pointer
-        // phantom marker, so `&self` implies same-thread access; the cell is
-        // therefore not aliased and unique `&mut` is sound.
-        unsafe {
-            let pool = &mut *self.pool.get();
-            pool.pop().unwrap_or_else(create)
-        }
+        let popped = {
+            // SAFETY: `ThreadLocalPool` is !Sync (and !Send) via its raw-pointer
+            // phantom marker, so `&self` implies same-thread access; the mutable
+            // reference ends before `create` runs, so re-entering the pool from
+            // `create` cannot alias it.
+            unsafe { (&mut *self.pool.get()).pop() }
+        };
+        popped.unwrap_or_else(create)
     }
 
     /// Return an object to the pool
     pub fn put(&self, obj: T) {
-        // SAFETY: same-thread uniqueness as in `get_or_create`; the cell is
-        // never aliased on a !Sync type.
+        // SAFETY: `ThreadLocalPool` is !Sync and !Send, so `&self` implies
+        // same-thread access. `new` reserves `max_size`, so `push` cannot
+        // reallocate (or drop `obj`), and the mutable reference ends before
+        // `drop(obj)` runs so re-entering the pool from `T::drop` cannot alias it.
         unsafe {
             let pool = &mut *self.pool.get();
             if pool.len() < self.max_size {
                 pool.push(obj);
+                return;
             }
         }
+        drop(obj);
     }
 }

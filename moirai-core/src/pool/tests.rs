@@ -148,3 +148,45 @@ fn test_concurrent_stack() {
     }
     assert_eq!(count, 400);
 }
+
+#[test]
+fn get_or_create_reentrant_create_does_not_alias() {
+    let pool = super::thread_local::ThreadLocalPool::new(4);
+    let value = pool.get_or_create(|| {
+        pool.put(42);
+        let nested = pool.get_or_create(|| 0);
+        assert_eq!(nested, 42);
+        pool.put(7);
+        99
+    });
+    assert_eq!(value, 99);
+    assert_eq!(pool.get_or_create(|| 0), 7);
+}
+
+#[test]
+fn put_reentrant_drop_does_not_alias() {
+    use core::cell::Cell;
+    use std::rc::Rc;
+
+    struct ReentrantDrop {
+        pool: Rc<super::thread_local::ThreadLocalPool<Option<ReentrantDrop>>>,
+        dropped: Rc<Cell<bool>>,
+    }
+
+    impl Drop for ReentrantDrop {
+        fn drop(&mut self) {
+            self.dropped.set(true);
+            let nested = self.pool.get_or_create(|| panic!("expected pooled entry"));
+            assert!(nested.is_none());
+        }
+    }
+
+    let dropped = Rc::new(Cell::new(false));
+    let pool = Rc::new(super::thread_local::ThreadLocalPool::new(1));
+    pool.put(None);
+    pool.put(Some(ReentrantDrop {
+        pool: Rc::clone(&pool),
+        dropped: Rc::clone(&dropped),
+    }));
+    assert!(dropped.get(), "excess item must drop during put");
+}
