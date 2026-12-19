@@ -138,6 +138,9 @@ jobs:
       - name: Lint workspace
         run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
 
+      - name: Verify production unsafe documentation
+        run: cargo clippy --locked --workspace --all-features --lib --bins --no-deps -- -D clippy::undocumented_unsafe_blocks
+
       - name: Check no_std core crates
         run: |
           cargo check --locked -p moirai-core --no-default-features

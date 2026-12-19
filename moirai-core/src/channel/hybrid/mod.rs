@@ -78,6 +78,7 @@ impl<T: Send> HybridChannel<T> {
 // any future `Clone` impl on a half into a compile error so this contract cannot
 // be silently broken.
 unsafe impl<T: Send> Send for HybridSender<T> {}
+// SAFETY: same SPSC contract as `HybridSender`: unique, `!Sync` (`PhantomData<Cell<()>>`) endpoint, guarded against `Clone` below.
 unsafe impl<T: Send> Send for HybridReceiver<T> {}
 
 /// Compile-time guard protecting the SPSC `Send` soundness contract above.

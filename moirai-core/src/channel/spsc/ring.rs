@@ -55,6 +55,7 @@ pub(crate) struct SpscChannel<T> {
 // withholds `Sync` and asserts only `Send` — the discipline is this wrapper's to
 // make, so this wrapper is where the assertion belongs.
 unsafe impl<T: Send> Send for SpscChannel<T> {}
+// SAFETY: see above; crate-private and accessed only through the single-producer/single-consumer halves.
 unsafe impl<T: Send> Sync for SpscChannel<T> {}
 
 impl<T> SpscChannel<T> {

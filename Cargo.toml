@@ -125,6 +125,7 @@ debug = "line-tables-only"
 # Declared workspace-wide because a member cannot carry its own `[lints.rust]`
 # table alongside `lints.workspace = true`.
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(fuzzing)'] }
+unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }
