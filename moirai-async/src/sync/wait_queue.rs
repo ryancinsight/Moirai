@@ -42,7 +42,9 @@ use std::task::Waker;
 /// lets `grant_oldest` run in amortized O(1) instead of scanning every waiter.
 /// Ids of cancelled waiters are left in the pending queue and skipped lazily
 /// when they reach the front; this avoids an O(n) removal cost on the
-/// cancellation hot path.
+/// cancellation hot path. Whenever `waiters` drains empty, `pending` is
+/// cleared in O(1) so stale cancelled ids cannot accumulate across idle
+/// cycles (`waiters.is_empty() => pending.is_empty()`).
 pub(crate) struct WaitQueue<G> {
     waiters: BTreeMap<u64, WaitEntry<G>>,
     /// Ids of waiters that are still pending, in registration order.
@@ -155,6 +157,9 @@ impl<G> WaitQueue<G> {
             .waiters
             .remove(&id)
             .expect("invariant: entry present, checked above");
+        if self.waiters.is_empty() {
+            self.pending.clear();
+        }
         WaiterPoll::Granted(
             entry
                 .granted
@@ -166,7 +171,11 @@ impl<G> WaitQueue<G> {
     /// unconsumed grant payload if the entry had been granted, so the caller
     /// can restore it; `None` if the entry was pending or absent.
     pub(crate) fn deregister(&mut self, id: u64) -> Option<G> {
-        self.waiters.remove(&id).and_then(|entry| entry.granted)
+        let granted = self.waiters.remove(&id).and_then(|entry| entry.granted);
+        if self.waiters.is_empty() {
+            self.pending.clear();
+        }
+        granted
     }
 }
 
@@ -273,5 +282,29 @@ mod tests {
             WaiterPoll::Granted(31)
         ));
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn deregister_draining_last_waiter_clears_pending_queue() {
+        let mut queue: WaitQueue<()> = WaitQueue::new();
+        let id = queue.register(noop_waker());
+        assert_eq!(queue.deregister(id), None);
+        assert!(queue.is_empty());
+        assert!(queue.pending.is_empty());
+    }
+
+    #[test]
+    fn consuming_last_grant_behind_cancelled_waiter_clears_pending_queue() {
+        let mut queue = WaitQueue::new();
+        let granted = queue.register(noop_waker());
+        assert!(queue.grant_oldest(7_u8).is_some());
+        let cancelled = queue.register(noop_waker());
+        assert_eq!(queue.deregister(cancelled), None);
+        assert!(matches!(
+            queue.poll_waiter(granted, &noop_waker()),
+            WaiterPoll::Granted(7)
+        ));
+        assert!(queue.is_empty());
+        assert!(queue.pending.is_empty());
     }
 }
