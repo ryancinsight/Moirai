@@ -34,6 +34,7 @@ pub const MAX_CLIPBOARD_UNITS: usize = 1 << 20;
 /// not be used. Text absent from the clipboard is `Ok(None)`.
 pub fn read_text() -> io::Result<Option<String>> {
     let session = ClipboardSession::open()?;
+    // SAFETY: `GetClipboardSequenceNumber` has no pointer or lifetime preconditions.
     let snapshot = unsafe { GetClipboardSequenceNumber() };
     // SAFETY: the clipboard is open on this thread; the returned data handle
     // is locked and unlocked below and is not modified.
@@ -41,9 +42,10 @@ pub fn read_text() -> io::Result<Option<String>> {
         // Not text, or a viewer owns the data as a non-text format.
         return Ok(None);
     };
-    let Some(units) = read_handle_units(handle) else {
+    let Some(units_result) = read_handle_units(handle) else {
         return Ok(None);
     };
+    // SAFETY: `GetClipboardSequenceNumber` has no pointer or lifetime preconditions.
     if unsafe { GetClipboardSequenceNumber() } != snapshot {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -51,9 +53,7 @@ pub fn read_text() -> io::Result<Option<String>> {
         ));
     }
     drop(session);
-    if units.len() > MAX_CLIPBOARD_UNITS {
-        return Err(bound_error("clipboard text exceeds the read bound"));
-    }
+    let units = units_result?;
     String::from_utf16(&units).map(Some).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -88,6 +88,7 @@ pub fn write_text(text: &str) -> io::Result<usize> {
     let byte_len = bytes.len();
 
     let _session = ClipboardSession::open()?;
+    // SAFETY: `_session` opened the clipboard on this thread for the call duration.
     unsafe { EmptyClipboard() }.map_err(os_error)?;
     // SAFETY: the allocation is shared only with the clipboard API through
     // `SetClipboardData` below; the locked region is only modified here.
@@ -135,7 +136,7 @@ pub fn write_text(text: &str) -> io::Result<usize> {
 }
 
 /// The data handle's UTF-16 content, bounded and NUL-terminated.
-fn read_handle_units(handle: HANDLE) -> Option<Vec<u16>> {
+fn read_handle_units(handle: HANDLE) -> Option<io::Result<Vec<u16>>> {
     // SAFETY: the handle came from `GetClipboardData` on this thread; the
     // lock is held by the guard below and never taken twice.
     let locked = unsafe { GlobalLock(handle_as_global(handle)) };
@@ -150,16 +151,67 @@ fn read_handle_units(handle: HANDLE) -> Option<Vec<u16>> {
         }
     }
     let _unlock = Unlock(handle_as_global(handle));
-    // SAFETY: the locked global reports its own byte size through
-    // `GlobalSize` and holds UTF-16 units; the NUL terminator required by
-    // CF_UNICODETEXT bounds the scan.
+    // SAFETY: `_unlock` keeps the global handle locked while `GlobalSize`
+    // queries its allocation size in bytes.
     let byte_count = unsafe { GlobalSize(handle_as_global(handle)) };
-    let units = unsafe { std::slice::from_raw_parts(locked.cast::<u16>(), byte_count / 2) };
-    let end = units
-        .iter()
-        .position(|unit| *unit == 0)
-        .unwrap_or(units.len());
-    Some(units[..end].to_vec())
+    // SAFETY: `locked` is a non-null `GlobalLock` pointer pinned by `_unlock`
+    // while `OpenClipboard` holds the clipboard open on this thread;
+    // `CF_UNICODETEXT` requires initialized UTF-16 through the terminating NUL,
+    // and scanning stops at `0` without touching trailing `GlobalSize` slack.
+    unsafe { read_nul_terminated_utf16(locked, byte_count, MAX_CLIPBOARD_UNITS) }
+}
+
+/// Reads a NUL-terminated UTF-16 prefix from a locked global-memory block.
+///
+/// Scans at most `(byte_count / 2).min(max_units.saturating_add(1))` units and
+/// stops at the first `0` unit so trailing uninitialized slack reported by
+/// `GlobalSize` is never read.
+///
+/// # Safety
+/// - `locked` must be non-null and valid for reads of at least the prefix
+///   through the first terminating `0` unit (or `byte_count` bytes if absent),
+///   up to `max_units + 1` units, for the duration of the call.
+/// - No thread may mutate the referenced range concurrently.
+/// - Every `u16` unit visited before returning (through and including the
+///   terminating `0` unit) must be initialized.
+unsafe fn read_nul_terminated_utf16(
+    locked: *const std::ffi::c_void,
+    byte_count: usize,
+    max_units: usize,
+) -> Option<io::Result<Vec<u16>>> {
+    let ptr = locked.cast::<u16>();
+    if !ptr.is_aligned() {
+        return None;
+    }
+    let safe_bytes = byte_count.min(usize::try_from(isize::MAX).unwrap_or(usize::MAX));
+    let unit_cap = safe_bytes / size_of::<u16>();
+    let scan_limit = unit_cap.min(max_units.saturating_add(1));
+    let mut len = 0usize;
+    for idx in 0..scan_limit {
+        // SAFETY: `ptr` is non-null and `u16`-aligned; `idx < scan_limit <=
+        // unit_cap` keeps `ptr.add(idx)` within `safe_bytes <= isize::MAX`;
+        // the caller guarantees every unit visited before returning on `0`
+        // is initialized and free from concurrent writes.
+        let unit = unsafe { ptr.add(idx).read() };
+        if unit == 0 {
+            break;
+        }
+        if len == max_units {
+            return Some(Err(bound_error("clipboard text exceeds the read bound")));
+        }
+        len += 1;
+    }
+    if len == 0 {
+        return Some(Ok(Vec::new()));
+    }
+    let mut out = Vec::with_capacity(len);
+    // SAFETY: the loop above proved `ptr[0..len]` is initialized, `u16`-aligned,
+    // within `isize::MAX` bytes, and unaliased for writes; `out` has capacity `len`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(ptr, out.as_mut_ptr(), len);
+        out.set_len(len);
+    }
+    Some(Ok(out))
 }
 
 /// The clipboard's data handle as the memory handle the global API takes.
@@ -222,7 +274,7 @@ fn io_os_error(error: &windows::core::Error) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_CLIPBOARD_UNITS, read_text, write_text};
+    use super::{MAX_CLIPBOARD_UNITS, read_nul_terminated_utf16, read_text, write_text};
     use std::io::ErrorKind;
 
     #[test]
@@ -271,5 +323,49 @@ mod tests {
         } else {
             let _ = write_text(&original);
         }
+    }
+
+    #[test]
+    fn read_nul_terminated_utf16_stops_before_uninit_slack() {
+        let mut buf = [std::mem::MaybeUninit::<u16>::uninit(); 8];
+        for (idx, unit) in [u16::from(b'o'), u16::from(b'k'), 0]
+            .into_iter()
+            .enumerate()
+        {
+            buf[idx].write(unit);
+        }
+        // SAFETY: `buf` is non-null, `u16`-aligned, and initialized through the NUL at index 2.
+        let res = unsafe {
+            read_nul_terminated_utf16(buf.as_ptr().cast(), buf.len() * size_of::<u16>(), 16)
+        };
+        assert_eq!(
+            res.expect("aligned").expect("in bounds"),
+            vec![u16::from(b'o'), u16::from(b'k')]
+        );
+    }
+
+    #[test]
+    fn read_nul_terminated_utf16_rejects_oversized_without_nul() {
+        let buf = [u16::from(b'a'); 5];
+        // SAFETY: `buf` is initialized for 5 UTF-16 units and `max_units` is 4.
+        let res = unsafe {
+            read_nul_terminated_utf16(buf.as_ptr().cast(), buf.len() * size_of::<u16>(), 4)
+        };
+        assert_eq!(
+            res.expect("aligned").expect_err("oversized").kind(),
+            ErrorKind::Unsupported
+        );
+    }
+
+    #[test]
+    fn read_nul_terminated_utf16_rejects_misaligned_and_empty() {
+        let words = [0u16; 2];
+        let bytes = words.as_ptr().cast::<u8>();
+        // SAFETY: `words` is `u16`-aligned and 4 bytes long, so `bytes.add(1)` is deterministically misaligned.
+        let misaligned = unsafe { read_nul_terminated_utf16(bytes.add(1).cast(), 2, 4) };
+        assert!(misaligned.is_none());
+        // SAFETY: `bytes` is `u16`-aligned and `byte_count == 0` performs zero reads.
+        let empty = unsafe { read_nul_terminated_utf16(bytes.cast(), 0, 4) };
+        assert_eq!(empty.expect("aligned").expect("empty"), Vec::<u16>::new());
     }
 }

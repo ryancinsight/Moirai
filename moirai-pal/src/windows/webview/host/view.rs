@@ -100,8 +100,11 @@ impl WebViewHost {
         let environment = create_environment(config.wait(), config.user_data_folder())?;
         let controller = create_controller(&environment, window.hwnd, config.wait())?;
         present_in_client_area(&controller, window.hwnd)?;
+        // SAFETY: STA owner-thread call; `controller` is a live owned WebView2 controller interface.
         let webview = unsafe { controller.CoreWebView2() }.map_err(windows_error)?;
+        // SAFETY: STA owner-thread call; `webview` is a live owned `ICoreWebView2` interface.
         let settings = unsafe { webview.Settings() }.map_err(windows_error)?;
+        // SAFETY: STA owner-thread call; `settings` is a live owned `ICoreWebView2Settings` interface.
         unsafe {
             settings
                 .SetAreDefaultContextMenusEnabled(false)
@@ -159,6 +162,7 @@ impl WebViewHost {
             ));
         }
         let controller = self.controller.as_ref().ok_or_else(closed_error)?;
+        // SAFETY: STA owner-thread call; `controller` is a live owned WebView2 controller interface.
         unsafe {
             controller
                 .SetBounds(RECT {
@@ -238,6 +242,7 @@ impl WebViewHost {
         validate_message(json.as_bytes())?;
         let webview = self.webview.as_ref().ok_or_else(closed_error)?;
         let value = encode_utf16(json, MAX_WEBVIEW_MESSAGE_UNITS)?;
+        // SAFETY: STA owner-thread call; `webview` is live and WebView2 synchronously copies NUL-terminated `value`.
         unsafe {
             webview
                 .PostWebMessageAsJson(PCWSTR(value.as_ptr()))

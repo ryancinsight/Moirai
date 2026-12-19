@@ -13,7 +13,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DestroyWindow,
-    DispatchMessageW, GetClientRect, HMENU, IDC_ARROW, IsWindow, LoadCursorW, MWMO_INPUTAVAILABLE,
+    DispatchMessageW, GetClientRect, HMENU, IDC_ARROW, LoadCursorW, MWMO_INPUTAVAILABLE,
     MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW, SW_SHOW,
     SW_SHOWMAXIMIZED, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WNDCLASSW,
     WS_OVERLAPPEDWINDOW,
@@ -79,6 +79,7 @@ impl ThreadDpiAwarenessContext {
         let previous =
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         if previous.is_invalid() {
+            // SAFETY: reads the calling thread's last-error slot immediately after the failed Win32 call.
             let error = unsafe { GetLastError() };
             return Err(io::Error::from_raw_os_error(error.0 as i32));
         }
@@ -268,6 +269,9 @@ impl NativeWindow {
     /// the next call.
     pub fn poll_events(&mut self) -> io::Result<Vec<WindowEvent>> {
         let mut message = windows::Win32::UI::WindowsAndMessaging::MSG::default();
+        if !self.destroyed && self.state.with(|s| s.natively_destroyed) {
+            self.destroyed = true;
+        }
         for _ in 0..MAX_PUMP_MESSAGES {
             if self.destroyed {
                 break;
@@ -283,6 +287,9 @@ impl NativeWindow {
             unsafe {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
+            }
+            if self.state.with(|s| s.natively_destroyed) {
+                self.destroyed = true;
             }
         }
         let mut events = self.state.with(|state| {
@@ -373,9 +380,8 @@ impl NativeWindow {
         // Remove the subclass while the HWND is still valid. The adapter's
         // destructor is thread-affine and restores the original window proc.
         self.accessibility.take();
-        // SAFETY: the handle belongs to this thread and IsWindow only observes
-        // the handle before the synchronous DestroyWindow call.
-        if unsafe { IsWindow(Some(self.hwnd)) }.as_bool() {
+        if !self.state.with(|s| s.natively_destroyed) {
+            // SAFETY: owner-thread call; `!natively_destroyed` proves `WM_NCDESTROY` has not run (no recycling), and userdata keeps `state` alive.
             unsafe { DestroyWindow(self.hwnd) }.map_err(windows_error)?;
         }
         self.destroyed = true;
@@ -393,9 +399,8 @@ impl Drop for NativeWindow {
             // fallback. The window holds its own count of the callback state,
             // so a failed call leaves the window with valid state rather than
             // freeing it under a live handle.
-            // SAFETY: the handle was created on this thread and remains owned by
-            // this object until the destructor finishes.
-            if unsafe { IsWindow(Some(self.hwnd)) }.as_bool() {
+            if !self.state.with(|s| s.natively_destroyed) {
+                // SAFETY: owner-thread drop; `!natively_destroyed` proves `WM_NCDESTROY` has not run (no recycling), and userdata keeps `state` alive.
                 let _ = unsafe { DestroyWindow(self.hwnd) };
             }
             self.destroyed = true;
