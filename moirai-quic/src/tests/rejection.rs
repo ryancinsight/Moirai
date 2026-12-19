@@ -390,3 +390,30 @@ fn exhausted_send_window_times_out_without_unbounded_queue_growth() {
         ));
     });
 }
+
+#[test]
+fn exhausted_send_window_aborts_an_owned_frame_like_a_borrowed_one() {
+    let _trace = trace();
+    let executor = executor();
+    let (server, client) = endpoints(&executor, &config(37, 1, DEADLINE));
+    let (server_connection, client_connection) = pair(&server, &client);
+    moirai_executor::block_on(async {
+        let mut sender = client_connection.open_stream().await.expect("sender");
+        sender
+            .send_message_owned(payload(37))
+            .await
+            .expect("first owned frame fills peer receive window");
+        let _receiving = server_connection
+            .accept_stream()
+            .await
+            .expect("peer holds unread frame");
+        assert!(matches!(
+            sender.send_message_owned(payload(37)).await,
+            Err(QuicError::TimedOut("send message"))
+        ));
+        assert!(matches!(
+            sender.send_message_owned(payload(1)).await,
+            Err(QuicError::Closed)
+        ));
+    });
+}

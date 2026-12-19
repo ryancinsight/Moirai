@@ -57,44 +57,76 @@ impl QuicStream {
 
     /// Write one complete bounded message within one deadline.
     ///
+    /// The prefix and payload are copied once into one exact-size frame that
+    /// the transport retains until acknowledgement, instead of one buffer
+    /// for the prefix and one per accepted payload write. Use
+    /// [`Self::send_message_owned`] to hand over a buffer without copying.
+    ///
     /// # Errors
     /// Returns size, closed, timeout or write failures. Oversized local input is
     /// rejected before writing and leaves framing intact; failed/partial writes
     /// invalidate the stream.
     pub async fn send_message(&mut self, bytes: &[u8]) -> Result<(), QuicError> {
+        let prefix = self.admit(bytes.len())?;
+        let mut frame = Vec::new();
+        frame
+            .try_reserve_exact(prefix.len() + bytes.len())
+            .map_err(out_of_memory)?;
+        frame.extend_from_slice(&prefix);
+        frame.extend_from_slice(bytes);
+        self.write_frame(frame, None).await
+    }
+
+    /// Write one complete bounded message, taking ownership of its bytes.
+    ///
+    /// The transport retains `bytes` itself until acknowledgement, so no
+    /// payload byte is copied; only the four-byte prefix is allocated.
+    /// Framing, admission, deadline and abort behaviour equal
+    /// [`Self::send_message`]. A rejected message is dropped.
+    ///
+    /// # Errors
+    /// Returns size, closed, timeout or write failures, as
+    /// [`Self::send_message`] does.
+    pub async fn send_message_owned(&mut self, bytes: Vec<u8>) -> Result<(), QuicError> {
+        let prefix = self.admit(bytes.len())?;
+        self.write_frame(prefix.to_vec(), Some(bytes)).await
+    }
+
+    /// Admit one local message and return its length prefix.
+    fn admit(&self, length: usize) -> Result<[u8; 4], QuicError> {
         self.health.check()?;
-        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let size = u64::try_from(length).unwrap_or(u64::MAX);
+        let too_large = QuicError::MessageTooLarge {
+            size,
+            limit: self.max_frame_bytes,
+        };
         if size > u64::from(self.max_frame_bytes) {
-            return Err(QuicError::MessageTooLarge {
-                size,
-                limit: self.max_frame_bytes,
-            });
+            return Err(too_large);
         }
         if self.aborted || self.send_finished {
             return Err(QuicError::Closed);
         }
+        u32::try_from(length)
+            .map(u32::to_be_bytes)
+            .map_err(|_| too_large)
+    }
+
+    /// Hand owned frame chunks to the transport within one deadline.
+    async fn write_frame(&mut self, head: Vec<u8>, tail: Option<Vec<u8>>) -> Result<(), QuicError> {
         let deadline = self.deadline;
         let mut guard = FrameGuard {
             stream: self,
             complete: false,
         };
+        // Quinn queues owned chunks by reference count; borrowed slices would
+        // be copied again into one allocation per accepted write.
         let operation = async {
-            let length = u32::try_from(bytes.len()).map_err(|_| QuicError::MessageTooLarge {
-                size,
-                limit: guard.stream.max_frame_bytes,
-            })?;
-            guard
-                .stream
-                .send
-                .write_all(&length.to_be_bytes())
-                .await
-                .map_err(QuicError::Write)?;
-            guard
-                .stream
-                .send
-                .write_all(bytes)
-                .await
-                .map_err(QuicError::Write)
+            let send = &mut guard.stream.send;
+            match tail {
+                None => send.write_chunk(head.into()).await,
+                Some(tail) => send.write_all_chunks(&mut [head.into(), tail.into()]).await,
+            }
+            .map_err(QuicError::Write)
         };
         let result = bounded(deadline, "send message", operation).await;
         guard.stream.health.check()?;
@@ -191,9 +223,7 @@ impl QuicStream {
             } else {
                 payload
                     .try_reserve_exact(capacity - payload.len())
-                    .map_err(|error| {
-                        QuicError::Io(std::io::Error::new(std::io::ErrorKind::OutOfMemory, error))
-                    })?;
+                    .map_err(out_of_memory)?;
                 payload.resize(capacity, 0);
             }
             guard
@@ -267,6 +297,10 @@ impl QuicStream {
         let _ = self.send.reset(super::error::CANCELLED);
         let _ = self.recv.stop(super::error::CANCELLED);
     }
+}
+
+fn out_of_memory(error: std::collections::TryReserveError) -> QuicError {
+    QuicError::Io(std::io::Error::new(std::io::ErrorKind::OutOfMemory, error))
 }
 
 struct FrameGuard<'a> {

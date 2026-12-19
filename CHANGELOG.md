@@ -15,6 +15,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with unchanged behaviour. Errors and EOF leave the buffer empty. The
   `quic_load` probe keeps one buffer per stream. Over its 16 x 128 x 65,560-byte
   workload, that removes 4,096 receive allocations and 268 MB of zero-fill.
+- `QuicStream::send_message_owned` sends a caller-owned `Vec<u8>`. The
+  transport keeps that buffer until acknowledgement, so no payload byte is
+  copied and only the four-byte prefix is allocated. Framing, admission,
+  deadline and abort behaviour match `send_message`.
+
+### Changed
+
+- `send_message` copies the prefix and payload once into one exact-size frame
+  and hands it to quinn as an owned chunk. Before, quinn allocated one buffer
+  for the prefix and one for each accepted payload write. A steady-state
+  20,000-byte send now makes 1 allocation of 20,004 bytes on the calling
+  thread, down from 3 allocations of 20,260 bytes. The bytes copied are the
+  same, and loopback throughput is unchanged within run-to-run noise. A new
+  allocation-counting test binary holds these counts.
 
 ## [0.13.0] - Unreleased
 

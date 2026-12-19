@@ -284,3 +284,56 @@ fn reused_receive_buffer_keeps_capacity_and_exact_message_bytes() {
         sizes.iter().map(|&size| payload(size)).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn owned_and_borrowed_sends_share_framing_across_window_stalls() {
+    let _trace = trace();
+    let executor = executor();
+    // One frame fills the stream window, so every later message waits for
+    // fresh credit and is accepted in partial writes.
+    let (server, client) = endpoints(&executor, &config(4096, 1, DEADLINE));
+    let (server_connection, client_connection) = pair(&server, &client);
+    let sizes = [4096_usize, 0, 4096, 1, 4095, 4096, 17];
+    let (received, ()) = moirai_executor::block_on(futures::future::join(
+        async {
+            let mut stream = server_connection.accept_stream().await.expect("accept");
+            let mut buffer = Vec::new();
+            let mut received = Vec::new();
+            while stream
+                .recv_message_into(&mut buffer)
+                .await
+                .expect("framed receive")
+            {
+                received.push(buffer.clone());
+            }
+            received
+        },
+        async {
+            let mut stream = client_connection.open_stream().await.expect("stream");
+            assert!(matches!(
+                stream.send_message_owned(payload(4097)).await,
+                Err(QuicError::MessageTooLarge {
+                    size: 4097,
+                    limit: 4096
+                })
+            ));
+            for (index, size) in sizes.into_iter().enumerate() {
+                if index % 2 == 0 {
+                    stream.send_message_owned(payload(size)).await
+                } else {
+                    stream.send_message(&payload(size)).await
+                }
+                .expect("framed send");
+            }
+            stream.finish_and_wait().await.expect("acknowledged FIN");
+            assert!(matches!(
+                stream.send_message_owned(Vec::new()).await,
+                Err(QuicError::Closed)
+            ));
+        },
+    ));
+    assert_eq!(
+        received,
+        sizes.iter().map(|&size| payload(size)).collect::<Vec<_>>()
+    );
+}
