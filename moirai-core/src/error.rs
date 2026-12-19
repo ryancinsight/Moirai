@@ -1,5 +1,6 @@
 //! Error types and handling for the Moirai runtime.
 
+use crate::platform::String;
 use core::fmt;
 
 /// Errors that can occur during task operations.

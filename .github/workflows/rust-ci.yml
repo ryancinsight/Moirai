@@ -138,6 +138,14 @@ jobs:
       - name: Lint workspace
         run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
 
+      - name: Check no_std core crates
+        run: |
+          cargo check --locked -p moirai-core --no-default-features
+          cargo check --locked -p moirai-core --no-default-features --features no-std
+          cargo check --locked -p moirai-core --no-default-features --features std
+          cargo check --locked -p moirai-core --no-default-features --features mnemosyne
+          cargo check --locked -p moirai-utils --no-default-features
+
       - name: Run native iterator and integration tests with default features
         run: cargo nextest run --locked -p moirai-iter -p moirai-tests
 
