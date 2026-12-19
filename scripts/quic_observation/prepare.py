@@ -22,7 +22,11 @@ def digest(raw):
 
 
 def registry_source(root):
-    packages = tomllib.loads((root/'Cargo.lock').read_text())['package']
+    return _registry_source((root/'Cargo.lock').read_text())
+
+
+def _registry_source(original):
+    packages = tomllib.loads(original)['package']
     package = next(p for p in packages if p['name'] == ENGINE)
     if package['version'] != VERSION:
         raise ValueError('observation patch requires the exact pinned engine')
@@ -88,11 +92,19 @@ def diagnostic_lock(original):
     return observed
 
 
-def verify_provenance(report, root):
-    source, checksum = registry_source(root)
+def recovery_lock(root):
+    """Immutable input for the 2026-10-14 evidence, from 03dcc4a31d7f793e4cb1cb7d96ff74f47033946c."""
+    raw = (root/'moirai-quic/measurements/recovery/2026-10-14/Cargo.lock.snapshot').read_bytes()
+    if digest(raw) != 'c9b6224a40f69a3406c8b4e1bcc0a0b378b319fa48beab942d25f4371b853ee7':
+        raise ValueError('archived recovery lock differs from the measured revision')
+    return raw.decode('utf-8')
+
+
+def verify_provenance(report, root, *, archived=False):
+    original = recovery_lock(root) if archived else (root/'Cargo.lock').read_text()
+    source, checksum = _registry_source(original)
     with tempfile.TemporaryDirectory() as temporary:
         expected = patch_source(source, Path(temporary)/'engine', root)
-    original = (root/'Cargo.lock').read_text()
     expected.update({'registry_checksum': checksum,
                      'canonical_lock_sha256': digest(original.encode()),
                      'diagnostic_lock_sha256': digest(diagnostic_lock(original).encode())})

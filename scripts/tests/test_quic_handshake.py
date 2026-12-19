@@ -8,6 +8,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from quic_observation.prepare import recovery_lock
 from quic_profiles import verify
 from quic_observation.audit import state_pair
 
@@ -44,7 +45,7 @@ class HandshakeRecoveryEvidence(unittest.TestCase):
         paths = [*sorted(DIRECTORY.glob('03dcc4a3-matrix-*.json.gz')),
                  *sorted(DIRECTORY.glob('03dcc4a3-fairness-*.json.gz'))]
         shards = [json.loads(gzip.decompress(p.read_bytes())) for p in paths]
-        result = trace_audit(shards)
+        result = trace_audit(shards, archived=True)
         self.assertEqual(result, json.loads(gzip.decompress(
             (DIRECTORY/'03dcc4a3-audit.json.gz').read_bytes())))
         self.assertEqual({p: (c['pairs'], c['passed']) for p, c in result['counts'].items()}, {
@@ -145,7 +146,7 @@ class HandshakeRecoveryEvidence(unittest.TestCase):
         self.assertNotEqual(value['candidate_mod_sha256'], value['baseline_mod_sha256'])
         measured = json.loads(gzip.decompress((DIRECTORY/'handshake-measured-patch.json.gz').read_bytes()))
         self.assertEqual(value['candidate_patch_sha256'], measured['patch_sha256'])
-        self.assertEqual(value['canonical_lock_sha256'], hashlib.sha256((ROOT/'Cargo.lock').read_bytes()).hexdigest())
+        self.assertEqual(value['canonical_lock_sha256'], hashlib.sha256(recovery_lock(ROOT).encode()).hexdigest())
         self.assertEqual(value['result']['returncode'], 0)
         self.assertIn('23 tests run: 23 passed, 0 skipped', value['log'])
         self.assertNotEqual(value['rejected_invocation']['result']['returncode'], 0)

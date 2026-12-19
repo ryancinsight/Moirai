@@ -90,7 +90,7 @@ def protocol_trace(text, success):
             "before_drain": terminal[0] if terminal else None, "last": samples[-1]}
 
 
-def trace_audit(shards):
+def trace_audit(shards, *, archived=False):
     result = audit(shards)
     observed = any("engine_observation" in s for s in shards)
     if observed:
@@ -102,7 +102,7 @@ def trace_audit(shards):
         require(all(s.get("engine_observation") == shards[0].get("engine_observation")
                     for s in shards), "mixed diagnostic engine provenance")
         provenance = shards[0]["engine_observation"]
-        verify_provenance(provenance, root)
+        verify_provenance(provenance, root, archived=archived)
         require(provenance["patch_sha256"] == patch and provenance["version"] == "0.11.19",
                 "diagnostic patch identity differs")
         require(all(s["lock_sha256"] == provenance["canonical_lock_sha256"] for s in shards),

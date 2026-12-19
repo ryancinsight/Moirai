@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The crates below move to 0.13.0. Inherited workspace members that did not
   change their API stay on their 0.12 patch.
 
+#### moirai-sync, moirai-transport and moirai-quic 0.13.0
+
+- Align the registry dependency graph with moirai-core 0.13.0 so consumers
+  share the same scheduler, executor and PAL types.
+- Use atomic `try_update` for QUIC admission, retained buffer budgets, PAL
+  waiter IDs and timers, and the core IPC test sequence. Loom 0.7.2 keeps
+  its own timer method. Ordering and overflow behavior are unchanged.
+- Verify archived QUIC measurements with their measured lockfile. Live
+  recovery runs continue to use the workspace lockfile.
+
 #### moirai-core 0.13.0
 
 - `PreemptionConfig::time_slice_us` and `min_execution_time_us` (`u64`
