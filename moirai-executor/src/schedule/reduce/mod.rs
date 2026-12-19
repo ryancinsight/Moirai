@@ -15,7 +15,7 @@ struct ReduceSlot<T> {
     initialized: AtomicBool,
 }
 
-// Safety: each slot is written by exactly one scheduled chunk and read by the
+// SAFETY: each slot is written by exactly one scheduled chunk and read by the
 // parent after the scoped completion counter reaches zero. `T: Send` is
 // required because values cross worker-thread boundaries.
 unsafe impl<T: Send> Sync for ReduceSlot<T> {}
@@ -64,7 +64,7 @@ impl<T> ReduceSlot<T> {
     }
 
     fn write(&self, value: T) {
-        // Safety: a chunk owns exactly one slot index. No other worker writes
+        // SAFETY: a chunk owns exactly one slot index. No other worker writes
         // the same slot, and the parent reads only after scoped completion.
         unsafe {
             (*self.value.get()).write(value);
@@ -74,7 +74,7 @@ impl<T> ReduceSlot<T> {
 
     fn take(&self) -> Option<T> {
         if self.initialized.swap(false, Ordering::AcqRel) {
-            // Safety: initialized=true is stored only after `write` initializes
+            // SAFETY: initialized=true is stored only after `write` initializes
             // the slot. The swap gives the caller unique read ownership.
             Some(unsafe { (*self.value.get()).assume_init_read() })
         } else {

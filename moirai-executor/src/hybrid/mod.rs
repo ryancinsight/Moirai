@@ -42,7 +42,7 @@ struct MetricsRef {
     metrics: NonNull<ExecutorMetrics>,
 }
 
-// Safety: `MetricsRef` points at `HybridExecutor.metrics`. Construction retains
+// SAFETY: `MetricsRef` points at `HybridExecutor.metrics`. Construction retains
 // the metrics Arc in the scheduler's lifetime owner, and each scheduled job
 // retains scheduler state until its final metrics access completes.
 unsafe impl Send for MetricsRef {}
@@ -57,7 +57,7 @@ impl MetricsRef {
 
     #[inline]
     fn get(self) -> &'static ExecutorMetrics {
-        // Safety: see the `Send` impl invariant. The returned reference is used
+        // SAFETY: see the `Send` impl invariant. The returned reference is used
         // only inside scheduled jobs that complete before executor destruction.
         unsafe { self.metrics.as_ref() }
     }

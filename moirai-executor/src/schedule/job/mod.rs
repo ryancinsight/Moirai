@@ -142,7 +142,7 @@ impl InlineJob {
             drop: drop_inline::<F>,
         };
 
-        // Safety: `inline_job_fits` proves size and alignment fit the storage.
+        // SAFETY: `inline_job_fits` proves size and alignment fit the storage.
         unsafe {
             job.storage.as_mut_ptr::<F>().write(task);
         }
@@ -152,7 +152,7 @@ impl InlineJob {
 
     fn execute(&mut self, worker_id: usize) -> bool {
         self.drop = drop_consumed;
-        // Safety: `InlineJob::new` initialized storage as the same `F` used to
+        // SAFETY: `InlineJob::new` initialized storage as the same `F` used to
         // create this function pointer. Replacing `drop` before execution
         // prevents a second drop after `execute_inline` moves the closure out.
         unsafe { (self.execute)(&mut self.storage, worker_id) }
@@ -164,7 +164,7 @@ impl Drop for InlineJob {
         // Lifecycle-token cleanup may notify arbitrary waiter code. Keep that
         // callback inside the job boundary's guarded panic disposal path.
         run_caught(|| {
-            // Safety: storage contains the initialized closure until `execute`
+            // SAFETY: storage contains the initialized closure until `execute`
             // swaps this function pointer to `drop_consumed`.
             unsafe { (self.drop)(&mut self.storage) };
         });
@@ -216,7 +216,7 @@ unsafe fn execute_inline<F>(storage: *mut InlineJobStorage, worker_id: usize) ->
 where
     F: FnOnce(usize) + Send,
 {
-    // Safety: `InlineJob::new` initialized this storage as `F`; execute reads
+    // SAFETY: `InlineJob::new` initialized this storage as `F`; execute reads
     // it exactly once before marking the inline job consumed.
     let task = unsafe { ptr::read((*storage).as_mut_ptr::<F>()) };
     run_caught(|| task(worker_id))
@@ -230,10 +230,11 @@ where
     F: FnOnce(usize) + Send,
     Complete: FnOnce(bool) + Send,
 {
-    // SAFETY: `InlineJob::new_scoped` initialized the storage with this exact
-    // scoped wrapper type and execution consumes it once.
-    let ScopedJob { task, complete } =
-        unsafe { ptr::read((*storage).as_mut_ptr::<ScopedJob<F, Complete>>()) };
+    let ScopedJob { task, complete } = {
+        // SAFETY: `InlineJob::new_scoped` initialized the storage with this exact
+        // scoped wrapper type and execution consumes it once.
+        unsafe { ptr::read((*storage).as_mut_ptr::<ScopedJob<F, Complete>>()) }
+    };
     let succeeded = run_scoped_task(task, worker_id);
     complete(succeeded);
     succeeded
@@ -272,7 +273,7 @@ where
 }
 
 unsafe fn drop_inline<F>(storage: *mut InlineJobStorage) {
-    // Safety: called only when the inline job was not consumed.
+    // SAFETY: called only when the inline job was not consumed.
     unsafe {
         ptr::drop_in_place((*storage).as_mut_ptr::<F>());
     }
