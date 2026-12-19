@@ -62,6 +62,7 @@ impl BrowserExit {
                 // SAFETY: these exclusive outputs live through the synchronous SDK getters.
                 unsafe { args.BrowserProcessId(&mut actual) }
                     .map_err(|error| callback_context("WebView2 exited browser PID", error))?;
+                // SAFETY: `args` is a live COM event-args pointer and `kind` is a valid out-parameter.
                 unsafe { args.BrowserProcessExitKind(&mut kind) }
                     .map_err(|error| callback_context("WebView2 browser exit kind", error))?;
                 if actual != expected {

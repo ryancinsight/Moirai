@@ -37,6 +37,7 @@ pub(super) unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // SAFETY: Win32 window-procedure callback on the owner thread; `hwnd` is live for this dispatch and userdata/message pointers are checked before dereference.
     unsafe {
         if message == WM_NCCREATE {
             // SAFETY: WM_NCCREATE supplies a CREATESTRUCTW pointer for this window;
@@ -212,11 +213,16 @@ pub(super) unsafe extern "system" fn window_proc(
             WM_PRINT => {
                 // DefWindowProcW sends WM_PRINTCLIENT and WM_ERASEBKGND to this
                 // window synchronously; no state is lent across the call.
+                // Hold an owned count across `DefWindowProcW`, which can
+                // re-entrantly dispatch `WM_NCDESTROY` and release userdata.
+                let held = SharedWindowState::clone(&state);
                 let result = DefWindowProcW(hwnd, message, wparam, lparam);
                 let hdc = HDC(wparam.0 as *mut c_void);
-                // SAFETY: WM_PRINT supplies a live destination HDC for the
-                // synchronous full-window render.
-                paint_frame(hwnd, &state, hdc);
+                if !held.with(|s| s.natively_destroyed) {
+                    // SAFETY: `WM_PRINT` supplies a live destination HDC, `held`
+                    // keeps `state` alive, and `!natively_destroyed` confirms `hwnd` is live.
+                    paint_frame(hwnd, &held, hdc);
+                }
                 return result;
             }
             WM_PRINTCLIENT => {
@@ -231,7 +237,10 @@ pub(super) unsafe extern "system" fn window_proc(
                 paint(hwnd, &state);
             }
             WM_NCDESTROY => {
-                state.with(|state| state.push(WindowEvent::Destroyed));
+                state.with(|state| {
+                    state.natively_destroyed = true;
+                    state.push(WindowEvent::Destroyed);
+                });
                 // SAFETY: clearing the module-owned userdata before returning from
                 // WM_NCDESTROY prevents later messages from observing stale state.
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);

@@ -143,8 +143,8 @@ fn open_client(path: &[u16], deadline: Instant) -> io::Result<Option<File>> {
             )
         };
         match opened {
-            // SAFETY: the handle was just opened and is owned by nothing else.
             Ok(handle) => {
+                // SAFETY: `CreateFileW` returned `Ok(handle)`, granting sole ownership of a valid OS handle.
                 return Ok(Some(File::from(unsafe {
                     OwnedHandle::from_raw_handle(handle.0)
                 })));
