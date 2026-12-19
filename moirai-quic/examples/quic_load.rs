@@ -35,21 +35,18 @@ fn main() -> ProbeResult<()> {
             );
         }
     };
-    if arguments[0] == "server" {
-        probe::<true>(peer, plan, &recovery)
-    } else {
-        probe::<false>(peer, plan, &recovery)
-    }
+    probe(arguments[0] == "server", peer, plan, &recovery)
 }
 
-fn probe<const RESPONDER: bool>(
+fn probe(
+    responder: bool,
     address: SocketAddr,
     plan: Plan,
     recovery: &load::recovery::Recovery,
 ) -> ProbeResult<()> {
     recovery.emit("start")?;
-    let endpoint = endpoint::<RESPONDER>(address, plan)?;
-    if RESPONDER {
+    let endpoint = endpoint(responder, address, plan)?;
+    if responder {
         println!(
             "{}",
             serde_json::json!({"ready": endpoint.local_addr()?.to_string()})
@@ -60,7 +57,7 @@ fn probe<const RESPONDER: bool>(
     let outcome = moirai_executor::block_on(moirai_async::timer::timeout(
         Duration::from_secs(60),
         async {
-            let exchange = run::<RESPONDER>(&endpoint, address, plan, started);
+            let exchange = run(responder, &endpoint, address, plan, started);
             let observe = recovery.observe();
             futures::pin_mut!(exchange, observe);
             match futures::future::select(exchange, observe).await {
@@ -100,7 +97,7 @@ fn probe<const RESPONDER: bool>(
     drained?;
     println!(
         "{}",
-        serde_json::to_string(&report::<RESPONDER>(plan, result)?)?
+        serde_json::to_string(&report(responder, plan, result)?)?
     );
     Ok(())
 }
