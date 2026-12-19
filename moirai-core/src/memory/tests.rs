@@ -71,3 +71,27 @@ fn cache_aligned_allocation_is_line_aligned_and_round_trips() {
     // this call, and nothing else references it.
     unsafe { CacheAlignedAllocator::deallocate(ptr, count) };
 }
+
+#[test]
+fn cache_aligned_allocation_rejects_zero_count_and_zst() {
+    assert!(CacheAlignedAllocator::allocate::<u64>(0).is_none());
+    assert!(CacheAlignedAllocator::allocate::<()>(4).is_none());
+}
+
+#[test]
+fn cache_aligned_allocation_preserves_over_alignment() {
+    #[repr(align(256))]
+    struct OverAligned(u8);
+
+    let count = 2;
+    let ptr =
+        CacheAlignedAllocator::allocate::<OverAligned>(count).expect("over-aligned alloc works");
+    assert_eq!(ptr.as_ptr().addr() % 256, 0);
+    // SAFETY: `ptr` came from `allocate::<OverAligned>(count)` above, is live,
+    // uniquely owned, properly aligned, and unused afterwards.
+    unsafe {
+        ptr.as_ptr().write(OverAligned(7));
+        assert_eq!(ptr.as_ptr().read().0, 7);
+        CacheAlignedAllocator::deallocate(ptr, count);
+    }
+}

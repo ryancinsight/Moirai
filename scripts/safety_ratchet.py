@@ -24,7 +24,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BASELINE = 92  # only ever edited downward toward 0
+BASELINE = 90  # only ever edited downward toward 0
 EXCLUDED_TOP_DIRS = {".git", "benchmarks", "tests", "fuzz", "target", "docs", "scripts"}
 EXCLUDED_SUBDIRS = {"tests", "benches", "examples"}
 SAFETY_COMMENT = re.compile(r"//\s*SAFETY:\s*\S")

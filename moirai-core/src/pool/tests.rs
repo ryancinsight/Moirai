@@ -148,3 +148,17 @@ fn test_concurrent_stack() {
     }
     assert_eq!(count, 400);
 }
+
+#[test]
+fn get_or_create_reentrant_create_does_not_alias() {
+    let pool = super::thread_local::ThreadLocalPool::new(4);
+    let value = pool.get_or_create(|| {
+        pool.put(42);
+        let nested = pool.get_or_create(|| 0);
+        assert_eq!(nested, 42);
+        pool.put(7);
+        99
+    });
+    assert_eq!(value, 99);
+    assert_eq!(pool.get_or_create(|| 0), 7);
+}

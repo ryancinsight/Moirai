@@ -26,13 +26,14 @@ impl<T> ThreadLocalPool<T> {
     where
         F: FnOnce() -> T,
     {
-        // SAFETY: `ThreadLocalPool` is !Sync (and !Send) via its raw-pointer
-        // phantom marker, so `&self` implies same-thread access; the cell is
-        // therefore not aliased and unique `&mut` is sound.
-        unsafe {
-            let pool = &mut *self.pool.get();
-            pool.pop().unwrap_or_else(create)
-        }
+        let popped = {
+            // SAFETY: `ThreadLocalPool` is !Sync (and !Send) via its raw-pointer
+            // phantom marker, so `&self` implies same-thread access; the mutable
+            // reference ends before `create` runs, so re-entering the pool from
+            // `create` cannot alias it.
+            unsafe { (&mut *self.pool.get()).pop() }
+        };
+        popped.unwrap_or_else(create)
     }
 
     /// Return an object to the pool

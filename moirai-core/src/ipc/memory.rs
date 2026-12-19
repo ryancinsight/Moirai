@@ -88,6 +88,9 @@ mod win {
     pub const INVALID_HANDLE_VALUE: usize = usize::MAX;
     pub const ERROR_ALREADY_EXISTS: i32 = 183;
 
+    // SAFETY: Signatures match the Win32 `kernel32` file-mapping C ABI from
+    // the Windows SDK; all callers validate handles, pointers, and byte spans
+    // before invoking these foreign functions.
     unsafe extern "system" {
         pub fn CreateFileMappingW(
             file: usize,

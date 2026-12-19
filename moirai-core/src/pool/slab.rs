@@ -1,28 +1,34 @@
 use super::stack::CacheAligned;
 use crate::platform::*;
 
-#[cfg(target_pointer_width = "64")]
+#[cfg(target_has_atomic = "64")]
 mod pack {
-    pub const INDEX_MASK: usize = 0xFFFF_FFFF;
+    pub type Packed = u64;
+    pub type AtomicPacked = super::AtomicU64;
+    pub const INDEX_MASK: Packed = 0xFFFF_FFFF;
     pub const GEN_SHIFT: u32 = 32;
 }
 
-#[cfg(not(target_pointer_width = "64"))]
+#[cfg(not(target_has_atomic = "64"))]
 mod pack {
-    pub const INDEX_MASK: usize = 0xFFFF;
+    pub type Packed = usize;
+    pub type AtomicPacked = super::AtomicUsize;
+    pub const INDEX_MASK: Packed = 0xFFFF;
     pub const GEN_SHIFT: u32 = 16;
 }
 
-use pack::*;
+use pack::{AtomicPacked, GEN_SHIFT, INDEX_MASK, Packed};
 
 #[inline]
-fn pack(index: usize, generation: usize) -> usize {
-    (index & INDEX_MASK) | (generation << GEN_SHIFT)
+fn pack(index: usize, generation: Packed) -> Packed {
+    let idx = Packed::try_from(index).expect("invariant: slab index fits within Packed");
+    (idx & INDEX_MASK) | (generation << GEN_SHIFT)
 }
 
 #[inline]
-fn unpack(val: usize) -> (usize, usize) {
-    (val & INDEX_MASK, val >> GEN_SHIFT)
+fn unpack(val: Packed) -> (usize, Packed) {
+    let idx = usize::try_from(val & INDEX_MASK).expect("invariant: masked slab index fits usize");
+    (idx, val >> GEN_SHIFT)
 }
 
 /// Slab allocator for efficient task storage (inspired by Tokio)
@@ -39,8 +45,8 @@ fn unpack(val: usize) -> (usize, usize) {
 pub struct SlabAllocator<T> {
     /// Storage for all items
     entries: Box<[SlabEntry<T>]>,
-    /// Next free slot (generation-packed to prevent ABA)
-    next_free: AtomicUsize,
+    /// Next free slot (generation-packed to prevent ABA; cache-line isolated)
+    next_free: CacheAligned<AtomicPacked>,
     /// Number of allocated items
     len: CacheAligned<AtomicUsize>,
 }
@@ -54,10 +60,11 @@ struct SlabEntry<T> {
     occupied: AtomicBool,
 }
 
-// Safety: a value moves into and out of an entry through `&self`, so sharing an
+// SAFETY: a value moves into and out of an entry through `&self`, so sharing an
 // entry across threads transfers `T` between them (`T: Send`), and the unsafe
 // `get` hands out `&T` (`T: Sync`).
 unsafe impl<T: Send> Send for SlabEntry<T> {}
+// SAFETY: See above; `get` exposes `&T` requiring `T: Sync`.
 unsafe impl<T: Send + Sync> Sync for SlabEntry<T> {}
 
 impl<T> SlabAllocator<T> {
@@ -65,7 +72,7 @@ impl<T> SlabAllocator<T> {
     #[must_use]
     pub fn new(capacity: usize) -> Self {
         assert!(
-            capacity <= INDEX_MASK,
+            Packed::try_from(capacity).is_ok_and(|c| c <= INDEX_MASK),
             "Capacity exceeds maximum allowed for SlabAllocator"
         );
         let mut entries = Vec::with_capacity(capacity);
@@ -81,7 +88,7 @@ impl<T> SlabAllocator<T> {
 
         Self {
             entries: entries.into_boxed_slice(),
-            next_free: AtomicUsize::new(pack(0, 0)),
+            next_free: CacheAligned::new(AtomicPacked::new(pack(0, 0))),
             len: CacheAligned::new(AtomicUsize::new(0)),
         }
     }
@@ -91,7 +98,7 @@ impl<T> SlabAllocator<T> {
     /// Returns the index of the allocated slot, or None if full
     pub fn insert(&self, value: T) -> Option<usize> {
         loop {
-            let packed_free = self.next_free.load(Ordering::Acquire);
+            let packed_free = self.next_free.0.load(Ordering::Acquire);
             let (free_idx, r#gen) = unpack(packed_free);
 
             if free_idx >= self.entries.len() {
@@ -103,13 +110,15 @@ impl<T> SlabAllocator<T> {
 
             let new_packed = pack(next_idx, r#gen.wrapping_add(1));
 
-            // Try to claim this slot
+            // Acquire on success pairs with `remove`'s Release when pushing the
+            // slot onto the free list so prior reads/drops happen-before reuse.
             if self
                 .next_free
+                .0
                 .compare_exchange_weak(
                     packed_free,
                     new_packed,
-                    Ordering::Release,
+                    Ordering::Acquire,
                     Ordering::Relaxed,
                 )
                 .is_ok()
@@ -156,7 +165,7 @@ impl<T> SlabAllocator<T> {
 
         // Add to free list
         loop {
-            let packed_free = self.next_free.load(Ordering::Relaxed);
+            let packed_free = self.next_free.0.load(Ordering::Relaxed);
             let (free_idx, r#gen) = unpack(packed_free);
             entry.next.store(free_idx, Ordering::Relaxed);
 
@@ -164,6 +173,7 @@ impl<T> SlabAllocator<T> {
 
             if self
                 .next_free
+                .0
                 .compare_exchange_weak(
                     packed_free,
                     new_packed,
@@ -188,18 +198,14 @@ impl<T> SlabAllocator<T> {
     /// while the returned reference is live. Concurrent read access to different
     /// indices is safe, but concurrent read/write to the same index requires external synchronization.
     pub unsafe fn get(&self, idx: usize) -> Option<&T> {
-        unsafe {
-            if idx >= self.entries.len() {
-                return None;
-            }
-
-            let entry = &self.entries[idx];
-
-            if entry.occupied.load(Ordering::Acquire) {
-                Some(&*(*entry.value.get()).as_ptr())
-            } else {
-                None
-            }
+        let entry = self.entries.get(idx)?;
+        if entry.occupied.load(Ordering::Acquire) {
+            // SAFETY: `occupied` Acquire load pairs with `insert`'s Release
+            // store after initialization, and the caller guarantees no
+            // concurrent `remove` targets `idx` while the returned `&T` lives.
+            unsafe { Some(&*(*entry.value.get()).as_ptr()) }
+        } else {
+            None
         }
     }
 
