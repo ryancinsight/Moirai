@@ -1,6 +1,10 @@
 use crate::memory::CACHE_LINE_SIZE;
-use std::alloc::Layout;
-use std::ptr::NonNull;
+#[cfg(all(not(feature = "mnemosyne"), not(feature = "std")))]
+use alloc::alloc as host_alloc;
+use core::alloc::Layout;
+use core::ptr::NonNull;
+#[cfg(all(not(feature = "mnemosyne"), feature = "std"))]
+use std::alloc as host_alloc;
 
 /// Cache-aligned memory allocator for high-performance data structures.
 pub struct CacheAlignedAllocator;
@@ -40,7 +44,7 @@ impl CacheAlignedAllocator {
             }
             #[cfg(not(feature = "mnemosyne"))]
             {
-                let ptr = std::alloc::alloc(layout);
+                let ptr = host_alloc::alloc(layout);
                 NonNull::new(ptr.cast::<T>())
             }
         }
@@ -56,8 +60,13 @@ impl CacheAlignedAllocator {
     /// - No other references to the memory exist
     /// - The memory is not accessed after deallocation
     pub unsafe fn deallocate<T>(ptr: NonNull<T>, count: usize) {
-        unsafe {
-            if let Some(layout) = cache_aligned_array::<T>(count) {
+        if let Some(layout) = cache_aligned_array::<T>(count) {
+            debug_assert_ne!(layout.size(), 0);
+            // SAFETY: caller upholds the `# Safety` contract above (`ptr` is
+            // currently live from `allocate` under the same `mnemosyne` cfg
+            // with matching `T` and `count`, uniquely owned, and unused
+            // afterwards), and `layout` is non-zero and matches `allocate`.
+            unsafe {
                 #[cfg(feature = "mnemosyne")]
                 {
                     use core::alloc::GlobalAlloc;
@@ -65,7 +74,7 @@ impl CacheAlignedAllocator {
                 }
                 #[cfg(not(feature = "mnemosyne"))]
                 {
-                    std::alloc::dealloc(ptr.as_ptr().cast::<u8>(), layout);
+                    host_alloc::dealloc(ptr.as_ptr().cast::<u8>(), layout);
                 }
             }
         }
