@@ -21,7 +21,7 @@ where
 {
     /// Consume the lifecycle token, registered or running, as cancelled.
     fn cancel_lifecycle(&self) {
-        // Safety: only the poll owner or the rejected-queue completion owner
+        // SAFETY: only the poll owner or the rejected-queue completion owner
         // calls this method. Their POLLING/QUEUED states exclude every other
         // accessor, so lifecycle mutation is single-threaded.
         let lifecycle = unsafe { &mut *self.lifecycle.get() };
@@ -37,7 +37,7 @@ where
     }
 
     fn complete_lifecycle(&self) -> core::time::Duration {
-        // Safety: only the poll owner or the rejected-queue completion owner
+        // SAFETY: only the poll owner or the rejected-queue completion owner
         // calls this method. Their POLLING/QUEUED states exclude every other
         // accessor, so lifecycle mutation is single-threaded.
         let lifecycle = unsafe { &mut *self.lifecycle.get() };
@@ -50,7 +50,7 @@ where
     }
 
     fn drop_future(&self) {
-        // Safety: only the poll owner or the rejected-queue completion owner
+        // SAFETY: only the poll owner or the rejected-queue completion owner
         // calls this method while shared references exist. Their
         // POLLING/QUEUED states exclude every other accessor. `Drop` reaches the
         // same flag only after the final `Arc` is gone and has exclusive access.
@@ -59,7 +59,7 @@ where
         let future_present = unsafe { &mut *self.future_present.get() };
         if *future_present {
             *future_present = false;
-            // Safety: the caller owns poll or rejected-queue completion
+            // SAFETY: the caller owns poll or rejected-queue completion
             // permission, or `Drop` owns the last state reference. The
             // initialized future is dropped once.
             unsafe {
@@ -69,7 +69,7 @@ where
     }
 
     fn take_result_sender(&self) -> Option<TaskResultSender<F::Output>> {
-        // Safety: result publication is reached only by the poll owner or the
+        // SAFETY: result publication is reached only by the poll owner or the
         // rejected-queue completion owner. Their POLLING/QUEUED states exclude
         // every other accessor. `Drop` does not read this cell.
         unsafe { (&mut *self.result_sender.get()).take() }

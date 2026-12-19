@@ -239,6 +239,7 @@ impl SimdScalar for f32 {
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             if let Some(chunk_len) = native_vector_chunk_len(len) {
+                // SAFETY: `chunk_len` is a LANES multiple <= len with the ISA feature probed.
                 let mut sum = unsafe { arch::dot(&left[..chunk_len], &right[..chunk_len]) };
                 if chunk_len < len {
                     sum += scalar_dot(&left[chunk_len..], &right[chunk_len..]);
@@ -255,6 +256,7 @@ impl SimdScalar for f32 {
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             if let Some(chunk_len) = native_vector_chunk_len(len) {
+                // SAFETY: `chunk_len` is a LANES multiple <= len with the ISA feature probed.
                 let mut total = unsafe { arch::sum(&data[..chunk_len]) };
                 if chunk_len < len {
                     total += data[chunk_len..].iter().copied().sum::<Self>();
@@ -293,6 +295,7 @@ impl SimdReal for f32 {
         {
             if let Some(chunk_len) = native_vector_chunk_len(len) {
                 let mean = Self::mean_slice(data);
+                // SAFETY: `chunk_len` is a LANES multiple <= len with the ISA feature probed.
                 let mut total = unsafe { arch::squared_diff_sum(&data[..chunk_len], mean) };
                 if chunk_len < len {
                     total += data[chunk_len..]
@@ -398,6 +401,7 @@ impl SimdScalar for f64 {
         {
             let len = left.len();
             if let Some(chunk_len) = native_vector_chunk_len(len) {
+                // SAFETY: `chunk_len` is a LANES multiple <= len with AVX2 probed.
                 let mut sum = unsafe { arch::dot_wide(&left[..chunk_len], &right[..chunk_len]) };
                 if chunk_len < len {
                     sum += scalar_dot(&left[chunk_len..], &right[chunk_len..]);
@@ -414,6 +418,7 @@ impl SimdScalar for f64 {
         {
             let len = data.len();
             if let Some(chunk_len) = native_vector_chunk_len(len) {
+                // SAFETY: `chunk_len` is a LANES multiple <= len with AVX2 probed.
                 let mut total = unsafe { arch::sum_wide(&data[..chunk_len]) };
                 if chunk_len < len {
                     total += data[chunk_len..].iter().copied().sum::<Self>();
@@ -438,6 +443,7 @@ impl SimdReal for f64 {
         {
             if let Some(chunk_len) = native_vector_chunk_len(len) {
                 let mean = Self::mean_slice(data);
+                // SAFETY: `chunk_len` is a LANES multiple <= len with AVX2 probed.
                 let mut total = unsafe { arch::squared_diff_sum_wide(&data[..chunk_len], mean) };
                 if chunk_len < len {
                     total += data[chunk_len..]

@@ -33,7 +33,7 @@ where
     pub(super) scheduler: S,
 }
 
-// Safety: `state` serializes all future polling. Wakers may schedule work
+// SAFETY: `state` serializes all future polling. Wakers may schedule work
 // concurrently, but they only mutate atomics and never touch the future cell.
 // The future cell is dropped either by the unique polling thread after Ready or
 // panic, or by `Drop` after the last `Arc` reference is gone. The scheduler `S`
@@ -47,7 +47,7 @@ where
 {
 }
 
-// Safety: see the `Send` impl. Shared references are used only for atomic
+// SAFETY: see the `Send` impl. Shared references are used only for atomic
 // scheduling, metrics, and fields guarded by the single poll owner selected by
 // the async state machine.
 unsafe impl<S, F, L> Sync for AsyncFutureState<S, F, L>
@@ -92,7 +92,7 @@ where
 {
     fn drop(&mut self) {
         if *self.future_present.get_mut() {
-            // Safety: `Drop` has exclusive access to the state because the last
+            // SAFETY: `Drop` has exclusive access to the state because the last
             // `Arc` reference is being destroyed.
             unsafe {
                 ptr::drop_in_place((*self.future.get()).as_mut_ptr());

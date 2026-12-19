@@ -168,7 +168,7 @@ where
             }
         };
 
-        // Safety: `ThreadScheduler::scope` waits for every scheduled scoped job
+        // SAFETY: `ThreadScheduler::scope` waits for every scheduled scoped job
         // and drops unscheduled buffered jobs before borrowed scope data can
         // expire. A refused job runs below, inside the same scope, so it
         // observes the same live borrows.
@@ -208,7 +208,7 @@ where
     }
 
     fn state(&self) -> &SchedulerScopeState<'scope> {
-        // Safety: `ThreadScheduler::scope` creates this pointer from a local
+        // SAFETY: `ThreadScheduler::scope` creates this pointer from a local
         // state value and waits for every scheduled scoped job before returning.
         unsafe { self.state.as_ref() }
     }

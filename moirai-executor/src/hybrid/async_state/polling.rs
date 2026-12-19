@@ -62,7 +62,7 @@ where
 
         loop {
             let poll_result = {
-                // Safety: `state` grants this worker the only polling
+                // SAFETY: `state` grants this worker the only polling
                 // permission, and the `Arc` allocation keeps the address
                 // stable while the future is pinned. Future storage remains
                 // initialized until the poll owner reaches ready or panic.
@@ -94,14 +94,14 @@ where
 
     /// Whether the task was cancelled while still queued (never polled).
     fn cancel_pending(&self) -> bool {
-        // Safety: only the poll owner selected by the async state machine calls
+        // SAFETY: only the poll owner selected by the async state machine calls
         // this method, so the lifecycle cell access is single-threaded.
         let lifecycle = unsafe { &*self.lifecycle.get() };
         matches!(lifecycle, AsyncLifecycle::Registered(token) if token.cancel_requested())
     }
 
     fn mark_running(&self, worker_id: usize) {
-        // Safety: only the poll owner selected by the async state machine calls
+        // SAFETY: only the poll owner selected by the async state machine calls
         // this method, so lifecycle mutation is single-threaded.
         let lifecycle = unsafe { &mut *self.lifecycle.get() };
         if matches!(*lifecycle, AsyncLifecycle::Registered(_)) {

@@ -133,7 +133,10 @@ macro_rules! chunk_shards {
                     // bounds for every view because it is below `task_count`.
                     unsafe { $first_field.get_unchecked_chunk(index) }.into_mut_slice()
                     $(
-                        , unsafe { $field.get_unchecked_chunk(index) }.into_mut_slice()
+                        , {
+                            // SAFETY: delegated to this method's contract (`index < task_count`).
+                            unsafe { $field.get_unchecked_chunk(index) }.into_mut_slice()
+                        }
                     )*
                     ,
                 )

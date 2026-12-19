@@ -44,7 +44,7 @@
 //! only when [`Waiter::REPLACE_ON_REPEAT`] is set; otherwise registration returns
 //! before cloning or claiming the cell.
 //!
-//! # Cell-access invariants (what the per-site `// Safety:` comments rely on)
+//! # Cell-access invariants (what the per-site `// SAFETY:` comments rely on)
 //!
 //! 1. **`result`: written once, read once.** Only the producer writes it, only
 //!    under `WRITING` (entered by winning the producer transition, so no
@@ -160,13 +160,13 @@ pub struct ResultCell<T, W: Waiter, S: StateWord = AtomicU8> {
     waiter: UnsafeCell<Option<W>>,
 }
 
-// Safety: the cell has one producer and one consumer. Atomic states serialize
+// SAFETY: the cell has one producer and one consumer. Atomic states serialize
 // result publication, result consumption, and waiter updates, so concurrent
 // `&self` use is sound exactly when the payload and the waiter may each move
 // between threads.
 unsafe impl<T: Send, W: Waiter, S: StateWord> Send for ResultCell<T, W, S> {}
 
-// Safety: shared access is mediated by the state machine; the result and waiter
+// SAFETY: shared access is mediated by the state machine; the result and waiter
 // cells are touched only after the corresponding atomic transition succeeds.
 unsafe impl<T: Send, W: Waiter, S: StateWord> Sync for ResultCell<T, W, S> {}
 
@@ -189,7 +189,7 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
             return;
         };
 
-        // Safety: WRITING is reachable only after `begin_completion` wins the
+        // SAFETY: WRITING is reachable only after `begin_completion` wins the
         // producer transition, so no consumer can read this cell yet.
         unsafe {
             (*self.result.get()).write(result);
@@ -198,7 +198,7 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
         self.state.store(RESULT_READY, Ordering::Release);
 
         if waiting {
-            // Safety: WAITING is reachable only after `register` writes the
+            // SAFETY: WAITING is reachable only after `register` writes the
             // waiter and publishes it with a release transition.
             let waiter = unsafe { (*self.waiter.get()).take() }
                 .expect("invariant: WAITING state owns an initialized waiter");
@@ -218,7 +218,7 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
             )
             .is_ok()
         {
-            // Safety: READY is published only after the producer initializes the
+            // SAFETY: READY is published only after the producer initializes the
             // result cell; READY -> TAKEN is a unique consumer transition.
             Some(unsafe { (*self.result.get()).assume_init_read() })
         } else {
@@ -310,7 +310,7 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
                 continue;
             }
 
-            // Safety: UPDATING_WAITER excludes the producer. PENDING owns None;
+            // SAFETY: UPDATING_WAITER excludes the producer. PENDING owns None;
             // WAITING owns Some, so one replace installs both first and repeated
             // registrations without exposing a partially updated slot.
             let replaced = unsafe { (*self.waiter.get()).replace(replacement) };
@@ -380,7 +380,7 @@ impl<T, W: Waiter, S: StateWord> Drop for ResultCell<T, W, S> {
         // a result for concurrent consumption.
         match self.state.load(Ordering::Relaxed) {
             RESULT_READY => {
-                // Safety: READY means the result cell is initialized and no
+                // SAFETY: READY means the result cell is initialized and no
                 // consumer took it, because drop has exclusive access.
                 unsafe {
                     self.result.get_mut().assume_init_drop();

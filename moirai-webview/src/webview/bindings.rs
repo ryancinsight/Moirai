@@ -52,4 +52,5 @@ impl WebView {
 }
 
 #[link(name = "WebKit", kind = "framework")]
+// SAFETY: empty extern block only links the WebKit framework; declares no symbols.
 unsafe extern "C" {}
