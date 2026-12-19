@@ -42,17 +42,6 @@ jobs:
           toolchain: 1.97.0
       - name: Check registry dependencies and package all release candidates together
         run: |
-          python3 - <<'PY'
-          import json, urllib.request
-          for name in 'moirai-core moirai-pal moirai-sync moirai-scheduler moirai-executor moirai-transport moirai-async moirai-quic melinoe mnemosyne-memory mnemosyne-memory-core themis-topology aequitas'.split():
-              try:
-                  with urllib.request.urlopen('https://index.crates.io/' + name[:2] + '/' + name[2:4] + '/' + name, timeout=30) as response:
-                      print(name, [json.loads(line)['vers'] for line in response if not json.loads(line)['yanked']][-3:])
-              except urllib.error.HTTPError as error:
-                  if error.code != 404:
-                      raise
-                  print(name, 'first publication')
-          PY
           cargo package --locked --registry crates-io -p moirai-core -p moirai-pal -p moirai-sync -p moirai-scheduler -p moirai-executor -p moirai-transport -p moirai-async -p moirai-quic
 
   # Release and dispatch each validate exactly one Cargo package. An unrelated
