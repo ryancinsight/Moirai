@@ -121,7 +121,12 @@ fn hostile_prefix_and_truncation_abort_the_affected_stream() {
             sending.send.write_all(&wire).await.expect("hostile bytes");
             sending.finish().expect("FIN");
             let mut receiving = server_connection.accept_stream().await.expect("accept");
-            let error = receiving.recv_message().await.expect_err("hostile frame");
+            let mut stale = vec![9; 8];
+            let error = receiving
+                .recv_message_into(&mut stale)
+                .await
+                .expect_err("hostile frame");
+            assert!(stale.is_empty(), "a rejected frame leaves no stale bytes");
             if wire == 38_u32.to_be_bytes() {
                 assert!(matches!(
                     error,
@@ -131,9 +136,13 @@ fn hostile_prefix_and_truncation_abort_the_affected_stream() {
                     }
                 ));
             } else {
+                // Prefix truncation reports one of three prefix bytes; payload
+                // truncation reports exactly the three delivered payload bytes.
+                let delivered = if wire.len() == 2 { 1 } else { 3 };
                 assert!(matches!(
                     error,
-                    QuicError::ReadExact(quinn::ReadExactError::FinishedEarly(_))
+                    QuicError::ReadExact(quinn::ReadExactError::FinishedEarly(count))
+                        if count == delivered
                 ));
             }
             assert!(matches!(

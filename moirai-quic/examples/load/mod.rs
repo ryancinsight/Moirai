@@ -118,6 +118,9 @@ async fn session<const RESPONDER: bool>(
     let mut expected = Vec::new();
     expected.try_reserve_exact(usize::try_from(plan.bytes)?)?;
     expected.resize(usize::try_from(plan.bytes)?, 0);
+    // One receive buffer per stream: steady-state echoes allocate nothing.
+    let mut received = Vec::new();
+    received.try_reserve_exact(usize::try_from(plan.bytes)?)?;
     let mut samples = Vec::new();
     samples.try_reserve_exact(usize::try_from(plan.messages)?)?;
     for sequence in 0..plan.messages {
@@ -126,10 +129,9 @@ async fn session<const RESPONDER: bool>(
         if !RESPONDER {
             stream.send_message(&expected).await?;
         }
-        let received = stream
-            .recv_message()
-            .await?
-            .ok_or_else(|| invalid("message precedes peer FIN"))?;
+        if !stream.recv_message_into(&mut received).await? {
+            return Err(invalid("message precedes peer FIN").into());
+        }
         if received != expected {
             return Err(invalid(
                 "received stream/sequence/payload differs from the complete expected bytes",
@@ -146,7 +148,7 @@ async fn session<const RESPONDER: bool>(
     if !RESPONDER {
         stream.finish()?;
     }
-    if stream.recv_message().await?.is_some() {
+    if stream.recv_message_into(&mut received).await? {
         return Err(invalid("peer sends bytes beyond the declared message count").into());
     }
     stream.finish_and_wait().await?;

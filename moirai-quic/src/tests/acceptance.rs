@@ -238,3 +238,49 @@ fn property_messages_preserve_arbitrary_bytes_across_real_udp() {
         )
         .expect("arbitrary payloads preserve exact input bytes");
 }
+
+#[test]
+fn reused_receive_buffer_keeps_capacity_and_exact_message_bytes() {
+    let _trace = trace();
+    let executor = executor();
+    let (server, client) = endpoints(&executor, &config(4096, 1, DEADLINE));
+    let (server_connection, client_connection) = pair(&server, &client);
+    let sizes = [4096_usize, 0, 1, 4095, 17, 4096];
+    let (received, ()) = moirai_executor::block_on(futures::future::join(
+        async {
+            let mut stream = server_connection.accept_stream().await.expect("accept");
+            let mut buffer = Vec::with_capacity(4096);
+            let address = buffer.as_ptr();
+            let mut received = Vec::new();
+            while stream
+                .recv_message_into(&mut buffer)
+                .await
+                .expect("framed receive")
+            {
+                // A buffer sized for the bound is never reallocated.
+                assert_eq!(buffer.as_ptr(), address);
+                assert_eq!(buffer.capacity(), 4096);
+                received.push(buffer.clone());
+            }
+            assert!(buffer.is_empty(), "EOF leaves no stale message bytes");
+            assert!(
+                !stream
+                    .recv_message_into(&mut buffer)
+                    .await
+                    .expect("repeated EOF")
+            );
+            received
+        },
+        async {
+            let mut stream = client_connection.open_stream().await.expect("stream");
+            for size in sizes {
+                stream.send_message(&payload(size)).await.expect("send");
+            }
+            stream.finish_and_wait().await.expect("acknowledged FIN");
+        },
+    ));
+    assert_eq!(
+        received,
+        sizes.iter().map(|&size| payload(size)).collect::<Vec<_>>()
+    );
+}

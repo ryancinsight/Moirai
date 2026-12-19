@@ -5,6 +5,17 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-quic — Unreleased
+
+### Added
+
+- `QuicStream::recv_message_into` reads one framed message into a caller-owned
+  buffer. It reuses that buffer's length and capacity, so equal-sized messages
+  need no allocation and no zero-fill. `recv_message` is now a wrapper over it
+  with unchanged behaviour. Errors and EOF leave the buffer empty. The
+  `quic_load` probe keeps one buffer per stream. Over its 16 x 128 x 65,560-byte
+  workload, that removes 4,096 receive allocations and 268 MB of zero-fill.
+
 ## [0.13.0] - Unreleased
 
 ### Changed

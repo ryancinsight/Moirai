@@ -107,17 +107,47 @@ impl QuicStream {
     ///
     /// Length admission precedes payload allocation. Truncation, oversized
     /// prefixes, timeout and cancellation abort the stream. Empty messages are
-    /// valid and distinct from EOF.
+    /// valid and distinct from EOF. Allocates one exact-capacity buffer per
+    /// message; use [`Self::recv_message_into`] to reuse a buffer instead.
     ///
     /// # Errors
     /// Returns size, allocation, timeout, truncation, reset or connection errors.
     pub async fn recv_message(&mut self) -> Result<Option<Vec<u8>>, QuicError> {
+        let mut payload = Vec::new();
+        Ok(self
+            .recv_message_into(&mut payload)
+            .await?
+            .then_some(payload))
+    }
+
+    /// Read one complete message into `payload`, reusing its allocation.
+    ///
+    /// Returns `true` with `payload` holding exactly the message bytes, or
+    /// `false` with `payload` empty on clean EOF before a new prefix; any error
+    /// also leaves it empty. The admitted length reuses the buffer's existing
+    /// length and capacity: only growth beyond its current length is
+    /// allocated and zero-initialised, so a caller that keeps one buffer per
+    /// stream receives equal-sized messages without allocating or clearing.
+    /// Framing, admission, deadline and abort behaviour equal
+    /// [`Self::recv_message`].
+    ///
+    /// # Errors
+    /// Returns size, allocation, timeout, truncation, reset or connection errors.
+    pub async fn recv_message_into(&mut self, payload: &mut Vec<u8>) -> Result<bool, QuicError> {
+        let received = self.read_frame(payload).await;
+        if !matches!(received, Ok(true)) {
+            payload.clear();
+        }
+        received
+    }
+
+    async fn read_frame(&mut self, payload: &mut Vec<u8>) -> Result<bool, QuicError> {
         self.health.check()?;
         if self.aborted {
             return Err(QuicError::Closed);
         }
         if self.receive_finished {
-            return Ok(None);
+            return Ok(false);
         }
         let deadline = self.deadline;
         let mut guard = FrameGuard {
@@ -135,7 +165,7 @@ impl QuicStream {
                 .is_none()
             {
                 guard.stream.receive_finished = true;
-                return Ok(None);
+                return Ok(false);
             }
             guard
                 .stream
@@ -154,18 +184,25 @@ impl QuicStream {
                 size: u64::from(length),
                 limit: guard.stream.max_frame_bytes,
             })?;
-            let mut payload = Vec::new();
-            payload.try_reserve_exact(capacity).map_err(|error| {
-                QuicError::Io(std::io::Error::new(std::io::ErrorKind::OutOfMemory, error))
-            })?;
-            payload.resize(capacity, 0);
+            // Retained bytes are overwritten by the exact read below, so only
+            // growth beyond the current length is reserved and initialised.
+            if payload.len() > capacity {
+                payload.truncate(capacity);
+            } else {
+                payload
+                    .try_reserve_exact(capacity - payload.len())
+                    .map_err(|error| {
+                        QuicError::Io(std::io::Error::new(std::io::ErrorKind::OutOfMemory, error))
+                    })?;
+                payload.resize(capacity, 0);
+            }
             guard
                 .stream
                 .recv
-                .read_exact(&mut payload)
+                .read_exact(payload)
                 .await
                 .map_err(QuicError::ReadExact)?;
-            Ok(Some(payload))
+            Ok(true)
         };
         let message = bounded(deadline, "receive message", operation).await;
         guard.stream.health.check()?;
