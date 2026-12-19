@@ -14,7 +14,7 @@ rust-version.workspace = true
 description = "Core abstractions and traits for the Moirai concurrency library"
 
 [dependencies]
-moirai-utils = { workspace = true, features = ["std"] }
+moirai-utils = { workspace = true, default-features = false }
 mnemosyne = { workspace = true, optional = true }
 themis = { workspace = true, optional = true }
 # Pod bound for shared-memory IPC payloads (any-bit-pattern validity across the
@@ -40,7 +40,7 @@ loom = { workspace = true }
 [features]
 default = ["std", "parallel", "mnemosyne-memory"]
 no-std = []
-std = ["dep:themis"]
+std = ["dep:themis", "moirai-utils/std"]
 parallel = []
 metrics = []
 coroutine = ["std"]
