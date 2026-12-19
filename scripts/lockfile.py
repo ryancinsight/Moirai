@@ -1,40 +1,14 @@
 #!/usr/bin/env python3
 """Regenerate or check tracked lockfiles against the source set CI resolves.
 
-# The trap this exists for
-
-This repository is normally worked on inside the Atlas stack, whose
-`.cargo/config.toml` carries a `[patch]` overlay redirecting every first-party
-dependency to a local working tree. Cargo discovers that config by walking up
-from the *current directory*, so any `cargo` command run from inside the stack
-picks it up -- including anything that rewrites the lock.
-
-A lock written with the overlay active has every `source = "git+..."` line
-**stripped**, because those dependencies resolved to local paths rather than to
-git. Committing it replaces all 87 git sources with nothing. CI has no overlay,
-so it re-resolves, and every `--locked` job fails with
-
-    error: cannot update the lock file ... because --locked was passed
-
-which names neither the cause nor the fix. That message is also what a merely
-*stale* lock produces -- one pinning first-party revisions whose versions no
-longer satisfy the manifests -- so the two failures are indistinguishable from
-the log alone (KW-CI-087).
-
-This is not limited to deliberate regeneration. *Any* cargo invocation that
-updates the lock while the overlay is active flattens it -- an ordinary
-`cargo check` inside the stack is enough, which is how it happens in practice:
-nobody sets out to rewrite the lock. Treat a modified `Cargo.lock` after routine
-work as suspect and run `--check` before staging it.
-
-Both are fixed the same way: regenerate from outside the overlay. This script
-does that by running cargo from a temporary directory that is not underneath the
-stack root, which is the whole mechanism -- there is no flag that disables config
-discovery.
+The Atlas overlay can redirect external crates to local paths. Such packages
+lose their registry source and checksum. Inspect each external package in
+both lockfiles, then run locked Cargo metadata outside the overlay to check
+the actual dependency graph. The pre-commit hook checks the staged blob only.
 
 # Usage
 
-    scripts/lockfile.py --check         # verify committed locks, offline
+    scripts/lockfile.py --check         # verify committed locks
     scripts/lockfile.py --check-staged  # fast index-only check, for pre-commit
     scripts/lockfile.py --regenerate    # rewrite it correctly (needs network)
 """
@@ -46,6 +20,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parent.parent
@@ -64,9 +39,23 @@ LOCK_TARGETS = (
     ),
 )
 
-# Any first-party dependency resolves through one of these. A lock with none of
-# them has been flattened by the overlay.
-FIRST_PARTY_SOURCE = re.compile(r'^source = "git\+https://github\.com/ryancinsight/', re.M)
+PROVIDERS = {"mnemosyne-memory", "mnemosyne-memory-core", "themis-topology", "melinoe"}
+REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def source_errors(raw: str) -> list[str]:
+    """Detect path overlays even if only one dependency was redirected."""
+    packages = tomllib.loads(raw)["package"]
+    missing = PROVIDERS.difference(package["name"] for package in packages)
+    errors = [f"missing provider {name}" for name in sorted(missing)]
+    for package in packages:
+        name = package["name"]
+        source = package.get("source")
+        if source is None and name.startswith("moirai-"):
+            continue
+        if source != REGISTRY or not re.fullmatch("[0-9a-f]{64}", package.get("checksum", "")):
+            errors.append(f"{name} lacks the crates.io source or checksum")
+    return errors
 
 
 def run_outside_the_overlay(
@@ -103,18 +92,9 @@ def check() -> int:
             status = 1
             continue
 
-        sources = len(FIRST_PARTY_SOURCE.findall(lockfile.read_text(encoding="utf-8")))
-        if sources == 0:
-            print(
-                f"error: {label} lockfile contains no first-party git sources.\n"
-                "\n"
-                "It was regenerated with the Atlas stack overlay active, which\n"
-                "resolves those dependencies to local paths and drops their git\n"
-                "sources. CI has no overlay and will fail every --locked job.\n"
-                "\n"
-                "Fix: scripts/lockfile.py --regenerate",
-                file=sys.stderr,
-            )
+        errors = source_errors(lockfile.read_text(encoding="utf-8"))
+        if errors:
+            print(f"error: {label} lockfile: {', '.join(errors)}", file=sys.stderr)
             status = 1
             continue
 
@@ -125,37 +105,18 @@ def check() -> int:
         if completed.returncode != 0:
             print(
                 f"error: the committed {label} lockfile does not resolve under "
-                f"--locked ({sources} first-party git sources present, so it is "
-                f"stale rather than flattened).\n"
-                "\n"
-                "The pinned first-party revisions no longer satisfy the manifests'\n"
-                "version requirements, so cargo must re-resolve and --locked\n"
-                "refuses.\n"
-                "\n"
-                "Fix: scripts/lockfile.py --regenerate\n"
-                f"\ncargo said:\n{completed.stderr.strip()}",
+                f"--locked.\n{completed.stderr.strip()}",
                 file=sys.stderr,
             )
             status = 1
             continue
 
-        print(f"{label} lockfile resolves under --locked; {sources} first-party git sources.")
+        print(f"{label} lockfile resolves under --locked with registry providers.")
     return status
 
 
 def check_staged() -> int:
-    """Structural check of the *staged* `Cargo.lock`, for use from `pre-commit`.
-
-    Deliberately does not run cargo. A pre-commit hook has to be fast enough that
-    nobody reaches for `--no-verify`, and the flattened lock has an unmistakable
-    signature -- zero first-party git sources -- that a text scan settles
-    instantly. Staleness, the other failure `--check` detects, needs real
-    resolution and stays a pre-push concern.
-
-    Checking the *staged blob* rather than the working file is the point: the
-    working copy may already have been repaired while the poisoned version sits
-    in the index, and it is the index that becomes the commit.
-    """
+    """Check staged sources without resolving packages or reading unstaged edits."""
     for label, _lockfile, _manifest, relative in LOCK_TARGETS:
         staged = subprocess.run(
             ["git", "diff", "--cached", "--name-only", "--", relative],
@@ -174,22 +135,13 @@ def check_staged() -> int:
             errors="replace",
             check=False,
         )
-        if blob.returncode != 0 or len(FIRST_PARTY_SOURCE.findall(blob.stdout)) > 0:
-            continue
-
-        print(
-            f"error: the staged {label} lockfile contains no first-party git sources.\n"
-            "\n"
-            "A cargo command run against a tree under the Atlas stack root rewrote\n"
-            "it with the overlay active, which resolves those dependencies to local\n"
-            "paths and drops their git sources. Committing it now is what turns a\n"
-            "working branch into one that can never be pushed.\n"
-            "\n"
-            "Fix: scripts/lockfile.py --regenerate, then stage the result.\n"
-            "To commit anyway: SKIP_LOCKFILE_CHECK=1 git commit",
-            file=sys.stderr,
-        )
-        return 1
+        if blob.returncode != 0:
+            print(f"error: cannot read staged {relative}", file=sys.stderr)
+            return 1
+        errors = source_errors(blob.stdout)
+        if errors:
+            print(f"error: staged {label} lockfile: {', '.join(errors)}", file=sys.stderr)
+            return 1
     return 0
 
 

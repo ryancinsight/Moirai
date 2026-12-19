@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The crates below move to 0.13.0. Inherited workspace members that did not
   change their API stay on their 0.12 patch.
 
+#### moirai-sync and moirai-transport 0.13.0
+
+- Resolve Mnemosyne Memory 0.12 and Memory Core 0.4 together with registry
+  Melinoe 0.10.2 and Themis Topology 0.11.6 to avoid mixed backend traits.
+- Align the registry dependency graph with moirai-core 0.13.0 so consumers
+  share the same scheduler, executor and PAL types.
+- Use atomic `try_update` for retained buffer budgets, PAL
+  waiter IDs and timers, and the core IPC test sequence. Loom 0.7.2 keeps
+  its own timer method. Ordering and overflow behavior are unchanged.
+
 #### moirai-core 0.13.0
 
 - `PreemptionConfig::time_slice_us` and `min_execution_time_us` (`u64`

@@ -1,6 +1,9 @@
 name: Crates.io Release
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/rust-release.yml'
   release:
     types: [published]
   push:
@@ -26,6 +29,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-packages:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.97.0
+      - name: Check registry dependencies and package all release candidates together
+        run: |
+          cargo package --locked --registry crates-io -p moirai-core -p moirai-pal -p moirai-sync -p moirai-scheduler -p moirai-executor -p moirai-transport -p moirai-async
+
   # Release and dispatch each validate exactly one Cargo package. An unrelated
   # crate with unreleased changes must not become part of this release.
   release-package:
@@ -98,18 +116,14 @@ jobs:
     with:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
-      # Mnemosyne Memory 0.11 cohort: core, scheduler, executor and runtime
-      # require it. Executor requires PAL 0.12.2, runtime requires async
-      # 0.12.1 and iter 0.12.1, and async requires utils 0.12.1 (oneshot), so
-      # those publish with them.
+      # Publish the PAL and sync corrections with their 0.13 providers.
       cohort-json: >-
-        {
-          "moirai-utils":"0.12.1",
-          "moirai-iter":"0.12.1",
-          "moirai-core":"0.12.1",
-          "moirai-pal":"0.12.2",
-          "moirai-scheduler":"0.12.1",
-          "moirai-executor":"0.12.1",
-          "moirai-async":"0.12.1",
-          "moirai-runtime":"0.12.1"
-        }
+          {
+            "moirai-core": "0.13.0",
+            "moirai-pal": "0.13.0",
+            "moirai-sync": "0.13.0",
+            "moirai-scheduler": "0.13.0",
+            "moirai-executor": "0.13.0",
+            "moirai-transport": "0.13.0",
+            "moirai-async": "0.13.0"
+          }
