@@ -33,6 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Arc<[u8]>`. It is checked byte for byte against the configured protocol,
   so every connection and stream now shares the endpoint's allocation. This
   saves one allocation per accepted or connected connection.
+- The `quic_load` probe keeps one exact-size sample store. Before, it kept one
+  per-stream sample `Vec` and a growing progress `Vec`, and the report
+  collected a third. The per-second progress snapshot no longer clones and
+  sorts every sample: it copies into one reused scratch buffer and selects
+  the p95 in linear time. The probe's role (server or client) is now a runtime
+  value rather than a const generic, so each async state machine is compiled
+  once. That trims the release example's text by 18 KB (2,984,228 to
+  2,966,020 bytes). Reports are unchanged.
 
 ## [0.13.0] - Unreleased
 

@@ -1,4 +1,7 @@
-//! Shared load algorithm; direction is a compile-time policy.
+//! Shared load algorithm; direction is a runtime role.
+//!
+//! The role only selects connect/accept and who sends first. Passing it as a
+//! value keeps one copy of each async state machine instead of one per role.
 
 mod material;
 mod metrics;
@@ -50,13 +53,14 @@ pub(super) struct Exchange {
     pub(super) samples: Vec<u64>,
 }
 
-pub(super) async fn run<const RESPONDER: bool>(
+pub(super) async fn run(
+    responder: bool,
     endpoint: &QuicEndpoint,
     peer: SocketAddr,
     plan: Plan,
     started: Instant,
 ) -> ProbeResult<Exchange> {
-    let connection = if RESPONDER {
+    let connection = if responder {
         endpoint.accept().await?
     } else {
         endpoint.connect(peer, "localhost").await?
@@ -69,30 +73,37 @@ pub(super) async fn run<const RESPONDER: bool>(
         "load probe phase"
     );
     let exchanged = Instant::now();
-    let progress = observation::Progress::new(exchanged);
-    let mut sessions = Vec::new();
-    sessions.try_reserve_exact(usize::try_from(plan.streams)?)?;
-    for _ in 0..plan.streams {
-        let stream = if RESPONDER {
-            connection.accept_stream().await?
-        } else {
-            connection.open_stream().await?
+    // The one sample store is sized for every echo up front, so neither the
+    // exchange nor the final report grows or copies it.
+    let progress = observation::Progress::new(
+        exchanged,
+        usize::try_from(u64::from(plan.streams) * u64::from(plan.messages))?,
+    )?;
+    {
+        let mut sessions = Vec::new();
+        sessions.try_reserve_exact(usize::try_from(plan.streams)?)?;
+        for _ in 0..plan.streams {
+            let stream = if responder {
+                connection.accept_stream().await?
+            } else {
+                connection.open_stream().await?
+            };
+            sessions.push(session(responder, stream, plan, &progress));
+        }
+        tracing::info!(
+            phase = "exchange",
+            elapsed_ns = nanos(started)?,
+            "load probe phase"
+        );
+        let exchange = futures::future::try_join_all(sessions);
+        let observe = progress.observe(&connection);
+        futures::pin_mut!(exchange, observe);
+        match futures::future::select(exchange, observe).await {
+            futures::future::Either::Left((result, _)) => result?,
+            futures::future::Either::Right((never, _)) => match never {},
         };
-        sessions.push(session::<RESPONDER>(stream, plan, &progress));
     }
-    tracing::info!(
-        phase = "exchange",
-        elapsed_ns = nanos(started)?,
-        "load probe phase"
-    );
-    let exchange = futures::future::try_join_all(sessions);
-    let observe = progress.observe(&connection);
-    futures::pin_mut!(exchange, observe);
-    let result = match futures::future::select(exchange, observe).await {
-        futures::future::Either::Left((result, _)) => result?,
-        futures::future::Either::Right((never, _)) => match never {},
-    };
-    let samples = result.into_iter().flatten().collect();
+    let elapsed_ns = nanos(exchanged)?;
     tracing::info!(
         phase = "complete",
         elapsed_ns = nanos(started)?,
@@ -100,16 +111,17 @@ pub(super) async fn run<const RESPONDER: bool>(
     );
     Ok(Exchange {
         connection_setup_ns,
-        elapsed_ns: nanos(exchanged)?,
-        samples,
+        elapsed_ns,
+        samples: progress.into_samples(),
     })
 }
 
-async fn session<const RESPONDER: bool>(
+async fn session(
+    responder: bool,
     mut stream: QuicStream,
     plan: Plan,
     progress: &observation::Progress,
-) -> ProbeResult<Vec<u64>> {
+) -> ProbeResult<()> {
     let ordinal = stream.id() / 4;
     // RFC 9000 stream IDs reserve the low two bits for initiator/direction.
     if stream.id() & 0b11 != 0 || ordinal >= u64::from(plan.streams) {
@@ -121,12 +133,12 @@ async fn session<const RESPONDER: bool>(
     // One receive buffer per stream: steady-state echoes allocate nothing.
     let mut received = Vec::new();
     received.try_reserve_exact(usize::try_from(plan.bytes)?)?;
-    let mut samples = Vec::new();
-    samples.try_reserve_exact(usize::try_from(plan.messages)?)?;
     for sequence in 0..plan.messages {
         fill_message(&mut expected, ordinal, u64::from(sequence));
         let started = Instant::now();
-        if !RESPONDER {
+        // Each send copies the message once into the single buffer that the
+        // transport keeps until acknowledgement.
+        if !responder {
             stream.send_message(&expected).await?;
         }
         if !stream.recv_message_into(&mut received).await? {
@@ -138,21 +150,19 @@ async fn session<const RESPONDER: bool>(
             )
             .into());
         }
-        if RESPONDER {
+        if responder {
             stream.send_message(&received).await?;
         }
-        let elapsed = nanos(started)?;
-        samples.push(elapsed);
-        progress.completed(elapsed);
+        progress.completed(nanos(started)?);
     }
-    if !RESPONDER {
+    if !responder {
         stream.finish()?;
     }
     if stream.recv_message_into(&mut received).await? {
         return Err(invalid("peer sends bytes beyond the declared message count").into());
     }
     stream.finish_and_wait().await?;
-    Ok(samples)
+    Ok(())
 }
 
 /// The header makes every (stream, sequence) unique. Body arithmetic is byte
