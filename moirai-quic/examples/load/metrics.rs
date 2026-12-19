@@ -54,9 +54,9 @@ pub(crate) fn report(responder: bool, plan: Plan, mut result: Exchange) -> Probe
 }
 
 fn percentile(sorted: &[u64], percent: usize) -> u64 {
-    // Quotient/remainder form avoids multiplying the complete length by 100.
-    let rank = sorted.len() / 100 * percent + (sorted.len() % 100 * percent).div_ceil(100);
-    sorted[rank - 1]
+    let rank = super::nearest_rank_index(sorted.len(), percent)
+        .expect("a report always holds at least one sample");
+    sorted[rank]
 }
 
 #[cfg(test)]

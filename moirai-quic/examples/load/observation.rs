@@ -69,7 +69,7 @@ impl Progress {
 
 /// Nearest-rank percentile, selecting in place; `None` before any sample.
 fn nearest_rank(samples: &mut [u64], percent: usize) -> Option<u64> {
-    let rank = (samples.len() * percent).div_ceil(100).checked_sub(1)?;
+    let rank = super::nearest_rank_index(samples.len(), percent)?;
     Some(*samples.select_nth_unstable(rank).1)
 }
 

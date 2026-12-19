@@ -3,7 +3,7 @@
 MOI-QUIC-RECOVERY-001 concerns `delay-10ms-loss-1pct` with 16 streams × 128
 echoes × 65,560 bytes, a 60 s pair deadline and 5 s operation deadlines. This
 study asks whether CUBIC and NewReno can meet the deadline. They cannot, by
-a factor of 1.2–2.6 depending on how losses are grouped. The limit is their
+a factor of at least 1.2–2.6 depending on how losses are grouped (1.5–3.7× in the echo runs). The limit is their
 loss response at this loss rate. Flow control, Moirai's runtime and quinn's
 loss recovery are not the cause. No threshold, deadline or workload changes.
 
@@ -77,7 +77,7 @@ NewReno 1.95 MB/s.
    BBR moves about 9 MB/s through the same windows. The S(B+4) memory budget
    stays as it is.
 3. **Moirai's runtime is not the cause.** quinn on tokio gives the same result.
-4. **Fair scheduling costs about 26%, but removing it fails.** The echo
+4. **Fair scheduling costs about 26–29%, but removing it fails.** The echo
    dependency costs that much against bulk (0.63 versus 0.855 MB/s, and
    1.37 versus 1.93 MB/s). Disabling `send_fairness` recovers about 8% for
    CUBIC. It also starves one stream past the 5 s operation deadline, so it is

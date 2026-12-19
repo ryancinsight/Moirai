@@ -47,6 +47,13 @@ impl Plan {
     }
 }
 
+/// Zero-based index of the nearest-rank `percent` sample among `len` sorted
+/// samples, or `None` when there are none. The quotient/remainder form never
+/// multiplies the whole length by 100.
+pub(super) fn nearest_rank_index(len: usize, percent: usize) -> Option<usize> {
+    (len / 100 * percent + (len % 100 * percent).div_ceil(100)).checked_sub(1)
+}
+
 pub(super) struct Exchange {
     pub(super) connection_setup_ns: u64,
     pub(super) elapsed_ns: u64,

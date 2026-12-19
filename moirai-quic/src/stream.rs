@@ -83,6 +83,8 @@ impl QuicStream {
     ///
     /// The transport retains `bytes` itself until acknowledgement, so no
     /// payload byte is copied; only the four-byte prefix is allocated.
+    /// The transport keeps the whole `Vec`, including any spare capacity,
+    /// until its last byte is acknowledged.
     /// Framing, admission, deadline and abort behaviour equal
     /// [`Self::send_message`]. A rejected message is dropped.
     ///
@@ -163,7 +165,9 @@ impl QuicStream {
     /// allocated and zero-initialised, so a caller that keeps one buffer per
     /// stream receives equal-sized messages without allocating or clearing.
     /// Framing, admission, deadline and abort behaviour equal
-    /// [`Self::recv_message`].
+    /// [`Self::recv_message`]. If the future is dropped before it completes,
+    /// `payload`'s contents are unspecified, and the stream has been aborted,
+    /// so the next call returns a closed error.
     ///
     /// # Errors
     /// Returns size, allocation, timeout, truncation, reset or connection errors.
