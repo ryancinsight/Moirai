@@ -1,5 +1,5 @@
-//! Certificate signature verification algorithms implemented with RustCrypto
-//! (`p256`, `p384`, `rsa`), exposed as [`SignatureVerificationAlgorithm`]s.
+//! Certificate signature verification exposed through rustls. ECDSA uses
+//! Moirai verification over the existing curve backend; RSA uses RustCrypto.
 
 use rustls::SignatureScheme;
 use rustls::crypto::WebPkiSupportedAlgorithms;
@@ -8,7 +8,6 @@ use rustls::pki_types::{
 };
 
 use rsa::pkcs1::DecodeRsaPublicKey;
-use rsa::signature::Verifier as _;
 
 /// The set of signature verification algorithms supported by this provider,
 /// together with their mapping to TLS [`SignatureScheme`]s.
@@ -48,10 +47,7 @@ impl SignatureVerificationAlgorithm for EcdsaP256Sha256 {
         message: &[u8],
         signature: &[u8],
     ) -> Result<(), InvalidSignature> {
-        let key =
-            p256::ecdsa::VerifyingKey::from_sec1_bytes(public_key).map_err(|_| InvalidSignature)?;
-        let sig = p256::ecdsa::DerSignature::from_bytes(signature).map_err(|_| InvalidSignature)?;
-        key.verify(message, &sig).map_err(|_| InvalidSignature)
+        crate::verify_ecdsa::verify_p256(public_key, message, signature)
     }
 
     fn public_key_alg_id(&self) -> AlgorithmIdentifier {
@@ -73,10 +69,7 @@ impl SignatureVerificationAlgorithm for EcdsaP384Sha384 {
         message: &[u8],
         signature: &[u8],
     ) -> Result<(), InvalidSignature> {
-        let key =
-            p384::ecdsa::VerifyingKey::from_sec1_bytes(public_key).map_err(|_| InvalidSignature)?;
-        let sig = p384::ecdsa::DerSignature::from_bytes(signature).map_err(|_| InvalidSignature)?;
-        key.verify(message, &sig).map_err(|_| InvalidSignature)
+        crate::verify_ecdsa::verify_p384(public_key, message, signature)
     }
 
     fn public_key_alg_id(&self) -> AlgorithmIdentifier {
