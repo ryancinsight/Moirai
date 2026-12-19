@@ -38,14 +38,6 @@
 //! The guard's `PhantomData<T>` is load-bearing rather than decorative — see the
 //! note on the field.
 
-#![cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        clippy::unwrap_used,
-        reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-    )
-)]
-
 use std::cell::UnsafeCell;
 use std::fmt;
 use std::hint;
@@ -272,13 +264,19 @@ impl<T> FutexMutex<T> {
             // observe stale values: the unlocker sees `waiters == 0` and skips the
             // notify while this waiter sees `locked == true` and sleeps forever.
             std::sync::atomic::fence(Ordering::SeqCst);
-            let mut guard = self.fallback.lock().unwrap();
+            let mut guard = self
+                .fallback
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             loop {
                 if !self.locked.swap(true, Ordering::Acquire) {
                     self.waiters.fetch_sub(1, Ordering::Relaxed);
                     return;
                 }
-                guard = self.condvar.wait(guard).unwrap();
+                guard = self
+                    .condvar
+                    .wait(guard)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         }
     }
@@ -301,7 +299,10 @@ impl<T> FutexMutex<T> {
             // skipping the wakeup and stranding that waiter on the condvar.
             std::sync::atomic::fence(Ordering::SeqCst);
             if self.waiters.load(Ordering::Acquire) > 0 {
-                let _guard = self.fallback.lock().unwrap();
+                let _guard = self
+                    .fallback
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 self.condvar.notify_one();
             }
         }

@@ -23,9 +23,6 @@
 //! spin/yield/sleep backoff in stealing loops. Hardware topology is answered
 //! by `themis::CpuTopology` directly, not mirrored here (ADR-037).
 
-#![allow(clippy::redundant_closure)]
-#![allow(clippy::collapsible_if)]
-#![allow(clippy::cast_abs_to_unsigned)]
 #![deny(missing_docs)]
 
 pub mod deque;

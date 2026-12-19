@@ -1,8 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
@@ -44,7 +39,9 @@ impl<T> SharedState<T> {
 
     fn poll(channel: &Mutex<Self>, cx: &mut Context<'_>) -> Poll<Result<T, ()>> {
         {
-            let mut shared = channel.lock().unwrap();
+            let mut shared = channel
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let result = shared.take_result();
             if result.is_ready()
                 || shared
@@ -61,7 +58,9 @@ impl<T> SharedState<T> {
         // completed while no waker had been registered.
         let waker = cx.waker().clone();
         let (result, previous) = {
-            let mut shared = channel.lock().unwrap();
+            let mut shared = channel
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let result = shared.take_result();
             let previous = if result.is_pending() {
                 shared.rx_waker.replace(waker)
@@ -92,7 +91,10 @@ impl<T> Sender<T> {
         // poll the task inline on this thread, and that poll re-locks this
         // state. Same discipline as `mpsc`, `rwlock` and `hybrid::notify`.
         let (waker, registration) = {
-            let mut shared = channel.inner.lock().unwrap();
+            let mut shared = channel
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let OneshotState::Empty(slot) = &mut shared.state else {
                 return Err(value);
             };
@@ -134,7 +136,7 @@ impl<T> Sender<T> {
             .expect("sender has a channel")
             .inner
             .lock()
-            .unwrap();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match &mut shared.state {
             OneshotState::Empty(slot) => {
                 std::mem::swap(slot, &mut registration);
@@ -162,7 +164,10 @@ impl<T> Drop for Sender<T> {
             return;
         };
         let (waker, previous) = {
-            let mut shared = channel.inner.lock().unwrap();
+            let mut shared = channel
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             (
                 shared.rx_waker.take(),
                 std::mem::replace(&mut shared.state, OneshotState::Closed),
@@ -209,7 +214,13 @@ impl<T> Receiver<T> {
 
     /// Take the value without waiting; `None` when not yet sent.
     pub fn try_recv(&mut self) -> Option<T> {
-        let result = self.shared.as_ref()?.inner.lock().unwrap().take_result();
+        let result = self
+            .shared
+            .as_ref()?
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_result();
         let Poll::Ready(result) = result else {
             return None;
         };
@@ -223,7 +234,10 @@ impl<T> Receiver<T> {
             return;
         };
         let discarded = {
-            let mut shared = channel.inner.lock().unwrap();
+            let mut shared = channel
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             channel.closed.store(true, Ordering::Release);
             (
                 std::mem::replace(&mut shared.state, OneshotState::Closed),
