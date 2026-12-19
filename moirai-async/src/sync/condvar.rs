@@ -1,8 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
@@ -42,7 +37,10 @@ impl Condvar {
         // after the guard is dropped will see this waiter (or will have already
         // seen it and set Granted, which poll_waiter returns immediately).
         let id = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.waiters.register(noop_waker())
         };
         drop(guard);
@@ -78,7 +76,10 @@ impl Condvar {
     /// discipline as `notify_all` below and `hybrid::notify`.
     pub fn notify_one(&self) {
         let waker = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.waiters.grant_oldest(())
         };
         if let Some(waker) = waker {
@@ -88,7 +89,10 @@ impl Condvar {
 
     /// Wake every current waiter.
     pub fn notify_all(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let wakers = state.waiters.grant_all(());
         drop(state);
         for waker in wakers {
@@ -112,7 +116,11 @@ impl<'a> Future for CondvarNotifyFuture<'a> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self.condvar.state.lock().unwrap();
+        let mut state = self
+            .condvar
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if let Some(id) = self.id {
             match state.waiters.poll_waiter(id, cx.waker()) {

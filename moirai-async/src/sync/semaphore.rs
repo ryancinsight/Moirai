@@ -6,11 +6,6 @@
 //! permit-counter admission predicate and the permit-restoration policy for
 //! cancelled acquire futures.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
@@ -51,7 +46,10 @@ impl Semaphore {
 
     /// Try to acquire a permit immediately
     pub fn try_acquire(&self) -> Option<SemaphorePermit<'_>> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.available > 0 {
             state.available -= 1;
             Some(SemaphorePermit { semaphore: self })
@@ -62,7 +60,10 @@ impl Semaphore {
 
     /// Get the number of available permits
     pub fn available_permits(&self) -> usize {
-        self.state.lock().unwrap().available
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .available
     }
 
     fn release(&self) {
@@ -71,7 +72,10 @@ impl Semaphore {
         // state — waking under the lock would self-deadlock. Same discipline as
         // `rwlock`'s release paths and `hybrid::notify`.
         let waker = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let waker = state.waiters.grant_oldest(());
             if waker.is_none() {
                 state.available += 1;
@@ -94,7 +98,11 @@ impl<'a> Future for SemaphoreAcquire<'a> {
     type Output = SemaphorePermit<'a>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self.semaphore.state.lock().unwrap();
+        let mut state = self
+            .semaphore
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         // 1. Check if we were already registered and have been granted a permit
         if let Some(id) = self.id {

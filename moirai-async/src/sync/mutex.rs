@@ -1,8 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::cell::UnsafeCell;
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
@@ -53,7 +48,10 @@ impl<T> Mutex<T> {
 
     /// Acquire without waiting; `None` when already held.
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !state.locked {
             state.locked = true;
             Some(MutexGuard { mutex: self })
@@ -68,7 +66,10 @@ impl<T> Mutex<T> {
         // state — waking under the lock would self-deadlock. Same discipline as
         // `rwlock`'s release paths and `hybrid::notify`.
         let waker = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let waker = state.waiters.grant_oldest(());
             if waker.is_none() {
                 state.locked = false;
@@ -103,7 +104,11 @@ impl<'a, T> Future for MutexLockFuture<'a, T> {
     type Output = MutexGuard<'a, T>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self.mutex.state.lock().unwrap();
+        let mut state = self
+            .mutex
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if let Some(id) = self.id {
             match state.waiters.poll_waiter(id, cx.waker()) {

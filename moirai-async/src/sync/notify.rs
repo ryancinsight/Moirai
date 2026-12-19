@@ -6,11 +6,6 @@
 //! admission state (the stored single permit) and the grant-restoration
 //! policy for cancelled futures.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
@@ -66,7 +61,10 @@ impl Notify {
     /// discipline as `notify_waiters` below and `hybrid::notify`.
     pub fn notify_one(&self) {
         let waker = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let waker = state.waiters.grant_oldest(NotifyGrant::One);
             if waker.is_none() {
                 state.notified = true;
@@ -85,7 +83,10 @@ impl Notify {
     /// `notify_one` (issued with no waiters present) is left intact, so a
     /// subsequent `notified()` still observes it.
     pub fn notify_waiters(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let wakers = state.waiters.grant_all(NotifyGrant::All);
         drop(state);
 
@@ -111,7 +112,11 @@ impl<'a> Future for NotifyFuture<'a> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self.notify.state.lock().unwrap();
+        let mut state = self
+            .notify
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         // 1. Check if a stored permit is available
         if state.notified {

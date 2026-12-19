@@ -6,11 +6,6 @@
 //! predicates (writer preference for pending writers, reader-batch grants on
 //! writer release) and the lock-restoration policy for cancelled futures.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::cell::UnsafeCell;
 use std::future::Future;
 use std::pin::Pin;
@@ -84,7 +79,10 @@ impl<T> RwLock<T> {
 
     /// Try to acquire a read lock immediately
     pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T>> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !state.writer && state.write_waiters.is_empty() {
             state.readers += 1;
             Some(RwLockReadGuard { lock: self })
@@ -95,7 +93,10 @@ impl<T> RwLock<T> {
 
     /// Try to acquire a write lock immediately
     pub fn try_write(&self) -> Option<RwLockWriteGuard<'_, T>> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.readers == 0 && !state.writer {
             state.writer = true;
             Some(RwLockWriteGuard { lock: self })
@@ -105,7 +106,10 @@ impl<T> RwLock<T> {
     }
 
     fn release_read(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.readers -= 1;
         if state.readers == 0 {
             let waker = state.grant_oldest_writer();
@@ -117,7 +121,10 @@ impl<T> RwLock<T> {
     }
 
     fn release_write(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.writer = false;
 
         // Prefer waking every pending reader (reader batch); only if there are
@@ -150,7 +157,11 @@ impl<'a, T> Future for RwLockReadFuture<'a, T> {
     type Output = RwLockReadGuard<'a, T>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self.lock.state.lock().unwrap();
+        let mut state = self
+            .lock
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         // 1. Check if we were already registered and have been granted the lock
         if let Some(id) = self.id {
@@ -205,7 +216,11 @@ impl<'a, T> Future for RwLockWriteFuture<'a, T> {
     type Output = RwLockWriteGuard<'a, T>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self.lock.state.lock().unwrap();
+        let mut state = self
+            .lock
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         // 1. Check if we were already registered and have been granted the lock
         if let Some(id) = self.id {
