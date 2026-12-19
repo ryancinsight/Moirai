@@ -21,12 +21,20 @@ struct Counting;
 thread_local! {
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
     static BYTES: Cell<usize> = const { Cell::new(0) };
+    static LARGE: Cell<usize> = const { Cell::new(0) };
 }
+
+/// Allocations at least this size hold payload bytes; smaller ones are
+/// prefixes, queue nodes, wakers and reference-count headers.
+const LARGE_BYTES: usize = 4096;
 
 fn record(bytes: usize) {
     // `try_with` tolerates allocation during thread-local teardown.
     let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
     let _ = BYTES.try_with(|total| total.set(total.get() + bytes));
+    if bytes >= LARGE_BYTES {
+        let _ = LARGE.try_with(|count| count.set(count.get() + 1));
+    }
 }
 
 // SAFETY: every method forwards the caller's layout and pointer unchanged to
@@ -64,15 +72,18 @@ static ALLOCATOR: Counting = Counting;
 struct Delta {
     allocations: usize,
     bytes: usize,
+    payload_allocations: usize,
 }
 
 fn measure<T>(operation: impl FnOnce() -> T) -> (T, Delta) {
     let allocations = ALLOCATIONS.with(Cell::get);
     let bytes = BYTES.with(Cell::get);
+    let large = LARGE.with(Cell::get);
     let output = operation();
     let delta = Delta {
         allocations: ALLOCATIONS.with(Cell::get) - allocations,
         bytes: BYTES.with(Cell::get) - bytes,
+        payload_allocations: LARGE.with(Cell::get) - large,
     };
     (output, delta)
 }
@@ -194,7 +205,8 @@ fn borrowed_send_copies_each_payload_byte_once_into_one_allocation() {
         delta,
         Delta {
             allocations: 1,
-            bytes: PAYLOAD + 4
+            bytes: PAYLOAD + 4,
+            payload_allocations: 1,
         }
     );
 }
@@ -206,7 +218,8 @@ fn empty_send_allocates_only_its_prefix_frame() {
         delta,
         Delta {
             allocations: 1,
-            bytes: 4
+            bytes: 4,
+            payload_allocations: 0,
         }
     );
 }
@@ -223,7 +236,72 @@ fn owned_send_copies_no_payload_byte() {
     // The four-byte prefix, plus at most one amortised doubling of the
     // transport's segment queue; never a payload-sized buffer.
     assert!(
-        delta.allocations <= 2 && delta.bytes <= 4 + 512,
+        delta.allocations <= 2 && delta.bytes <= 4 + 512 && delta.payload_allocations == 0,
         "owned send allocated {delta:?}"
+    );
+}
+
+/// Frame-sized messages on a one-frame stream window: every send after the
+/// first waits for the reader and is admitted in several partial writes.
+fn measure_stalled_sends(messages: usize) -> Delta {
+    use moirai_core::executor::TaskSpawner;
+    let executor = executor();
+    let (server, client) = endpoints(&executor);
+    let address = server.local_addr().expect("bound server address");
+    let (accepted, connected) = moirai_executor::block_on(futures::future::join(
+        server.accept(),
+        client.connect(address, "localhost"),
+    ));
+    let (accepted, connected) = (
+        accepted.expect("server handshake"),
+        connected.expect("client handshake"),
+    );
+    let frame = payload(usize::try_from(FRAME).expect("frame fits in usize"));
+    let expected = frame.clone();
+    // The reader runs on executor threads, outside the measured thread.
+    let reader = executor
+        .spawn_async(async move {
+            let mut stream = accepted.accept_stream().await.expect("accept stream");
+            let mut received = Vec::new();
+            let mut count = 0;
+            while stream
+                .recv_message_into(&mut received)
+                .await
+                .expect("framed receive")
+            {
+                assert_eq!(received, expected);
+                count += 1;
+            }
+            count
+        })
+        .expect("reader task");
+    let mut stream = moirai_executor::block_on(connected.open_stream()).expect("open stream");
+    let ((), delta) = measure(|| {
+        moirai_executor::block_on(async {
+            for _ in 0..messages {
+                stream.send_message(&frame).await.expect("stalled send");
+            }
+        });
+    });
+    moirai_executor::block_on(stream.finish_and_wait()).expect("acknowledged FIN");
+    assert_eq!(
+        reader.join().expect("attached").expect("completed"),
+        messages
+    );
+    delta
+}
+
+#[test]
+fn stalled_send_allocates_once_per_frame_however_credit_arrives() {
+    const MESSAGES: usize = 8;
+    let delta = measure_stalled_sends(MESSAGES);
+    // One payload buffer per frame, never one per partial write. The small
+    // remainder is reference-count headers, wakers and timer registrations
+    // of the stalled polls, which vary with how credit arrives.
+    assert_eq!(delta.payload_allocations, MESSAGES, "{delta:?}");
+    let frames = MESSAGES * (usize::try_from(FRAME).expect("frame fits in usize") + 4);
+    assert!(
+        delta.bytes >= frames && delta.bytes <= frames + 4096,
+        "{delta:?}"
     );
 }

@@ -59,7 +59,9 @@ impl QuicStream {
     ///
     /// The prefix and payload are copied once into one exact-size frame that
     /// the transport retains until acknowledgement, instead of one buffer
-    /// for the prefix and one per accepted payload write. Use
+    /// for the prefix and one per accepted payload write. While the stream
+    /// waits for flow-control credit, the frame (at most the frame bound plus
+    /// four bytes) is held whole, not copied piecemeal as credit arrives. Use
     /// [`Self::send_message_owned`] to hand over a buffer without copying.
     ///
     /// # Errors

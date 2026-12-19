@@ -27,8 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the prefix and one for each accepted payload write. A steady-state
   20,000-byte send now makes 1 allocation of 20,004 bytes on the calling
   thread, down from 3 allocations of 20,260 bytes. The bytes copied are the
-  same, and loopback throughput is unchanged within run-to-run noise. A new
-  allocation-counting test binary holds these counts.
+  same, and loopback throughput is unchanged within run-to-run noise. Eight
+  64 KiB sends that stall on a one-frame stream window now make exactly 8
+  payload allocations, down from 17-20, and 28-34 allocations in all, down
+  from 37-48. While a send waits for credit, its whole frame (at most B+4
+  bytes per stalled stream) is held at once rather than copied piecemeal. A
+  new allocation-counting test binary holds these counts.
 - Connection admission no longer copies the negotiated ALPN into a new
   `Arc<[u8]>`. It is checked byte for byte against the configured protocol,
   so every connection and stream now shares the endpoint's allocation. This
