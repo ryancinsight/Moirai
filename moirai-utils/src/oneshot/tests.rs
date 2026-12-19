@@ -1,4 +1,5 @@
 //! Single-use channel ownership and wake regressions.
+#![allow(clippy::unwrap_used, reason = "test scope")]
 use super::*;
 use std::future::Future;
 use std::pin::Pin;
