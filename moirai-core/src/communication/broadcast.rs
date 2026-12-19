@@ -1,8 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -35,11 +30,16 @@ impl<T: Clone> BroadcastChannel<T> {
 
     /// Publish a value, replacing the previously stored one.
     pub fn broadcast(&self, value: T) {
-        {
-            let mut guard = self.value.write().unwrap();
-            *guard = Some(value);
-        }
-        self.version.fetch_add(1, Ordering::Release);
+        let old = {
+            let mut guard = self
+                .value
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let old = guard.replace(value);
+            self.version.fetch_add(1, Ordering::Release);
+            old
+        };
+        drop(old);
     }
 
     /// Subscribe to broadcasts
@@ -87,7 +87,11 @@ impl<T: Clone> BroadcastReceiver<T> {
 
         if current_version > self.last_version {
             self.last_version = current_version;
-            let guard = self.channel.value.read().unwrap();
+            let guard = self
+                .channel
+                .value
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.clone()
         } else {
             None
@@ -98,5 +102,54 @@ impl<T: Clone> BroadcastReceiver<T> {
 impl<T: Clone> Drop for BroadcastReceiver<T> {
     fn drop(&mut self) {
         self.channel.subscribers.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BroadcastChannel;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    struct PanicOnDrop {
+        id: u32,
+        panic_on_drop: bool,
+    }
+
+    impl Clone for PanicOnDrop {
+        fn clone(&self) -> Self {
+            Self {
+                id: self.id,
+                panic_on_drop: false,
+            }
+        }
+    }
+
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            if self.panic_on_drop {
+                panic!("drop failure");
+            }
+        }
+    }
+
+    #[test]
+    fn broadcast_drop_panic_does_not_tear_value_and_version() {
+        let ch = BroadcastChannel::new();
+        let mut rx = ch.subscribe();
+
+        ch.broadcast(PanicOnDrop {
+            id: 1,
+            panic_on_drop: true,
+        });
+        assert_eq!(rx.try_recv().map(|v| v.id), Some(1));
+
+        let res = catch_unwind(AssertUnwindSafe(|| {
+            ch.broadcast(PanicOnDrop {
+                id: 2,
+                panic_on_drop: false,
+            });
+        }));
+        assert!(res.is_err());
+        assert_eq!(rx.try_recv().map(|v| v.id), Some(2));
     }
 }

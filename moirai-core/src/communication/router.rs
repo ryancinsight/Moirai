@@ -1,8 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use crate::channel::{ChannelError, MpmcSender};
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -24,13 +19,19 @@ impl<K: Hash + Eq + Clone, V: Send + 'static> MessageRouter<K, V> {
 
     /// Register a route
     pub fn register(&self, key: K, sender: MpmcSender<V>) {
-        let mut routes = self.routes.write().unwrap();
+        let mut routes = self
+            .routes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         routes.insert(key, sender);
     }
 
     /// Route a message to the appropriate channel
     pub fn route(&self, key: &K, message: V) -> Result<(), ChannelError> {
-        let routes = self.routes.read().unwrap();
+        let routes = self
+            .routes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if let Some(sender) = routes.get(key) {
             sender.try_send(message)
@@ -41,7 +42,10 @@ impl<K: Hash + Eq + Clone, V: Send + 'static> MessageRouter<K, V> {
 
     /// Remove a route
     pub fn unregister(&self, key: &K) -> bool {
-        let mut routes = self.routes.write().unwrap();
+        let mut routes = self
+            .routes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         routes.remove(key).is_some()
     }
 }

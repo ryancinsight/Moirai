@@ -1,10 +1,5 @@
 //! Core implementation of the adaptive UnifiedChannel.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -98,7 +93,10 @@ impl<T> UnifiedChannel<T> {
         }
 
         // Fallback: lock overflow queue
-        let mut overflow = self.overflow_queue.lock().unwrap();
+        let mut overflow = self
+            .overflow_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.drain_locked(&mut overflow);
 
         if overflow.is_empty() {
@@ -145,7 +143,10 @@ impl<T> UnifiedChannel<T> {
 
         // If ring buffer is empty but overflow queue is not, pop from overflow queue
         if self.overflow_count.load(Ordering::Acquire) > 0 {
-            let mut overflow = self.overflow_queue.lock().unwrap();
+            let mut overflow = self
+                .overflow_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(message) = overflow.pop_front() {
                 self.overflow_count.store(overflow.len(), Ordering::Release);
                 self.stats.record_receive();
@@ -238,8 +239,7 @@ impl<T> UnifiedChannel<T> {
 
     /// Drain as many overflow items into the ring buffer as possible
     fn drain_locked(&self, overflow: &mut VecDeque<T>) {
-        while !overflow.is_empty() {
-            let item = overflow.pop_front().unwrap();
+        while let Some(item) = overflow.pop_front() {
             match self.ring_buffer.try_enqueue(item) {
                 Ok(_) => {}
                 Err(item) => {

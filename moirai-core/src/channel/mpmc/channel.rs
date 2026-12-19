@@ -1,8 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use super::recv::MpmcReceiver;
 use super::send::MpmcSender;
 use super::{MPMC_BLOCK_SPINS, MpmcState, block::backoff_step};
@@ -91,7 +86,9 @@ impl<T> MpmcChannel<T> {
         let (mutex, _, _) = &channel.state;
 
         {
-            let mut state = mutex.lock().unwrap();
+            let mut state = mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.sender_count = 1;
             state.receiver_count = 1;
         }
@@ -135,7 +132,9 @@ impl<T> MpmcChannel<T> {
 
             // Fallback to condvar wait to prevent CPU contention and busy-looping
             let (mutex, not_full, _) = &self.state;
-            let mut guard = mutex.lock().unwrap();
+            let mut guard = mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
 
             if self.closed.load(Ordering::Acquire) || guard.closed {
                 return Err(ChannelError::Closed);
@@ -190,7 +189,9 @@ impl<T> MpmcChannel<T> {
                 }
             }
 
-            guard = not_full.wait(guard).unwrap();
+            guard = not_full
+                .wait(guard)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             // Relaxed: deregistration, as above.
             self.sender_waiter_count.fetch_sub(1, Ordering::Relaxed);
         }
@@ -223,7 +224,9 @@ impl<T> MpmcChannel<T> {
         fence(CHANNEL_STORE_LOAD_ORDER);
         if self.receiver_waiter_count.load(CHANNEL_STORE_LOAD_ORDER) > 0 {
             let (mutex, _, not_empty) = &self.state;
-            let _guard = mutex.lock().unwrap();
+            let _guard = mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             not_empty.notify_one();
         }
     }
@@ -236,7 +239,9 @@ impl<T> MpmcChannel<T> {
         fence(CHANNEL_STORE_LOAD_ORDER);
         if self.sender_waiter_count.load(CHANNEL_STORE_LOAD_ORDER) > 0 {
             let (mutex, not_full, _) = &self.state;
-            let _guard = mutex.lock().unwrap();
+            let _guard = mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             not_full.notify_one();
         }
     }
@@ -271,7 +276,9 @@ impl<T> MpmcChannel<T> {
 
             // Fallback to condvar wait to prevent CPU contention and busy-looping
             let (mutex, _, not_empty) = &self.state;
-            let mut guard = mutex.lock().unwrap();
+            let mut guard = mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
 
             // Register *before* the re-check below. Previously the order was
             // inverted here (re-check, then register) while `send_bounded`
@@ -312,7 +319,9 @@ impl<T> MpmcChannel<T> {
                 return Err(ChannelError::Closed);
             }
 
-            guard = not_empty.wait(guard).unwrap();
+            guard = not_empty
+                .wait(guard)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             // Relaxed: deregistration (see `send_bounded`).
             self.receiver_waiter_count.fetch_sub(1, Ordering::Relaxed);
         }
