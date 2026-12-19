@@ -8,12 +8,6 @@
 
 #![deny(missing_docs)]
 #![cfg_attr(not(feature = "std"), no_std)]
-#![warn(missing_docs)]
-#![allow(clippy::module_name_repetitions)]
-#![allow(clippy::new_without_default)]
-#![allow(clippy::len_without_is_empty)]
-#![allow(clippy::borrowed_box)]
-#![allow(clippy::new_ret_no_self)]
 
 #[cfg(not(feature = "std"))]
 extern crate alloc;

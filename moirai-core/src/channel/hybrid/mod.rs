@@ -28,6 +28,10 @@ pub struct HybridChannel<T>(PhantomData<fn() -> T>);
 
 impl<T: Send> HybridChannel<T> {
     /// Create a new hybrid channel with specified capacity
+    #[expect(
+        clippy::new_ret_no_self,
+        reason = "constructor returns the paired (sender, receiver) channel halves"
+    )]
     pub fn new(capacity: usize) -> (HybridSender<T>, HybridReceiver<T>) {
         let ring = Arc::new(RingBuffer::new(capacity));
         let parker = Arc::new(Mutex::new(Vec::new()));

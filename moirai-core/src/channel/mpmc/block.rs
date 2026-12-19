@@ -14,11 +14,6 @@
 //! ring while holding no lock, while the mutex paths must release the channel
 //! mutex *around* the spin so the other side can make progress.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, MutexGuard};
 
@@ -61,10 +56,14 @@ impl<T: Send> MpmcChannel<T> {
                 // and publish the transition this thread is waiting for.
                 drop(guard);
                 backoff_step(&mut round);
-                guard = mutex.lock().unwrap();
+                guard = mutex
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
             } else {
                 waiters.fetch_add(1, Ordering::AcqRel);
-                guard = condvar.wait(guard).unwrap();
+                guard = condvar
+                    .wait(guard)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 waiters.fetch_sub(1, Ordering::AcqRel);
             }
         }
