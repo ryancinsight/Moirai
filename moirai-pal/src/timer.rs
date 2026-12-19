@@ -176,7 +176,7 @@ impl TimerState {
 
     fn transition_from_pending(&self, next: u8) -> Result<u8, u8> {
         self.status
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 (lifecycle(current) == TIMER_PENDING)
                     .then_some((current & !TIMER_LIFECYCLE_MASK) | next)
             })

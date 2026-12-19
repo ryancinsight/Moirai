@@ -67,7 +67,7 @@ impl<T> Shard<T> {
         // fails, the count rollback removes the only partial reservation.
         if self
             .retained_count
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 count.checked_add(1).filter(|next| *next <= max_buffers)
             })
             .is_err()
@@ -77,7 +77,7 @@ impl<T> Shard<T> {
 
         if self
             .retained_bytes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |bytes| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |bytes| {
                 bytes.checked_add(size).filter(|next| *next <= max_bytes)
             })
             .is_err()
