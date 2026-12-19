@@ -5,6 +5,47 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-quic — Unreleased
+
+### Added
+
+- `QuicStream::recv_message_into` reads one framed message into a caller-owned
+  buffer. It reuses that buffer's length and capacity, so equal-sized messages
+  need no allocation and no zero-fill. `recv_message` is now a wrapper over it
+  with unchanged behaviour. Errors and EOF leave the buffer empty. The
+  `quic_load` probe keeps one buffer per stream. Over its 16 x 128 x 65,560-byte
+  workload, that removes 4,096 receive allocations and 268 MB of zero-fill.
+- `QuicStream::send_message_owned` sends a caller-owned `Vec<u8>`. The
+  transport keeps that buffer until acknowledgement, so no payload byte is
+  copied and only the four-byte prefix is allocated. Framing, admission,
+  deadline and abort behaviour match `send_message`.
+
+### Changed
+
+- `send_message` copies the prefix and payload once into one exact-size frame
+  and hands it to quinn as an owned chunk. Before, quinn allocated one buffer
+  for the prefix and one for each accepted payload write. A steady-state
+  20,000-byte send now makes 1 allocation of 20,004 bytes on the calling
+  thread, down from 3 allocations of 20,260 bytes. The bytes copied are the
+  same, and loopback throughput is unchanged within run-to-run noise. Eight
+  64 KiB sends that stall on a one-frame stream window now make exactly 8
+  payload allocations, down from 17-20, and 28-34 allocations in all, down
+  from 37-48. While a send waits for credit, its whole frame (at most B+4
+  bytes per stalled stream) is held at once rather than copied piecemeal. A
+  new allocation-counting test binary holds these counts.
+- Connection admission no longer copies the negotiated ALPN into a new
+  `Arc<[u8]>`. It is checked byte for byte against the configured protocol,
+  so every connection and stream now shares the endpoint's allocation. This
+  saves one allocation per accepted or connected connection.
+- The `quic_load` probe keeps one exact-size sample store. Before, it kept one
+  per-stream sample `Vec` and a growing progress `Vec`, and the report
+  collected a third. The per-second progress snapshot no longer clones and
+  sorts every sample: it copies into one reused scratch buffer and selects
+  the p95 in linear time. The probe's role (server or client) is now a runtime
+  value rather than a const generic, so each async state machine is compiled
+  once. That trims the release example's text by 18 KB (2,984,228 to
+  2,966,020 bytes). Reports are unchanged.
+
 ## [0.13.0] - Unreleased
 
 ### Changed
