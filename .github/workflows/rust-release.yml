@@ -42,11 +42,7 @@ jobs:
           toolchain: 1.97.0
       - name: Check registry dependencies and package all release candidates together
         run: |
-          cargo metadata --format-version 1 > /dev/null
-          cargo metadata --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
-          git diff -- Cargo.lock fuzz/Cargo.lock | gzip -c | base64 -w 0 | sed 's/^/LOCK_DELTA=/'
-          echo
-          cargo package --allow-dirty --locked --registry crates-io -p moirai-core -p moirai-pal -p moirai-sync -p moirai-scheduler -p moirai-executor -p moirai-transport -p moirai-async -p moirai-quic
+          cargo package --locked --registry crates-io -p moirai-core -p moirai-pal -p moirai-sync -p moirai-scheduler -p moirai-executor -p moirai-transport -p moirai-async -p moirai-quic
 
   # Release and dispatch each validate exactly one Cargo package. An unrelated
   # crate with unreleased changes must not become part of this release.

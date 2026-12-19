@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### moirai-sync, moirai-transport and moirai-quic 0.13.0
 
+- Resolve Mnemosyne Memory 0.12 and Memory Core 0.4 together with registry
+  Melinoe 0.10.2 and Themis Topology 0.11.6 to avoid mixed backend traits.
 - Align the registry dependency graph with moirai-core 0.13.0 so consumers
   share the same scheduler, executor and PAL types.
 - Use atomic `try_update` for QUIC admission, retained buffer budgets, PAL
