@@ -74,10 +74,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 #### moirai-gpu and moirai-parallel 0.13.0
 
 - moirai-gpu re-exports `KernelResourceBudget` from Mnemosyne Memory Core
-  0.4 instead of 0.3, and moirai-parallel's public results use moirai-core
-  0.13 errors with moirai-executor 0.13 tasks. Their registry 0.12.0
-  archives still name the 0.12 providers, so a runtime built from them
-  carried two `MemoryBackend` traits.
+  0.4 instead of 0.3.
+- moirai-parallel runs on moirai-executor's global pool, which callers set
+  up with `moirai_executor::initialize`; on executor 0.13 that is a
+  different pool from the one moirai-runtime 0.12 users start.
+- Their registry 0.12.0 archives still name the 0.12 providers, so a
+  runtime built from them carried two `MemoryBackend` traits.
 
 #### moirai-metrics 0.13.0 and moirai-runtime 0.13.0
 
