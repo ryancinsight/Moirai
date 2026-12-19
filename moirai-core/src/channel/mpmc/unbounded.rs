@@ -21,7 +21,7 @@ impl<T: Send> MpmcChannel<T> {
 
         // A closed channel releases this wait as well; the check below reports
         // it, so the predicate only has to name the full-queue case.
-        let mut guard = self.wait_while(guard, not_full, &self.sender_waiter_count, |state| {
+        let mut guard = self.wait_while(guard, not_full, &self.sender_waiter_count.0, |state| {
             !state.closed && state.capacity.is_some_and(|cap| state.queue.len() >= cap)
         });
 
@@ -32,7 +32,7 @@ impl<T: Send> MpmcChannel<T> {
         guard.queue.push_back(value);
         drop(guard);
 
-        if self.receiver_waiter_count.load(Ordering::Acquire) > 0 {
+        if self.receiver_waiter_count.0.load(Ordering::Acquire) > 0 {
             not_empty.notify_one();
         }
         Ok(())
@@ -56,7 +56,7 @@ impl<T: Send> MpmcChannel<T> {
         guard.queue.push_back(value);
         drop(guard);
 
-        if self.receiver_waiter_count.load(Ordering::Acquire) > 0 {
+        if self.receiver_waiter_count.0.load(Ordering::Acquire) > 0 {
             not_empty.notify_one();
         }
         Ok(())
@@ -71,7 +71,7 @@ impl<T: Send> MpmcChannel<T> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         // A close releases this wait as well; the `pop_front` below reports it.
-        let mut guard = self.wait_while(guard, not_empty, &self.receiver_waiter_count, |state| {
+        let mut guard = self.wait_while(guard, not_empty, &self.receiver_waiter_count.0, |state| {
             state.queue.is_empty() && !state.closed
         });
 
@@ -79,7 +79,7 @@ impl<T: Send> MpmcChannel<T> {
             Some(value) => {
                 drop(guard);
 
-                if self.sender_waiter_count.load(Ordering::Acquire) > 0 {
+                if self.sender_waiter_count.0.load(Ordering::Acquire) > 0 {
                     not_full.notify_one();
                 }
                 Ok(value)
@@ -100,7 +100,7 @@ impl<T: Send> MpmcChannel<T> {
             Some(value) => {
                 drop(guard);
 
-                if self.sender_waiter_count.load(Ordering::Acquire) > 0 {
+                if self.sender_waiter_count.0.load(Ordering::Acquire) > 0 {
                     not_full.notify_one();
                 }
                 Ok(value)
