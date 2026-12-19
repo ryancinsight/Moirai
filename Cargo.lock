@@ -1237,9 +1237,7 @@ dependencies = [
  "mnemosyne-memory",
  "moirai-async-macros",
  "moirai-core",
- "moirai-executor",
  "moirai-pal",
- "moirai-transport",
  "moirai-utils",
  "proptest",
  "socket2",
@@ -1253,7 +1251,6 @@ dependencies = [
 name = "moirai-async-macros"
 version = "0.12.0"
 dependencies = [
- "proc-macro2",
  "quote",
  "syn 2.0.119",
 ]
@@ -1374,13 +1371,10 @@ dependencies = [
  "moirai-async",
  "moirai-core",
  "moirai-executor",
- "moirai-scheduler",
  "moirai-stream",
  "moirai-utils",
- "num_cpus",
  "pin-project-lite",
  "proptest",
- "themis-topology",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1390,8 +1384,6 @@ name = "moirai-metrics"
 version = "0.13.0"
 dependencies = [
  "criterion",
- "moirai-core",
- "moirai-utils",
  "proptest",
 ]
 
@@ -1435,7 +1427,6 @@ dependencies = [
  "moirai-executor",
  "proptest",
  "rayon",
- "themis-topology",
 ]
 
 [[package]]
@@ -1500,8 +1491,6 @@ dependencies = [
  "loom",
  "mnemosyne-memory",
  "moirai-core",
- "moirai-utils",
- "num_cpus",
  "proptest",
  "static_assertions",
 ]
@@ -1562,8 +1551,6 @@ dependencies = [
  "libc",
  "moirai-core",
  "moirai-executor",
- "moirai-scheduler",
- "moirai-utils",
  "proptest",
  "tracing",
  "tracing-subscriber",

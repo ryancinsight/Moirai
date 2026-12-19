@@ -15,8 +15,6 @@ description = "Work-stealing scheduler implementation for Moirai concurrency lib
 
 [dependencies]
 moirai-core = { workspace = true }
-moirai-utils = { workspace = true }
-num_cpus = "1.16"
 mnemosyne = { workspace = true, optional = true }
 
 [dev-dependencies]
