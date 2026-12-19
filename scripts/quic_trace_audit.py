@@ -144,10 +144,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shards", nargs="+", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--archive-03dcc4a3", action="store_true",
+                        help="verify the archived 03dcc4a3 observation against its measured lock")
     args = parser.parse_args()
     shards = [json.loads(gzip.decompress(p.read_bytes()) if p.suffix == ".gz" else p.read_bytes())
               for p in args.shards]
-    result = trace_audit(shards)
+    result = trace_audit(shards, archived=args.archive_03dcc4a3)
     args.output.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result["counts"], indent=2))
 
