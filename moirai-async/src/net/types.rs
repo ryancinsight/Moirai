@@ -1,10 +1,5 @@
 //! Network configuration and statistics types.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::collections::HashMap;
 use std::future::poll_fn;
 use std::sync::Mutex;
@@ -216,7 +211,10 @@ impl ConnectionPool {
             None => return true,
         };
 
-        let connections = self.active_connections.lock().unwrap();
+        let connections = self
+            .active_connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let current = connections.len();
         // The mutex orders all admission increments. Releases may race this
         // snapshot, but they only reduce the reservation count; a stale release
@@ -246,16 +244,19 @@ impl ConnectionPool {
     pub fn add_connection(&self, addr: std::net::SocketAddr) -> ConnectionId {
         let id = self.next_connection_id.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
-        self.active_connections.lock().unwrap().insert(
-            id,
-            ConnectionInfo {
-                peer_addr: addr,
-                connected_at: now,
-                bytes_received: 0,
-                bytes_sent: 0,
-                last_activity: now,
-            },
-        );
+        self.active_connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                id,
+                ConnectionInfo {
+                    peer_addr: addr,
+                    connected_at: now,
+                    bytes_received: 0,
+                    bytes_sent: 0,
+                    last_activity: now,
+                },
+            );
         id
     }
 
@@ -274,7 +275,10 @@ impl ConnectionPool {
     /// and `last_activity` timestamp. No-op when the connection is no longer
     /// tracked (already removed or never pool-tracked).
     pub fn record_io(&self, id: ConnectionId, bytes_received: u64, bytes_sent: u64) {
-        let mut connections = self.active_connections.lock().unwrap();
+        let mut connections = self
+            .active_connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(info) = connections.get_mut(&id) {
             info.bytes_received += bytes_received;
             info.bytes_sent += bytes_sent;
@@ -287,7 +291,7 @@ impl ConnectionPool {
         let removed = self
             .active_connections
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&id)
             .is_some();
         if removed {
@@ -310,12 +314,18 @@ impl ConnectionPool {
 
     /// Snapshot the tracked connections.
     pub fn get_active_connections(&self) -> HashMap<ConnectionId, ConnectionInfo> {
-        self.active_connections.lock().unwrap().clone()
+        self.active_connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Count of connections currently tracked as open.
     pub fn connection_count(&self) -> usize {
-        self.active_connections.lock().unwrap().len()
+        self.active_connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 }
 
