@@ -161,3 +161,37 @@ fn snapshot_timestamp_exports_whole_unix_seconds() {
     let epoch_output = PrometheusExporter::new().export(&epoch);
     assert!(epoch_output.contains("moirai_snapshot_timestamp_seconds 0"));
 }
+
+#[test]
+fn concurrent_lookup_and_collect_share_metric_instances() {
+    use std::sync::Arc;
+    use std::thread;
+
+    const THREADS: usize = 4;
+    const ITERS: usize = 16;
+
+    let metrics = Arc::new(Metrics::new());
+    let handles: Vec<_> = (0..THREADS)
+        .map(|_| {
+            let metrics = Arc::clone(&metrics);
+            thread::spawn(move || {
+                for _ in 0..ITERS {
+                    metrics.counter("shared_counter").increment();
+                    metrics.gauge("shared_gauge").set(7);
+                    metrics.histogram("shared_hist").record(1.0);
+                    let _ = metrics.collect();
+                }
+            })
+        })
+        .collect();
+
+    for handle in handles {
+        handle.join().expect("metrics worker thread panicked");
+    }
+
+    let expected = u64::try_from(THREADS * ITERS).expect("small test count fits u64");
+    let snapshot = metrics.collect();
+    assert_eq!(snapshot.counters["shared_counter"], expected);
+    assert_eq!(snapshot.gauges["shared_gauge"], 7);
+    assert_eq!(snapshot.histograms["shared_hist"].count, expected);
+}
