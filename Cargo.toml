@@ -53,14 +53,14 @@ moirai-async-macros = { path = "moirai-async-macros", version = "0.12.0" }
 moirai-pal = { path = "moirai-pal", version = "0.13.0" }
 moirai-iter = { path = "moirai-iter", version = "0.13.0" }
 moirai-stream = { path = "moirai-stream", version = "0.12.0" }
-moirai-parallel = { path = "moirai-parallel", version = "0.12.0" }
+moirai-parallel = { path = "moirai-parallel", version = "0.13.0" }
 moirai-tls = { path = "moirai-tls", version = "0.12.2" }
 moirai-crypto = { path = "moirai-crypto", version = "0.12.2" }
 moirai-http = { path = "moirai-http", version = "0.12.6" }
 moirai-quic = { path = "moirai-quic", version = "0.12.0" }
 moirai-metrics = { path = "moirai-metrics", version = "0.13.0" }
 moirai-utils = { path = "moirai-utils", version = "0.12.1", features = ["std"] }
-moirai-gpu = { path = "moirai-gpu", version = "0.12.0" }
+moirai-gpu = { path = "moirai-gpu", version = "0.13.0" }
 melinoe = { version = "0.10.2", default-features = false }
 themis = { package = "themis-topology", version = "0.11.6", default-features = false, features = ["std"] }
 # Kernel resource budget vocabulary for the GPU occupancy planner (atlas ADR 0002).

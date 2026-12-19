@@ -42,7 +42,7 @@ jobs:
           toolchain: 1.97.0
       - name: Check registry dependencies and package all release candidates together
         run: |
-          cargo package --locked --registry crates-io -p moirai-core -p moirai-pal -p moirai-sync -p moirai-scheduler -p moirai-executor -p moirai-transport -p moirai-async
+          cargo package --locked --registry crates-io -p moirai-core -p moirai-pal -p moirai-sync -p moirai-scheduler -p moirai-executor -p moirai-transport -p moirai-async -p moirai-iter -p moirai-metrics -p moirai-gpu -p moirai-parallel
 
   # Release and dispatch each validate exactly one Cargo package. An unrelated
   # crate with unreleased changes must not become part of this release.
@@ -117,6 +117,8 @@ jobs:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
       # Publish the PAL and sync corrections with their 0.13 providers.
+      # moirai-runtime 0.13 also needs moirai-quic on the 0.13 providers,
+      # which waits on its own release; add both together.
       cohort-json: >-
           {
             "moirai-core": "0.13.0",
@@ -125,5 +127,9 @@ jobs:
             "moirai-scheduler": "0.13.0",
             "moirai-executor": "0.13.0",
             "moirai-transport": "0.13.0",
-            "moirai-async": "0.13.0"
+            "moirai-async": "0.13.0",
+            "moirai-iter": "0.13.0",
+            "moirai-metrics": "0.13.0",
+            "moirai-gpu": "0.13.0",
+            "moirai-parallel": "0.13.0"
           }

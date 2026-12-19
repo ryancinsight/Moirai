@@ -71,6 +71,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DOMHighResTimeStamp` point). `millis_since_origin` recovers the browser
   `f64`. `since` returns a `Duration`.
 
+#### moirai-gpu and moirai-parallel 0.13.0
+
+- moirai-gpu re-exports `KernelResourceBudget` from Mnemosyne Memory Core
+  0.4 instead of 0.3.
+- moirai-parallel runs on moirai-executor's global pool, which callers set
+  up with `moirai_executor::initialize`; on executor 0.13 that is a
+  different pool from the one moirai-runtime 0.12 users start.
+- Their registry 0.12.0 archives still name the 0.12 providers, so a
+  runtime built from them carried two `MemoryBackend` traits.
+
 #### moirai-metrics 0.13.0 and moirai-runtime 0.13.0
 
 - `MetricsSnapshot::timestamp` is `SystemTime`. The Prometheus gauge

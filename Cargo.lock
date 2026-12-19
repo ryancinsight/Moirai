@@ -1340,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-gpu"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "criterion",
  "mnemosyne-memory-core",
@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-parallel"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "criterion",
  "melinoe",
