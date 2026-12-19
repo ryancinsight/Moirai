@@ -175,11 +175,21 @@ impl TimerState {
     }
 
     fn transition_from_pending(&self, next: u8) -> Result<u8, u8> {
-        self.status
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                (lifecycle(current) == TIMER_PENDING)
-                    .then_some((current & !TIMER_LIFECYCLE_MASK) | next)
-            })
+        let transition = |current| {
+            (lifecycle(current) == TIMER_PENDING)
+                .then_some((current & !TIMER_LIFECYCLE_MASK) | next)
+        };
+        #[cfg(not(loom))]
+        {
+            self.status
+                .try_update(Ordering::AcqRel, Ordering::Acquire, transition)
+        }
+        // Loom 0.7.2 still exposes the original method name.
+        #[cfg(loom)]
+        {
+            self.status
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, transition)
+        }
     }
 
     fn unpark_sleeper(&self, observed: u8) {
