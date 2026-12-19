@@ -212,7 +212,7 @@ single_char_pattern = "allow" # 1 (0 prod)
 trivially_copy_pass_by_ref = "allow" # 1 (0 prod)
 
 # --- Restriction floor ---
-# `unwrap_used` is denied outright: no workspace-wide allow. The 802 existing
-# sites (131 in production) are pinned per file by `#![expect(..., reason = "MOIRAI-UNWRAP-1")]`,
-# which self-expires the moment a file's last unwrap goes.
+# `unwrap_used` is denied outright: no workspace-wide allow and zero remaining
+# production `MOIRAI-UNWRAP-1` suppressions. Test, bench, and example targets
+# opt in locally (e.g. `reason = "test scope"`).
 unwrap_used = "deny"
