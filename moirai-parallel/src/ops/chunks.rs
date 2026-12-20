@@ -48,6 +48,8 @@ pub enum ChunkBuffersError {
         /// Actual element count of the mismatched buffer.
         actual: usize,
     },
+    /// The requested chunk size was zero.
+    ZeroChunkSize,
 }
 
 impl core::fmt::Display for ChunkBuffersError {
@@ -61,6 +63,7 @@ impl core::fmt::Display for ChunkBuffersError {
                 formatter,
                 "chunk buffer {buffer_index} has length {actual}, expected {expected}"
             ),
+            Self::ZeroChunkSize => write!(formatter, "chunk size must be greater than zero"),
         }
     }
 }
@@ -72,6 +75,10 @@ impl std::error::Error for ChunkBuffersError {}
 ///
 /// Synchronous equivalent of rayon's `data.par_chunks_mut(chunk_size).for_each(f)`
 /// — the natural shape for batched/lane-wise transforms.
+///
+/// # Panics
+///
+/// Panics if `chunk_size == 0`.
 pub fn for_each_chunk_mut_with<P, T, F>(data: &mut [T], chunk_size: usize, f: F)
 where
     P: ExecutionPolicy,
@@ -91,8 +98,12 @@ where
 ///
 /// This is the scratch-buffer form of [`for_each_chunk_mut_with`]. It matches
 /// the allocation discipline of Rayon-style `for_each_init`/`for_each_with`
-/// loops: a worker shard initializes `S` once, then reuses it for every logical
-/// chunk assigned to that shard.
+/// loops: each worker shard initializes `S` once, then reuses it across a
+/// static contiguous range of logical chunks assigned to that shard.
+///
+/// # Panics
+///
+/// Panics if `chunk_size == 0`.
 pub fn for_each_chunk_mut_with_state<P, T, S, Init, F>(
     data: &mut [T],
     chunk_size: usize,
@@ -105,8 +116,12 @@ pub fn for_each_chunk_mut_with_state<P, T, S, Init, F>(
     Init: Fn() -> S + Send + Sync,
     F: Fn(&mut S, &mut [T]) + Send + Sync,
 {
+    assert!(
+        chunk_size > 0,
+        "moirai global executor: for_each_chunk_mut_with_state: chunk_size must be greater than zero"
+    );
     let n = data.len();
-    if n == 0 || chunk_size == 0 {
+    if n == 0 {
         return;
     }
     let num_chunks = n.div_ceil(chunk_size);
@@ -147,9 +162,10 @@ pub fn for_each_chunk_mut_with_state<P, T, S, Init, F>(
 /// Apply `f(index, chunks)` to matching chunks from a fixed set of distinct
 /// mutable buffers, scheduled by policy `P`.
 ///
-/// All buffers must have the same length. Validation completes before any
-/// buffer is mutated. The final chunk may be shorter than `chunk_size`; zero
-/// buffers, empty buffers, and a zero chunk size are no-ops.
+/// All buffers must have the same length and `chunk_size` must be non-zero.
+/// Validation completes before any buffer is mutated. The final chunk may be
+/// shorter than `chunk_size`; zero buffers or empty buffers (with
+/// `chunk_size > 0`) are no-ops.
 ///
 /// The fixed-size array and chunk derivation add no heap allocation after the
 /// global executor is initialized. A first parallel call can allocate while
@@ -183,7 +199,8 @@ pub fn for_each_chunk_mut_with_state<P, T, S, Init, F>(
 /// # Errors
 ///
 /// Returns [`ChunkBuffersError::LengthMismatch`] when a buffer length differs
-/// from the first buffer's length.
+/// from the first buffer's length, or [`ChunkBuffersError::ZeroChunkSize`] when
+/// `chunk_size == 0`.
 pub fn for_each_chunk_buffers_mut_enumerated_with<P, T, F, const N: usize>(
     buffers: [&mut [T]; N],
     chunk_size: usize,
@@ -210,6 +227,9 @@ where
             actual,
         });
     }
+    if chunk_size == 0 {
+        return Err(ChunkBuffersError::ZeroChunkSize);
+    }
     drive_chunks::<P, _, _>(
         BufferArray { buffers },
         chunk_size,
@@ -220,13 +240,14 @@ where
 }
 
 /// Apply `f(index, a_chunk, b_chunk)` to paired `chunk_size`-element mutable
-/// chunks of two **distinct** buffers in parallel, scheduled by policy `P`.
+/// chunks of two **distinct**, equal-length buffers in parallel, scheduled by
+/// policy `P`.
 ///
-/// Synchronous equivalent of
-/// `a.par_chunks_mut(n).zip(b.par_chunks_mut(n)).enumerate().for_each(f)`. The
-/// number of chunks is derived from `a`; `b` is chunked identically, so callers
-/// must ensure `b.len() >= a.len()` (typically equal). The two buffers must not
-/// alias.
+/// The two buffers must not alias.
+///
+/// # Panics
+///
+/// Panics if `a.len() != b.len()` or `chunk_size == 0`.
 pub fn for_each_chunk_pair_mut_enumerated_with<P, A, B, F>(
     a: &mut [A],
     b: &mut [B],
@@ -238,10 +259,6 @@ pub fn for_each_chunk_pair_mut_enumerated_with<P, A, B, F>(
     B: Send,
     F: Fn(usize, &mut [A], &mut [B]) + Send + Sync,
 {
-    // The paired pass stops at the shorter buffer, matching the sequential
-    // `zip` path, so a `b` shorter than `a` is processed up to `b`'s extent
-    // rather than reading out of bounds; `drive_chunks` takes the minimum
-    // partition count for exactly that reason.
     drive_chunks::<P, _, _>(
         PairShards { a, b },
         chunk_size,
@@ -272,21 +289,6 @@ pub fn for_each_chunk_quad_mut_enumerated_with<P, A, B, C, D, F>(
     D: Send,
     F: Fn(usize, &mut [A], &mut [B], &mut [C], &mut [D]) + Send + Sync,
 {
-    assert_eq!(
-        a.len(),
-        b.len(),
-        "quad chunk buffers must have equal lengths"
-    );
-    assert_eq!(
-        a.len(),
-        c.len(),
-        "quad chunk buffers must have equal lengths"
-    );
-    assert_eq!(
-        a.len(),
-        d.len(),
-        "quad chunk buffers must have equal lengths"
-    );
     drive_chunks::<P, _, _>(
         QuadShards { a, b, c, d },
         chunk_size,
@@ -313,16 +315,6 @@ pub fn for_each_chunk_triple_mut_enumerated_with<P, A, B, C, F>(
     C: Send,
     F: Fn(usize, &mut [A], &mut [B], &mut [C]) + Send + Sync,
 {
-    assert_eq!(
-        a.len(),
-        b.len(),
-        "triple chunk buffers must have equal lengths"
-    );
-    assert_eq!(
-        a.len(),
-        c.len(),
-        "triple chunk buffers must have equal lengths"
-    );
     drive_chunks::<P, _, _>(
         TripleShards { a, b, c },
         chunk_size,

@@ -58,8 +58,12 @@ pub fn par_partition_for_each_with_policy<'brand, P, T, F>(
     T: Send,
     F: Fn(usize, WriterShard<'_, 'brand, T>) + Send + Sync,
 {
+    assert!(
+        chunk_size > 0,
+        "moirai global executor: par_partition_for_each: chunk_size must be greater than zero"
+    );
     let n = cells.len();
-    if n == 0 || chunk_size == 0 {
+    if n == 0 {
         return;
     }
     let num_chunks = n.div_ceil(chunk_size);
@@ -129,8 +133,12 @@ where
     R: Send,
     F: Fn(usize, WriterShard<'_, 'brand, T>) -> R + Send + Sync,
 {
+    assert!(
+        chunk_size > 0,
+        "moirai global executor: par_partition_map: chunk_size must be greater than zero"
+    );
     let n = cells.len();
-    if n == 0 || chunk_size == 0 {
+    if n == 0 {
         return Vec::new();
     }
     let num_chunks = n.div_ceil(chunk_size);
