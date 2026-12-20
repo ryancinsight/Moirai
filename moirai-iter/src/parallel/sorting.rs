@@ -111,6 +111,52 @@ fn fork_grain(executor: &HybridExecutor, len: usize, sequential_threshold: usize
     sequential_threshold.max(len.div_ceil(workers.saturating_mul(SEGMENTS_PER_WORKER)))
 }
 
+fn median3<T, F>(v: &[T], a: usize, b: usize, c: usize, compare: &F) -> usize
+where
+    F: Fn(&T, &T) -> std::cmp::Ordering,
+{
+    let (a, b) = if compare(&v[a], &v[b]) == std::cmp::Ordering::Greater {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    if compare(&v[b], &v[c]) == std::cmp::Ordering::Greater {
+        if compare(&v[a], &v[c]) == std::cmp::Ordering::Greater {
+            a
+        } else {
+            c
+        }
+    } else {
+        b
+    }
+}
+
+fn choose_pivot<T, F>(v: &[T], compare: &F) -> usize
+where
+    F: Fn(&T, &T) -> std::cmp::Ordering,
+{
+    let len = v.len();
+    if len >= 40 {
+        let step = len / 8;
+        let m0 = median3(v, 0, step, step * 2, compare);
+        let m1 = median3(v, step * 3, step * 4, step * 5, compare);
+        let m2 = median3(v, step * 6, step * 7, len - 1, compare);
+        median3(v, m0, m1, m2, compare)
+    } else if len >= 3 {
+        median3(v, 0, len / 2, len - 1, compare)
+    } else {
+        0
+    }
+}
+
+fn introsort_depth_limit(len: usize) -> u32 {
+    if len <= 1 {
+        0
+    } else {
+        2 * (usize::BITS - len.leading_zeros())
+    }
+}
+
 fn partition<T, F>(v: &mut [T], compare: &F) -> usize
 where
     F: Fn(&T, &T) -> std::cmp::Ordering,
@@ -120,7 +166,7 @@ where
         return 0;
     }
 
-    let pivot_idx = len / 2;
+    let pivot_idx = choose_pivot(v, compare);
     v.swap(0, pivot_idx);
 
     let mut i = 1;
@@ -166,28 +212,21 @@ where
 ///
 /// Panics if the scheduled half panicked, propagating the failure on the
 /// caller's thread as rayon does.
-fn fork_join_halves<T, F, S>(
-    executor: &HybridExecutor,
-    left: &mut [T],
-    right: &mut [T],
-    compare: &F,
-    grain: usize,
-    sort: S,
-) where
+fn fork_join_halves<T, S>(executor: &HybridExecutor, left: &mut [T], right: &mut [T], sort: S)
+where
     T: Send,
-    F: Fn(&T, &T) -> std::cmp::Ordering + Sync + Send,
-    S: Fn(&HybridExecutor, &mut [T], &F, usize) + Copy + Send + Sync,
+    S: Fn(&mut [T]) + Copy + Send + Sync,
 {
     // The job below *reborrows* its half rather than moving it: passing a
     // `&mut` where a `&mut` is expected is an implicit reborrow, so the borrow
     // ends when the scope joins and both bindings are usable again afterwards.
     // That is what lets the refusal arm run a half the scheduler never ran.
     let forked = executor.scope::<SyncTask, _>(|scope| {
-        scope.spawn(|_| sort(executor, left, compare, grain))?;
+        scope.spawn(|_| sort(left))?;
         // Enter the scheduler before the caller takes its own half, so the two
         // halves overlap instead of running back to back.
         scope.flush()?;
-        sort(executor, right, compare, grain);
+        sort(right);
         Ok(())
     });
 
@@ -199,8 +238,8 @@ fn fork_join_halves<T, F, S>(
         // are the two ways that happens; running the work on the caller is the
         // same answer `for_each_indexed` gives a rejected chunk.
         Err(ExecutorError::ShuttingDown | ExecutorError::ResourceExhausted(_)) => {
-            sort(executor, left, compare, grain);
-            sort(executor, right, compare, grain);
+            sort(left);
+            sort(right);
         }
         Err(error) => panic!("invariant: scheduled sort half failed ({error})"),
     }
@@ -215,28 +254,52 @@ fn par_sort_unstable_by_impl<T, F>(
     T: Send,
     F: Fn(&T, &T) -> std::cmp::Ordering + Sync + Send,
 {
-    let len = slice.len();
-    if len <= grain {
-        slice.sort_unstable_by(compare);
-        return;
-    }
-
-    let pivot_idx = partition(slice, compare);
-    let (left, right) = slice.split_at_mut(pivot_idx);
-    let right = if right.is_empty() {
-        right
-    } else {
-        &mut right[1..] // Skip the pivot itself
-    };
-
-    fork_join_halves(
+    par_sort_unstable_bounded(
         executor,
-        left,
-        right,
+        slice,
         compare,
         grain,
-        par_sort_unstable_by_impl,
+        introsort_depth_limit(slice.len()),
     );
+}
+
+fn par_sort_unstable_bounded<T, F>(
+    executor: &HybridExecutor,
+    mut slice: &mut [T],
+    compare: &F,
+    grain: usize,
+    mut limit: u32,
+) where
+    T: Send,
+    F: Fn(&T, &T) -> std::cmp::Ordering + Sync + Send,
+{
+    while slice.len() > grain {
+        if limit == 0 {
+            slice.sort_unstable_by(compare);
+            return;
+        }
+        limit -= 1;
+
+        let pivot_idx = partition(slice, compare);
+        let (left, rest) = slice.split_at_mut(pivot_idx);
+        let right = rest.split_first_mut().map_or(&mut [][..], |(_, tail)| tail);
+        let (small, large) = if left.len() <= right.len() {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        if small.len() <= grain {
+            small.sort_unstable_by(compare);
+            slice = large;
+            continue;
+        }
+
+        fork_join_halves(executor, small, large, |half| {
+            par_sort_unstable_bounded(executor, half, compare, grain, limit);
+        });
+        return;
+    }
+    slice.sort_unstable_by(compare);
 }
 
 fn par_merge_sort_impl<T, F>(executor: &HybridExecutor, slice: &mut [T], compare: &F, grain: usize)
@@ -253,7 +316,9 @@ where
     let mid = len / 2;
     {
         let (left, right) = slice.split_at_mut(mid);
-        fork_join_halves(executor, left, right, compare, grain, par_merge_sort_impl);
+        fork_join_halves(executor, left, right, |half| {
+            par_merge_sort_impl(executor, half, compare, grain);
+        });
     }
 
     merge(slice, mid, compare);

@@ -44,5 +44,5 @@ pub use facade::{
 };
 pub use parallel::{
     IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator, ParallelExtend,
-    ParallelIterator, ParallelSliceMut, RangeParIter, VecParIter, VecRefParIter,
+    ParallelIterator, ParallelSliceMut, RangeParIter, RangeStep, VecParIter, VecRefParIter,
 };

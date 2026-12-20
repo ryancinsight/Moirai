@@ -7,7 +7,9 @@ use std::ops::ControlFlow;
 use std::sync::Mutex;
 
 mod borrowed;
+mod range;
 pub use borrowed::{RefVecParIter, VecRefParIter};
+pub use range::RangeStep;
 
 /// Minimum source size for scheduler-backed non-indexed driving.
 ///
@@ -188,49 +190,43 @@ impl<T: Send + Sync + 'static> IndexedParallelIterator for VecParIter<T> {
     }
 }
 
-/// Range parallel iterator.
+/// Range parallel iterator over integer half-open ranges.
+///
+/// Floating-point bounds are rejected at compile time by [`RangeStep`]:
+///
+/// ```compile_fail
+/// use moirai_iter::RangeParIter;
+///
+/// let _ = RangeParIter::new(16_777_216_f32, 16_777_218_f32);
+/// ```
 pub struct RangeParIter<T> {
     start: T,
     end: T,
 }
 
-impl<T> RangeParIter<T>
-where
-    T: Send + Sync + Clone + 'static + PartialOrd + std::ops::Add<Output = T> + From<u8>,
-{
+impl<T: RangeStep> RangeParIter<T> {
     /// Create a parallel iterator over the half-open range `start..end`.
     pub fn new(start: T, end: T) -> Self {
         Self { start, end }
     }
 }
 
-impl<T> ParallelIterator for RangeParIter<T>
-where
-    T: Send + Sync + Clone + 'static + PartialOrd + std::ops::Add<Output = T> + From<u8>,
-{
+impl<T: RangeStep> ParallelIterator for RangeParIter<T> {
     type Item = T;
 
     fn seq_items(self) -> Vec<Self::Item> {
-        let mut items = Vec::new();
-        let mut current = self.start;
-        while current < self.end {
-            items.push(current.clone());
-            current = current + T::from(1u8);
-        }
-        items
+        T::into_range_iter(self.start, self.end).collect()
     }
 
-    fn seq_try_fold<Acc, B, FoldFn>(self, init: Acc, mut fold_fn: FoldFn) -> ControlFlow<B, Acc>
+    fn seq_iter(self) -> impl Iterator<Item = Self::Item> {
+        T::into_range_iter(self.start, self.end)
+    }
+
+    fn seq_try_fold<Acc, B, FoldFn>(self, init: Acc, fold_fn: FoldFn) -> ControlFlow<B, Acc>
     where
         FoldFn: FnMut(Acc, Self::Item) -> ControlFlow<B, Acc>,
     {
-        let mut accumulator = init;
-        let mut current = self.start;
-        while current < self.end {
-            accumulator = fold_fn(accumulator, current.clone())?;
-            current = current + T::from(1u8);
-        }
-        ControlFlow::Continue(accumulator)
+        T::into_range_iter(self.start, self.end).try_fold(init, fold_fn)
     }
 
     fn drive<C, R>(self, consumer: C) -> R
@@ -238,14 +234,19 @@ where
         C: Consumer<Self::Item, Result = R> + Send + Sync,
         R: Send,
     {
-        let mut items = Vec::new();
-        let mut current = self.start;
-        while current < self.end {
-            items.push(current.clone());
-            current = current + T::from(1u8);
+        if let Some((mid, left_len)) =
+            T::split_range(self.start, self.end, PARALLEL_DRIVE_THRESHOLD)
+        {
+            let (left_consumer, right_consumer) = consumer.split_at(left_len);
+            drive_split(
+                RangeParIter::new(self.start, mid),
+                RangeParIter::new(mid, self.end),
+                left_consumer,
+                right_consumer,
+            )
+        } else {
+            consumer.consume(self)
         }
-
-        VecParIter::new(items).drive(consumer)
     }
 }
 
