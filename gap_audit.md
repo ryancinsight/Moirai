@@ -186,7 +186,8 @@ the complete corrected study above supplies the required actual observations.
 ADR 0079 defines matched stock CUBIC, NewReno and experimental-BBR evaluation.
 Policy selection preserved the original CUBIC default and all security/resource
 contracts; ADR 0095 (2026-12-20) later makes BBR the default and holds
-CUBIC/NewReno to their measured limit in the 1% loss case. The independent original 108-pair promotion job remains unchanged.
+CUBIC/NewReno to their measured limit in the 1% loss case. The independent
+original 108-pair promotion job now runs on the BBR default with no tolerance.
 The first comparison records 105/108 CUBIC, 104/108 NewReno and 107/108
 experimental-BBR complete reports; two failures come from collector cleanup
 and obscure those pair outcomes. They remain failed experiments. All three

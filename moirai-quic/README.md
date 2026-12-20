@@ -13,7 +13,8 @@ contract. [ADR 0095](../docs/adr/0095-bbr-default-loss-limited-deadlines.md)
 makes BBR the default: under 1% random loss it is the only stock controller
 that meets the recovery workload's 60 s deadline. Loss-based CUBIC and NewReno
 settle near 12-15 datagrams of window there, about 0.85 MB/s per direction
-against the 2.238 MB/s needed ([bound study](measurements/recovery/2026-12-19/README.md)).
+when single datagrams are lost (about 1.4 MB/s when whole send bursts are
+dropped, as in CI), against the 2.238 MB/s needed ([bound study](measurements/recovery/2026-12-19/README.md)).
 Quinn still labels its BBR experimental, and BBR can take more than its share
 against loss-based flows on a shared bottleneck. The recovery comparison holds
 BBR to 60 s everywhere. It holds CUBIC to 110 s (140 s competing) and NewReno to

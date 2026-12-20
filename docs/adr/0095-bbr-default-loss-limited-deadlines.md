@@ -6,7 +6,8 @@ Status: Accepted
 Change class: [minor]. Target: unreleased moirai-quic (next minor).
 Supersedes the acceptance clause of [ADR 0079](0079-congestion-policy-measurements.md)
 ("no default changes merely because an alternative is faster; no larger
-deadline ... establishes acceptance") for the one case below. Everything
+deadline ... establishes acceptance"): the default changes everywhere, and
+the deadline changes only for the one case below. Everything
 else in ADR 0079 stands.
 
 ## Context
@@ -85,7 +86,10 @@ Archived shards keep their labels (`bbr-experimental`) and their uniform
 
 ## Consequences
 
-The recovery comparison can pass with all three policies. A CUBIC or NewReno
+Established sessions of all three policies can now meet their deadlines. The
+competing (fairness) runs still also depend on the open handshake-recovery
+problem: archived runs lost 11 CUBIC, 13 NewReno and 2 BBR competing flows
+before any echo, and those still fail. A CUBIC or NewReno
 regression past its bound still fails. Selecting CUBIC or NewReno does not
 change any transport contract; only the measurement deadline differs for this
 one case. Workloads, payloads, seeds, queues and operation deadlines stay the

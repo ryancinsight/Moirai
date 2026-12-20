@@ -8,8 +8,10 @@ use std::sync::Arc;
 /// BBR is the default (ADR 0095). Under 1% random loss it is the only stock
 /// controller that completes the recovery workload (16 streams x 128 echoes x
 /// 65,560 bytes) within the 60 s pair deadline. Loss-based controllers settle
-/// near 12-15 datagrams of window at that loss rate, about 0.85 MB/s per
-/// direction against the 2.238 MB/s the deadline needs; see
+/// near 12-15 datagrams of window at that loss rate: about 0.85 MB/s per
+/// direction when single datagrams are lost, and about 1.4 MB/s when whole
+/// send bursts are dropped as in CI, both short of the 2.238 MB/s the
+/// deadline needs; see
 /// `moirai-quic/measurements/recovery/2026-12-19/README.md`. CUBIC and NewReno
 /// stay selectable for peers or paths where loss-based control is preferred.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
