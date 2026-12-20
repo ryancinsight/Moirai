@@ -15,6 +15,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Mnemosyne integration exists.
 - Removed `moirai_utils::{simd, SimdScalar, SimdReal, has_native_vector_path, SimdCounter, global_simd_counter}` and the `simd_benchmarks` target (Wave R4, superseded by dedicated SIMD crates; iterator SIMD remains in `moirai-iter::simd_iter`).
 
+### Changed
+
+- **Wave R4-4a (ZST backoff & `no_std` utils, `#874`)**: parameterized
+  `SpinLock` / `SpinLockGuard` with a ZST `BackoffPolicy` (`AdaptiveBackoff`
+  default + `SpinOnlyBackoff`) via `PhantomData<fn() -> B>` and fixed
+  `moirai-utils` `--no-default-features --all-targets` (`cache.rs` `.addr()`,
+  stack array in `memory.rs`, `std`-gated `AtomicBool` in `queue/tests.rs`).
+- **Wave R4-4b (wait-free `oneshot` & Loom model, `#875`–`#877`)**: replaced
+  the `Mutex`-backed `oneshot` state with a wait-free single-`AtomicU8` state
+  machine (`Channel<u32>` = `40 B`, `Arc<Channel<u64>>` = `64 B`,
+  `UnlockGuard` unwind safety) and added the 5-scenario Loom exhaustive model
+  in `moirai-async/tests/loom_oneshot.rs`.
+- Minor-bumped `moirai-utils` (`0.12.2 -> 0.13.0`), `moirai-http`
+  (`0.12.6 -> 0.13.0`), and `moirai-tls` (`0.12.2 -> 0.13.0`) paired with the
+  12-crate `0.15.0` workspace cohort.
+
 ## [0.14.0] - Unreleased
 
 ### Changed
