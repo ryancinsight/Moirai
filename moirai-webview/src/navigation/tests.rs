@@ -19,7 +19,7 @@ fn admits_only_exact_host_configured_destinations() {
     let destinations = [
         DESTINATION,
         "https://webassembly.org/",
-        "https://docs.example.org:443/guide?language=Rust#ownership",
+        "https://docs.example.org/guide?language=Rust#ownership",
         "https://docs.example.org/guide%20with%20spaces#part%202",
         "https://[::1]:65535/guide",
     ];
@@ -56,7 +56,7 @@ fn admits_only_exact_host_configured_destinations() {
         "https://github.com:443/ryancinsight/metis",
         "https://github.com.evil.example/ryancinsight/metis",
         "https://webassembly.org",
-        "https://docs.example.org:443/guide?language=Rust#borrowing",
+        "https://docs.example.org/guide?language=Rust#borrowing",
         "https://docs.example.org/guide%20with%20spaces#part%203",
     ] {
         let decision = tracing::info_span!("act", destination).in_scope(|| {
@@ -298,4 +298,61 @@ fn retains_distinct_spelling_and_deduplicates_exact_entries() {
             [destinations[0], destinations[2], destinations[3]]
         );
     });
+}
+
+#[test]
+fn rejects_non_canonical_whatwg_destinations() {
+    let _trace = capture();
+    let _test = tracing::info_span!("external_destination_canonical_form").entered();
+    for destination in [
+        "HTTPS://github.com/ryancinsight/metis",
+        "https://GITHUB.com/ryancinsight/metis",
+        "https://docs.example.org:443/guide?language=Rust#ownership",
+        "https://docs.example.org:0443/guide",
+        "https://docs.example.org:080/guide",
+        "https://docs.example.org:0/guide",
+        "https://webassembly.org",
+        "https://webassembly.org?q=1",
+        "https://webassembly.org#top",
+        "https://docs.example.org/a/./b",
+        "https://docs.example.org/a/../b",
+        "https://docs.example.org/.",
+        "https://docs.example.org/..",
+        "https://docs.example.org/%2e/b",
+        "https://docs.example.org/%2E%2e/b",
+        "https://docs.example.org/.%2e/b",
+        "https://docs.example.org/%2e./b",
+        "https://docs%2eexample.org/guide",
+        "https://127.1/guide",
+        "https://0177.0.0.1/guide",
+        "https://0x7f000001/guide",
+        "https://2130706433/guide",
+        "https://127.0.0.01/guide",
+        "https://127.0.0.1./guide",
+        "https://[2001:0db8::1]/guide",
+        "https://[2001:DB8::1]/guide",
+        "https://[0:0::1]/guide",
+        "https://[::ffff:192.0.2.1]/guide",
+        "https://docs.example.org/guide?q=a'b",
+        "https://foo.0x/guide",
+    ] {
+        let error = tracing::info_span!("act", destination)
+            .in_scope(|| ExternalLinks::new([destination]).expect_err("non-canonical URL"));
+        tracing::info_span!("assert").in_scope(|| {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{destination}");
+        });
+    }
+    let valid = [
+        "https://127.0.0.1/guide",
+        "https://[::1]:65535/guide",
+        "https://[::ffff:c000:201]/guide",
+        "https://[2001:db8::1]/guide",
+        "https://[2001:db8::]/guide",
+        "https://[::]/guide",
+        "https://foo.0x1g/guide",
+        "https://docs.example.org/a'b#c'd",
+        "https://docs.example.org/a/b%2fc?x=1#part%202",
+    ];
+    let links = ExternalLinks::new(valid).expect("canonical WHATWG destinations");
+    assert_eq!(links.destinations.len(), valid.len());
 }

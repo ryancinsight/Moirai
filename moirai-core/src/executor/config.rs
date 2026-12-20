@@ -4,16 +4,6 @@ use crate::platform::String;
 
 use super::placement::WorkerPlacement;
 
-// Memory pool size constants
-const KILOBYTE: usize = 1024;
-const MEGABYTE: usize = 1024 * KILOBYTE;
-/// Default capacity for the small object allocation pool.
-pub const SMALL_POOL_SIZE: usize = 64 * KILOBYTE;
-/// Default capacity for the medium object allocation pool.
-pub const MEDIUM_POOL_SIZE: usize = MEGABYTE;
-/// Default capacity for the large object allocation pool.
-pub const LARGE_POOL_SIZE: usize = 16 * MEGABYTE;
-
 /// Default aggregate bound for worker admission queues (tasks, not bytes).
 /// Sized for burst absorption across all workers before producers observe
 /// backpressure.
@@ -54,10 +44,6 @@ pub struct ExecutorConfig {
     /// Whether to enable metrics collection
     #[cfg(feature = "metrics")]
     pub enable_metrics: bool,
-    /// Task preemption configuration
-    pub preemption: PreemptionConfig,
-    /// Memory management configuration
-    pub memory: MemoryConfig,
     /// Task cleanup configuration
     pub cleanup: CleanupConfig,
 }
@@ -73,74 +59,7 @@ impl Default for ExecutorConfig {
             worker_placement: WorkerPlacement::default(),
             #[cfg(feature = "metrics")]
             enable_metrics: true,
-            preemption: PreemptionConfig::default(),
-            memory: MemoryConfig::default(),
             cleanup: CleanupConfig::default(),
-        }
-    }
-}
-
-/// Configuration for task preemption.
-#[derive(Debug, Clone)]
-pub struct PreemptionConfig {
-    /// Whether to enable cooperative preemption
-    pub enabled: bool,
-    /// Time slice for each task before preemption.
-    ///
-    /// ```compile_fail
-    /// use moirai_core::executor::PreemptionConfig;
-    /// let _ = PreemptionConfig {
-    ///     time_slice: 10_000_u64,
-    ///     ..PreemptionConfig::default()
-    /// };
-    /// ```
-    pub time_slice: core::time::Duration,
-    /// Whether to preempt based on priority
-    pub priority_based: bool,
-    /// Minimum execution time before preemption.
-    pub min_execution_time: core::time::Duration,
-}
-
-impl Default for PreemptionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            time_slice: core::time::Duration::from_millis(10),
-            priority_based: true,
-            min_execution_time: core::time::Duration::from_millis(1),
-        }
-    }
-}
-
-/// Configuration for memory management.
-#[derive(Debug, Clone)]
-pub struct MemoryConfig {
-    /// Whether to use memory pools
-    pub use_memory_pools: bool,
-    /// Size of small object pool.
-    ///
-    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
-    pub small_pool_size: usize,
-    /// Size of medium object pool.
-    ///
-    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
-    pub medium_pool_size: usize,
-    /// Size of large object pool.
-    ///
-    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
-    pub large_pool_size: usize,
-    /// Whether to track memory usage per task
-    pub track_per_task_memory: bool,
-}
-
-impl Default for MemoryConfig {
-    fn default() -> Self {
-        Self {
-            use_memory_pools: true,
-            small_pool_size: SMALL_POOL_SIZE,
-            medium_pool_size: MEDIUM_POOL_SIZE,
-            large_pool_size: LARGE_POOL_SIZE,
-            track_per_task_memory: cfg!(feature = "metrics"),
         }
     }
 }
@@ -187,20 +106,5 @@ impl Default for CleanupConfig {
             enable_automatic_cleanup: true,
             max_retained_tasks: 10_000,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::PreemptionConfig;
-    use core::time::Duration;
-
-    #[test]
-    fn default_preemption_durations_match_the_historical_microsecond_counts() {
-        let config = PreemptionConfig::default();
-        assert_eq!(config.time_slice, Duration::from_micros(10_000));
-        assert_eq!(config.min_execution_time, Duration::from_micros(1_000));
-        assert_eq!(config.time_slice, Duration::from_millis(10));
-        assert_eq!(config.min_execution_time, Duration::from_millis(1));
     }
 }

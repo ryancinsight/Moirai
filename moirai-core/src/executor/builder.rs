@@ -1,7 +1,7 @@
 //! Executor builder implementation.
 
 use super::{
-    config::{CleanupConfig, ExecutorConfig, MemoryConfig, PreemptionConfig},
+    config::{CleanupConfig, ExecutorConfig},
     placement::WorkerPlacement,
 };
 use crate::platform::String;
@@ -106,32 +106,6 @@ impl ExecutorBuilder {
     #[must_use]
     pub fn enable_metrics(mut self, enabled: bool) -> Self {
         self.config.enable_metrics = enabled;
-        self
-    }
-
-    /// Configures preemption behavior for the executor.
-    ///
-    /// # Arguments
-    /// * `config` - Preemption configuration settings
-    ///
-    /// # Returns
-    /// The builder instance for method chaining
-    #[must_use]
-    pub fn preemption_config(mut self, config: PreemptionConfig) -> Self {
-        self.config.preemption = config;
-        self
-    }
-
-    /// Configures memory management settings.
-    ///
-    /// # Arguments
-    /// * `config` - Memory configuration settings
-    ///
-    /// # Returns
-    /// The builder instance for method chaining
-    #[must_use]
-    pub fn memory_config(mut self, config: MemoryConfig) -> Self {
-        self.config.memory = config;
         self
     }
 
