@@ -79,7 +79,7 @@ fn terminal_receive_releases_channel_before_receiver_is_dropped() {
 }
 
 struct ReentrantWaker {
-    channel: std::sync::Weak<Channel<u32>>,
+    channel: std::sync::Weak<state::Channel<u32>>,
     wakes: Arc<std::sync::atomic::AtomicUsize>,
     dropped: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -88,8 +88,8 @@ impl std::task::Wake for ReentrantWaker {
     fn wake(self: Arc<Self>) {
         let channel = self.channel.upgrade().expect("receiver owns the channel");
         assert!(
-            channel.inner.try_lock().is_ok(),
-            "wake must run outside the lock"
+            !channel.has_locked_slot(),
+            "wake must run outside the slot lock"
         );
         self.wakes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -100,8 +100,8 @@ impl Drop for ReentrantWaker {
     fn drop(&mut self) {
         let channel = self.channel.upgrade().expect("receiver owns the channel");
         assert!(
-            channel.inner.try_lock().is_ok(),
-            "waker drop must run outside the lock"
+            !channel.has_locked_slot(),
+            "waker drop must run outside the slot lock"
         );
         self.dropped
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -234,5 +234,79 @@ fn sender_observes_close_and_retires_registrations_outside_the_lock() {
         }
         assert_eq!(wakes.load(Ordering::Relaxed), usize::from(close));
         assert!(dropped.load(Ordering::Relaxed));
+    }
+}
+
+#[test]
+fn public_api_bounds_and_concurrent_races() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Sender<core::cell::Cell<u32>>>();
+    assert_send_sync::<Receiver<core::cell::Cell<u32>>>();
+    struct Tracked(Arc<AtomicUsize>, Arc<AtomicUsize>);
+    impl std::task::Wake for Tracked {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let tracked = || {
+        let (w, d) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        (
+            Waker::from(Arc::new(Tracked(Arc::clone(&w), Arc::clone(&d)))),
+            w,
+            d,
+        )
+    };
+    let iters = if cfg!(miri) { 8 } else { 64 };
+    for i in 0..iters {
+        // 1. concurrent send vs poll_recv waker replacement
+        let (tx, mut rx) = channel();
+        let ((k1, _, d1), (k2, _, d2)) = (tracked(), tracked());
+        assert!(rx.poll_recv(&mut Context::from_waker(&k1)).is_pending());
+        let got = std::thread::scope(|s| {
+            let t = s.spawn(move || tx.send(i));
+            match rx.poll_recv(&mut Context::from_waker(&k2)) {
+                Poll::Ready(v) => v.unwrap(),
+                Poll::Pending => rx.try_recv().unwrap_or_else(|| {
+                    t.join().unwrap().unwrap();
+                    rx.try_recv().unwrap()
+                }),
+            }
+        });
+        drop((k1, k2));
+        assert_eq!(
+            (got, d1.load(Ordering::Relaxed), d2.load(Ordering::Relaxed)),
+            (i, 1, 1)
+        );
+        // 2. concurrent poll_closed vs close
+        let (mut tx, mut rx) = channel::<u32>();
+        let (k, w, d) = tracked();
+        let ready = std::thread::scope(|s| {
+            s.spawn(move || rx.close());
+            tx.poll_closed(&mut Context::from_waker(&k)).is_ready()
+        });
+        drop((tx, k));
+        assert!(ready || w.load(Ordering::Relaxed) == 1);
+        assert_eq!(d.load(Ordering::Relaxed), 1);
+        // 3. concurrent Sender::drop vs RecvFuture::drop
+        let (tx, mut rx) = channel::<u32>();
+        let (k, _, d) = tracked();
+        let mut fut = rx.recv();
+        assert!(
+            Pin::new(&mut fut)
+                .poll(&mut Context::from_waker(&k))
+                .is_pending()
+        );
+        drop(k);
+        std::thread::scope(|s| {
+            s.spawn(move || drop(tx));
+            s.spawn(move || drop(fut));
+        });
+        assert_eq!(d.load(Ordering::Relaxed), 1);
     }
 }
