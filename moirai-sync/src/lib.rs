@@ -22,6 +22,7 @@ pub use moirai_core::pool::LockFreeStack;
 
 // Re-export sync submodule items directly at crate root
 pub use self::sync::{
-    ConcurrentHashMap, FutexMutex, FutexMutexGuard, SegmentPoisoned, ShardedResourcePool,
-    SizeBounded, SpinLock, SpinLockGuard, WaitGroup,
+    AdaptiveBackoff, AdaptiveBackoffState, BackoffPolicy, ConcurrentHashMap, FutexMutex,
+    FutexMutexGuard, SegmentPoisoned, ShardedResourcePool, SizeBounded, SpinLock, SpinLockGuard,
+    SpinOnlyBackoff, WaitGroup,
 };

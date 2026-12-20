@@ -3,10 +3,12 @@
 
 use super::ring::Slot;
 use super::*;
+#[cfg(feature = "std")]
+use core::sync::atomic::AtomicBool;
 use core::{
     mem::size_of,
     num::NonZeroUsize,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 #[cfg(feature = "std")]
