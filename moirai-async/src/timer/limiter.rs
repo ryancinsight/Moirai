@@ -1,13 +1,15 @@
-use crate::timer::interval::Interval;
+use crate::timer::clamped_deadline;
+use crate::timer::delay::Delay;
 use aequitas::systems::si::quantities::Frequency;
 use aequitas::systems::si::units::Hertz;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// Rate limiter using token bucket algorithm
+/// Rate limiter using a lazy elapsed-time token bucket.
 pub struct RateLimiter {
-    permits: u32,
-    current_permits: u32,
-    interval: Interval,
+    rate_per_sec: f64,
+    capacity: f64,
+    tokens: f64,
+    last_refill: Instant,
 }
 
 /// A permit from the rate limiter
@@ -16,10 +18,10 @@ pub struct RatePermit;
 impl RateLimiter {
     /// Create a token bucket for `permits_per_second`.
     ///
-    /// An integral rate in `0..=u32::MAX` hertz keeps the historical period
-    /// `1s / permits` and a bucket of that many permits. A non-positive or
-    /// non-finite rate matches the old `new(0)`: an empty bucket and a
-    /// one-second period. A raw permit count is not a frequency:
+    /// Tokens refill lazily from elapsed time at `permits_per_second`, capped
+    /// at the bucket capacity (one second of rate, clamped to `[1, u32::MAX]`).
+    /// A non-positive or non-finite rate starts empty and grants one permit per
+    /// second from [`Self::acquire`]. A raw permit count is not a frequency:
     ///
     /// ```compile_fail
     /// use moirai_async::RateLimiter;
@@ -34,121 +36,79 @@ impl RateLimiter {
     /// assert!(limiter.try_acquire().is_none());
     /// ```
     pub fn new(permits_per_second: Frequency<f64>) -> Self {
-        let (permits, interval_duration) = bucket_for_rate(permits_per_second);
+        let hertz = permits_per_second.in_unit::<Hertz>();
+        let (rate_per_sec, capacity, tokens) = if !hertz.is_finite() || hertz <= 0.0 {
+            (0.0, 0.0, 0.0)
+        } else {
+            let cap = hertz.min(f64::from(u32::MAX)).max(1.0);
+            (hertz, cap, hertz.floor().min(cap))
+        };
         Self {
-            permits,
-            current_permits: permits,
-            interval: Interval::new(interval_duration),
+            rate_per_sec,
+            capacity,
+            tokens,
+            last_refill: Instant::now(),
         }
     }
 
-    /// Acquire a permit to perform an operation
+    fn refill_at(&mut self, now: Instant) {
+        let elapsed = now
+            .saturating_duration_since(self.last_refill)
+            .as_secs_f64();
+        if elapsed > 0.0 {
+            self.tokens = (self.tokens + elapsed * self.rate_per_sec).min(self.capacity);
+            self.last_refill = now;
+        }
+    }
+
+    fn try_acquire_or_wait_at(&mut self, now: Instant) -> Result<RatePermit, Duration> {
+        if self.rate_per_sec <= 0.0 {
+            return Err(Duration::from_secs(1));
+        }
+        self.refill_at(now);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            return Ok(RatePermit);
+        }
+        let wait_secs = (1.0 - self.tokens) / self.rate_per_sec;
+        let wait = Duration::try_from_secs_f64(wait_secs)
+            .unwrap_or(Duration::MAX)
+            .max(Duration::from_nanos(1));
+        Err(wait)
+    }
+
+    /// Acquire a permit, waiting only when the bucket has fewer than one token.
     pub async fn acquire(&mut self) -> RatePermit {
-        if self.current_permits > 0 {
-            self.current_permits -= 1;
+        if self.rate_per_sec <= 0.0 {
+            Delay::new(Duration::from_secs(1)).await;
             return RatePermit;
         }
-
-        // Wait for next interval, then refill and consume one. `saturating_sub`
-        // guards the degenerate `permits_per_second == 0` construction: without
-        // it `self.permits - 1` underflows to `u32::MAX` (a zero-rate limiter
-        // that grants ~4.3 billion permits per interval in release builds, or
-        // panics under overflow-checks). A zero rate therefore refills to 0 and
-        // grants exactly the one permit this call is returning.
-        self.interval.next().await;
-        self.current_permits = self.permits.saturating_sub(1);
-        RatePermit
-    }
-
-    /// Try to acquire a permit without waiting
-    pub fn try_acquire(&mut self) -> Option<RatePermit> {
-        if self.current_permits > 0 {
-            self.current_permits -= 1;
-            Some(RatePermit)
-        } else {
-            None
+        loop {
+            let now = Instant::now();
+            match self.try_acquire_or_wait_at(now) {
+                Ok(permit) => return permit,
+                Err(wait) => Delay::until(clamped_deadline(now, wait)).await,
+            }
         }
     }
-}
 
-/// Historical integer-hertz bucket: `permits` tokens and period `1s / permits`.
-///
-/// Non-integral rates, which the old `u32` constructor could not express, use
-/// the reciprocal of the frequency as the period and the truncated permit count
-/// as the bucket size.
-fn bucket_for_rate(rate: Frequency<f64>) -> (u32, Duration) {
-    let hertz = rate.in_unit::<Hertz>();
-    if !hertz.is_finite() || hertz <= 0.0 {
-        return (0, Duration::from_secs(1));
+    /// Try to acquire a permit without waiting.
+    pub fn try_acquire(&mut self) -> Option<RatePermit> {
+        self.try_acquire_or_wait_at(Instant::now()).ok()
     }
-    if hertz.fract() == 0.0 && hertz <= f64::from(u32::MAX) {
-        let permits = hertz as u32;
-        let period = Duration::from_secs(1) / permits;
-        return (permits, period);
-    }
-    let permits = hertz.min(f64::from(u32::MAX)).floor() as u32;
-    (permits, reciprocal_period(hertz))
-}
-
-fn reciprocal_period(hertz: f64) -> Duration {
-    let seconds = 1.0 / hertz;
-    if !seconds.is_finite() || seconds <= 0.0 {
-        return Duration::from_secs(1);
-    }
-    if seconds >= u64::MAX as f64 {
-        return Duration::from_secs(u64::MAX);
-    }
-    Duration::from_secs_f64(seconds)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn hertz(permits: u32) -> Frequency<f64> {
-        Frequency::from_unit::<Hertz>(f64::from(permits))
-    }
-
-    fn historical_period(permits: u32) -> Duration {
-        if permits == 0 {
-            Duration::from_secs(1)
-        } else {
-            Duration::from_nanos(1_000_000_000 / u64::from(permits))
-        }
-    }
-
-    #[test]
-    fn integer_hertz_period_matches_historical_division() {
-        for permits in [
-            0,
-            1,
-            2,
-            3,
-            7,
-            10,
-            60,
-            1_000,
-            1_000_000_000,
-            1_000_000_001,
-            u32::MAX,
-        ] {
-            let limiter = RateLimiter::new(hertz(permits));
-            assert_eq!(limiter.permits, permits);
-            assert_eq!(limiter.interval.period, historical_period(permits));
-            assert_eq!(
-                limiter.interval.period,
-                if permits == 0 {
-                    Duration::from_secs(1)
-                } else {
-                    Duration::from_secs(1) / permits
-                }
-            );
-        }
+    fn hertz(permits: f64) -> Frequency<f64> {
+        Frequency::from_unit::<Hertz>(permits)
     }
 
     #[test]
     fn try_acquire_exhausts_then_denies() {
-        let mut limiter = RateLimiter::new(hertz(3));
+        let mut limiter = RateLimiter::new(hertz(3.0));
         assert!(limiter.try_acquire().is_some());
         assert!(limiter.try_acquire().is_some());
         assert!(limiter.try_acquire().is_some());
@@ -159,18 +119,83 @@ mod tests {
     }
 
     #[test]
-    fn zero_rate_limiter_does_not_underflow_on_refill() {
-        // Regression: `new(0)` refilling via `permits - 1` underflowed to
-        // u32::MAX. The refill must saturate at 0 so the bucket never grants a
-        // spurious ~4.3 billion permits.
-        let mut limiter = RateLimiter::new(hertz(0));
-        assert!(
-            limiter.try_acquire().is_none(),
-            "a zero-rate limiter starts with no immediate permits"
+    fn zero_rate_limiter_starts_empty_and_waits_one_second() {
+        let mut limiter = RateLimiter::new(hertz(0.0));
+        assert!(limiter.try_acquire().is_none());
+        assert_eq!(limiter.tokens, 0.0);
+        assert_eq!(
+            limiter.try_acquire_or_wait_at(limiter.last_refill).err(),
+            Some(Duration::from_secs(1))
         );
-        // Exercise the refill arithmetic directly (the async path performs the
-        // same `permits.saturating_sub(1)`): it must not panic or wrap.
-        limiter.current_permits = limiter.permits.saturating_sub(1);
-        assert_eq!(limiter.current_permits, 0);
+    }
+
+    #[test]
+    fn virtual_clock_sustained_rate_and_burst_cap() {
+        let base = Instant::now();
+        for (p, max_expected) in [(1.0, 2u64), (10.0, 20), (100.0, 200), (1_000.0, 2_000)] {
+            let mut rl = RateLimiter::new(hertz(p));
+            rl.last_refill = base;
+            let mut now = base;
+            let mut granted = 0u64;
+            while now.duration_since(base) < Duration::from_secs(1) {
+                match rl.try_acquire_or_wait_at(now) {
+                    Ok(_) => granted += 1,
+                    Err(wait) => now += wait,
+                }
+            }
+            assert!(granted <= max_expected, "rate {p} granted {granted} in 1s");
+        }
+        // High rate above 1e9 Hz waits cleanly without zero-period collapse.
+        let mut fast = RateLimiter::new(hertz(2_000_000_000.0));
+        fast.last_refill = base;
+        fast.tokens = 0.0;
+        assert_eq!(
+            fast.try_acquire_or_wait_at(base).err(),
+            Some(Duration::from_nanos(1))
+        );
+        // Sub-1 Hz grants one permit per 2s.
+        let mut slow = RateLimiter::new(hertz(0.5));
+        slow.last_refill = base;
+        assert!(slow.try_acquire_or_wait_at(base).is_err());
+        assert!(
+            slow.try_acquire_or_wait_at(base + Duration::from_secs(2))
+                .is_ok()
+        );
+        // 10 s idle at 10 Hz caps immediate burst at 10, never 1010.
+        let mut idle = RateLimiter::new(hertz(10.0));
+        idle.last_refill = base;
+        idle.tokens = 0.0;
+        let after = base + Duration::from_secs(10);
+        let mut burst = 0u32;
+        while idle.try_acquire_or_wait_at(after).is_ok() {
+            burst += 1;
+        }
+        assert_eq!(burst, 10);
+        for tiny in [1e-25, f64::MIN_POSITIVE] {
+            let mut rl = RateLimiter::new(hertz(tiny));
+            assert_eq!(
+                rl.try_acquire_or_wait_at(rl.last_refill).err(),
+                Some(Duration::MAX)
+            );
+        }
+    }
+
+    #[test]
+    fn async_acquire_matches_configured_rate() {
+        let exec = crate::executor::AsyncExecutor::new().expect("executor");
+        exec.block_on(async {
+            let mut rl = RateLimiter::new(hertz(20.0));
+            while rl.try_acquire().is_some() {}
+            let end = Instant::now() + Duration::from_millis(200);
+            let mut count = 0u32;
+            while Instant::now() < end {
+                let _ = rl.acquire().await;
+                count += 1;
+            }
+            assert!(
+                (1..=8).contains(&count),
+                "expected 1..=8 permits in 200ms, got {count}"
+            );
+        });
     }
 }
