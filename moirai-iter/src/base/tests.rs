@@ -41,6 +41,13 @@ fn test_process_in_batches() {
 }
 
 #[test]
+fn process_in_batches_clamps_zero_batch_size_to_one() {
+    let items = vec![1_u32, 2, 3];
+    let result = process_in_batches(items, 0, |chunk| vec![chunk.to_vec()]);
+    assert_eq!(result, vec![vec![1], vec![2], vec![3]]);
+}
+
+#[test]
 fn base_adapters_expose_components_without_dead_fields() {
     let base = BaseIterator::new(vec![1_u64, 2, 3], "context");
     assert_eq!(base.inner(), &vec![1, 2, 3]);

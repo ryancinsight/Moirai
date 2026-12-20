@@ -35,8 +35,14 @@ where
     }
 
     #[inline]
-    fn count(self) -> usize {
-        self.iter.count()
+    fn fold<B, Acc>(mut self, init: B, mut accum: Acc) -> B
+    where
+        Acc: FnMut(B, Self::Item) -> B,
+    {
+        self.iter.fold(init, |acc, item| {
+            (self.f)(&item);
+            accum(acc, item)
+        })
     }
 }
 

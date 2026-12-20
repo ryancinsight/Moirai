@@ -218,6 +218,13 @@ pub struct PrefetchChunks<'a, T> {
 }
 
 impl<'a, T> PrefetchChunks<'a, T> {
+    const PREFETCH_STRIDE: usize = {
+        let size = mem::size_of::<T>();
+        let elem_size = if size == 0 { 1 } else { size };
+        let stride = 64 / elem_size;
+        if stride == 0 { 1 } else { stride }
+    };
+
     /// Create a prefetch-optimized chunk iterator over `slice` with the given `chunk_size`.
     pub fn new(slice: &'a [T], chunk_size: usize) -> Self {
         assert!(chunk_size > 0, "Chunk size must be positive");
@@ -230,12 +237,13 @@ impl<'a, T> PrefetchChunks<'a, T> {
 
         // Prefetch first chunk
         if !slice.is_empty() {
-            // SAFETY: every hinted offset is clamped below slice.len(); the
-            // stride stays positive since size_of::<T> >= 1.
+            // SAFETY: every hinted offset is strictly below `slice.len()`, and
+            // `PREFETCH_STRIDE` is clamped to at least 1 so `step_by` never panics;
+            // prefetch hints are non-faulting and never dereference.
             unsafe {
                 let chunk_end = chunk_size.min(slice.len());
-                for i in (0..chunk_end).step_by(64 / mem::size_of::<T>().max(1)) {
-                    prefetch_read_data(slice.as_ptr().add(i) as *const u8, 0);
+                for i in (0..chunk_end).step_by(Self::PREFETCH_STRIDE) {
+                    prefetch_read_data(slice.as_ptr().add(i).cast::<u8>(), 0);
                 }
             }
         }
@@ -252,19 +260,24 @@ impl<'a, T> Iterator for PrefetchChunks<'a, T> {
             return None;
         }
 
-        let chunk_end = (self.position + self.chunk_size).min(self.slice.len());
+        let chunk_end = self
+            .position
+            .saturating_add(self.chunk_size)
+            .min(self.slice.len());
         let chunk = &self.slice[self.position..chunk_end];
 
         // Prefetch next chunk
-        let next_position = self.position + self.chunk_size;
+        let next_position = self.position.saturating_add(self.chunk_size);
         if next_position < self.slice.len() {
-            // SAFETY: next_chunk_end is clamped to slice.len(), so all
-            // hinted offsets are in-bounds; hints never dereference.
+            // SAFETY: `next_chunk_end` is clamped to `slice.len()`, so all hinted
+            // offsets stay in bounds, and `PREFETCH_STRIDE >= 1`; hints never dereference.
             unsafe {
-                let next_chunk_end = (next_position + self.chunk_size).min(self.slice.len());
-                // Prefetch every cache line in the next chunk
-                for i in (next_position..next_chunk_end).step_by(64 / mem::size_of::<T>().max(1)) {
-                    prefetch_read_data(self.slice.as_ptr().add(i) as *const u8, 1);
+                let next_chunk_end = next_position
+                    .saturating_add(self.chunk_size)
+                    .min(self.slice.len());
+                // Prefetch every cache line in the next chunk (one hint per element when > 64 B)
+                for i in (next_position..next_chunk_end).step_by(Self::PREFETCH_STRIDE) {
+                    prefetch_read_data(self.slice.as_ptr().add(i).cast::<u8>(), 1);
                     // L2 cache
                 }
             }
@@ -292,6 +305,26 @@ mod tests {
         let chunks = PrefetchChunks::new(&data, 100);
         let count = chunks.count();
         assert_eq!(count, 10);
+    }
+
+    #[test]
+    fn test_prefetch_chunks_wide_zst_and_max_chunk() {
+        let wide65 = [[0_u8; 65]; 5];
+        let lens65: Vec<usize> = PrefetchChunks::new(&wide65, 2).map(<[_]>::len).collect();
+        assert_eq!(lens65, vec![2, 2, 1]);
+
+        let wide128 = [[0_u8; 128]; 4];
+        let lens128: Vec<usize> = PrefetchChunks::new(&wide128, 2).map(<[_]>::len).collect();
+        assert_eq!(lens128, vec![2, 2]);
+
+        let units = [(); 130];
+        let unit_lens: Vec<usize> = PrefetchChunks::new(&units, 64).map(<[_]>::len).collect();
+        assert_eq!(unit_lens, vec![64, 64, 2]);
+
+        let single: Vec<usize> = PrefetchChunks::new(&wide65, usize::MAX)
+            .map(<[_]>::len)
+            .collect();
+        assert_eq!(single, vec![5]);
     }
 
     #[test]
