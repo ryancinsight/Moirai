@@ -1,9 +1,5 @@
 //! Private native ISA backends for the generic SIMD surface.
 
-#[cfg(target_arch = "aarch64")]
-#[expect(dead_code, reason = "arch SIMD kernels removed in R4-3d")]
-mod aarch64;
-
 /// Returns true when the current x86 CPU supports AVX2.
 #[inline]
 pub fn has_avx2_support() -> bool {
