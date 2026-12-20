@@ -51,7 +51,7 @@ impl AsyncExecutor {
     }
 
     /// Spawn an async task with specified priority.
-    pub fn spawn_with_priority<F, T>(&self, future: F, priority: Priority) -> AsyncHandle<T>
+    pub fn spawn_with_priority<F, T>(&self, future: F, _priority: Priority) -> AsyncHandle<T>
     where
         F: Future<Output = T> + Send + 'static,
         T: Send + 'static,
@@ -66,18 +66,15 @@ impl AsyncExecutor {
         };
 
         let task = Arc::new(AsyncTask {
-            task_id,
             future: std::cell::UnsafeCell::new(ErasedTaskFuture::new(wrapped_future)),
             future_lock: std::sync::Mutex::new(()),
             run_queue: Arc::downgrade(&self.run_queue),
             reactor: Arc::downgrade(&self.reactor),
             is_queued: AtomicBool::new(true),
             completed: AtomicBool::new(false),
-            priority,
-            created_at: Instant::now(),
         });
 
-        self.run_queue.enqueue(Arc::clone(&task));
+        self.run_queue.enqueue(task);
 
         self.stats.tasks_spawned.fetch_add(1, Ordering::Relaxed);
         self.stats.tasks_pending.fetch_add(1, Ordering::Relaxed);
