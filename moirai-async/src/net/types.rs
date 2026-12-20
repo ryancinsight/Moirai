@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::future::poll_fn;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -78,11 +78,16 @@ pub struct ConnectionInfo {
     pub last_activity: Instant,
 }
 
+#[derive(Debug, Default)]
+struct PoolState {
+    active: HashMap<ConnectionId, ConnectionInfo>,
+    reserved: usize,
+}
+
 /// Connection pool for managing active connections
 #[derive(Debug)]
 pub struct ConnectionPool {
-    active_connections: Mutex<HashMap<ConnectionId, ConnectionInfo>>,
-    reserved_connections: AtomicUsize,
+    state: Mutex<PoolState>,
     next_connection_id: AtomicU64,
     max_connections: Option<usize>,
     /// Tasks parked in [`Self::acquire`] while the pool is full, keyed by a
@@ -98,13 +103,20 @@ impl ConnectionPool {
     #[must_use]
     pub fn new(max_connections: Option<usize>) -> Self {
         Self {
-            active_connections: Mutex::new(HashMap::new()),
-            reserved_connections: AtomicUsize::new(0),
+            state: Mutex::new(PoolState::default()),
             next_connection_id: AtomicU64::new(0),
             max_connections,
             waiters: Mutex::new(Vec::new()),
             next_waiter_id: AtomicU64::new(0),
         }
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, PoolState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_waiters(&self) -> MutexGuard<'_, Vec<(u64, Waker)>> {
+        self.waiters.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Wait until the pool can admit another connection, then reserve the slot.
@@ -161,16 +173,16 @@ impl ConnectionPool {
     /// Register the caller's waker for admission; returns the registration id.
     fn add_waiter(&self, waker: Waker) -> u64 {
         let id = self.next_waiter_id.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut waiters) = self.waiters.lock() {
-            waiters.push((id, waker));
-        }
+        self.lock_waiters().push((id, waker));
         id
     }
 
     /// Replace the waker for a live registration (the task re-polled).
     fn update_waiter(&self, id: u64, waker: Waker) {
-        if let Ok(mut waiters) = self.waiters.lock()
-            && let Some(slot) = waiters.iter_mut().find(|(slot_id, _)| *slot_id == id)
+        if let Some(slot) = self
+            .lock_waiters()
+            .iter_mut()
+            .find(|(slot_id, _)| *slot_id == id)
         {
             slot.1 = waker;
         }
@@ -178,9 +190,7 @@ impl ConnectionPool {
 
     /// Remove a waiter registration (admitted or cancelled).
     fn remove_waiter(&self, id: u64) {
-        if let Ok(mut waiters) = self.waiters.lock() {
-            waiters.retain(|(slot_id, _)| *slot_id != id);
-        }
+        self.lock_waiters().retain(|(slot_id, _)| *slot_id != id);
     }
 
     /// Wake every parked acquirer. Called after any transition that may have
@@ -193,10 +203,10 @@ impl ConnectionPool {
     /// wakers are cloned under the lock and woken outside it.
     fn notify_waiters(&self) {
         let wakers: Vec<Waker> = self
-            .waiters
-            .lock()
-            .map(|waiters| waiters.iter().map(|(_, waker)| waker.clone()).collect())
-            .unwrap_or_default();
+            .lock_waiters()
+            .iter()
+            .map(|(_, waker)| waker.clone())
+            .collect();
         for waker in wakers {
             waker.wake();
         }
@@ -210,20 +220,9 @@ impl ConnectionPool {
             Some(m) => m,
             None => return true,
         };
-
-        let connections = self
-            .active_connections
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let current = connections.len();
-        // The mutex orders all admission increments. Releases may race this
-        // snapshot, but they only reduce the reservation count; a stale release
-        // can conservatively reject an admission, never over-admit one. The
-        // counter carries no payload, so Relaxed is sufficient for its atomic
-        // accounting.
-        let reserved = self.reserved_connections.load(Ordering::Relaxed);
-        if current + reserved < max {
-            self.reserved_connections.fetch_add(1, Ordering::Relaxed);
+        let mut state = self.lock_state();
+        if state.active.len() + state.reserved < max {
+            state.reserved += 1;
             true
         } else {
             false
@@ -234,39 +233,45 @@ impl ConnectionPool {
     /// connection.
     pub fn cancel_reservation(&self) {
         if self.max_connections.is_some() {
-            self.reserved_connections.fetch_sub(1, Ordering::Relaxed);
+            {
+                let mut state = self.lock_state();
+                state.reserved = state.reserved.saturating_sub(1);
+            }
             self.notify_waiters();
         }
+    }
+
+    fn insert_connection(&self, state: &mut PoolState, addr: std::net::SocketAddr) -> ConnectionId {
+        let id = self.next_connection_id.fetch_add(1, Ordering::Relaxed);
+        let now = Instant::now();
+        state.active.insert(
+            id,
+            ConnectionInfo {
+                peer_addr: addr,
+                connected_at: now,
+                bytes_received: 0,
+                bytes_sent: 0,
+                last_activity: now,
+            },
+        );
+        id
     }
 
     /// Register a connection and return its unique id. The id is what the owning
     /// stream stores and later passes to [`Self::remove_connection`].
     pub fn add_connection(&self, addr: std::net::SocketAddr) -> ConnectionId {
-        let id = self.next_connection_id.fetch_add(1, Ordering::Relaxed);
-        let now = Instant::now();
-        self.active_connections
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                id,
-                ConnectionInfo {
-                    peer_addr: addr,
-                    connected_at: now,
-                    bytes_received: 0,
-                    bytes_sent: 0,
-                    last_activity: now,
-                },
-            );
-        id
+        let mut state = self.lock_state();
+        self.insert_connection(&mut state, addr)
     }
 
-    /// Convert a successful reservation into a tracked connection, returning the
-    /// new connection id. Releases exactly the one reservation taken by
-    /// [`Self::try_reserve`].
+    /// Convert a successful reservation into a tracked connection atomically,
+    /// returning the new connection id so concurrent checks never see a
+    /// transient double count.
     pub fn add_connection_reserved(&self, addr: std::net::SocketAddr) -> ConnectionId {
-        let id = self.add_connection(addr);
+        let mut state = self.lock_state();
+        let id = self.insert_connection(&mut state, addr);
         if self.max_connections.is_some() {
-            self.reserved_connections.fetch_sub(1, Ordering::Relaxed);
+            state.reserved = state.reserved.saturating_sub(1);
         }
         id
     }
@@ -275,11 +280,8 @@ impl ConnectionPool {
     /// and `last_activity` timestamp. No-op when the connection is no longer
     /// tracked (already removed or never pool-tracked).
     pub fn record_io(&self, id: ConnectionId, bytes_received: u64, bytes_sent: u64) {
-        let mut connections = self
-            .active_connections
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(info) = connections.get_mut(&id) {
+        let mut state = self.lock_state();
+        if let Some(info) = state.active.get_mut(&id) {
             info.bytes_received += bytes_received;
             info.bytes_sent += bytes_sent;
             info.last_activity = Instant::now();
@@ -288,12 +290,7 @@ impl ConnectionPool {
 
     /// Remove a tracked connection; returns whether it was present.
     pub fn remove_connection(&self, id: ConnectionId) -> bool {
-        let removed = self
-            .active_connections
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&id)
-            .is_some();
+        let removed = self.lock_state().active.remove(&id).is_some();
         if removed {
             self.notify_waiters();
         }
@@ -304,9 +301,8 @@ impl ConnectionPool {
     pub fn has_capacity(&self) -> bool {
         match self.max_connections {
             Some(max) => {
-                let current = self.connection_count();
-                let reserved = self.reserved_connections.load(Ordering::Relaxed);
-                current + reserved < max
+                let state = self.lock_state();
+                state.active.len() + state.reserved < max
             }
             None => true,
         }
@@ -314,20 +310,17 @@ impl ConnectionPool {
 
     /// Snapshot the tracked connections.
     pub fn get_active_connections(&self) -> HashMap<ConnectionId, ConnectionInfo> {
-        self.active_connections
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.lock_state().active.clone()
     }
 
     /// Count of connections currently tracked as open.
     pub fn connection_count(&self) -> usize {
-        self.active_connections
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
+        self.lock_state().active.len()
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 /// Statistics for individual TCP connections
 #[derive(Debug, Clone)]
