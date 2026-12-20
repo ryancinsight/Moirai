@@ -23,16 +23,57 @@ impl Default for HybridContext {
     }
 }
 
+const DEFAULT_HISTORY_CAP: usize = 1024;
+const DEFAULT_ADAPTATION_FACTOR: f64 = 0.1;
+const MIN_ADAPTATION_FACTOR: f64 = 0.01;
+const HYSTERESIS_MARGIN: f64 = 0.05;
+const EXPLORE_INTERVAL: usize = 16;
+
+fn usize_to_f64(value: usize) -> f64 {
+    let Ok(bits) = u64::try_from(value) else {
+        return f64::MAX;
+    };
+    let hi = u32::try_from(bits >> 32).unwrap_or(u32::MAX);
+    let lo = u32::try_from(bits & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+    f64::from(hi) * 4_294_967_296.0 + f64::from(lo)
+}
+
+fn duration_ns_per_item(duration: Duration, item_count: usize) -> f64 {
+    duration.as_secs_f64() * 1e9 / usize_to_f64(item_count.max(1))
+}
+
+fn push_sample(
+    samples: &mut VecDeque<f64>,
+    duration: Duration,
+    item_count: usize,
+    history_window: usize,
+) {
+    let cap = history_window.max(1);
+    while samples.len() >= cap {
+        samples.pop_front();
+    }
+    samples.push_back(duration_ns_per_item(duration, item_count));
+}
+
+fn ewma(samples: &VecDeque<f64>, alpha: f64) -> f64 {
+    let mut iter = samples.iter().copied();
+    let Some(first) = iter.next() else {
+        return f64::INFINITY;
+    };
+    iter.fold(first, |acc, sample| alpha * sample + (1.0 - alpha) * acc)
+}
+
 /// Configuration for hybrid execution strategy
 #[derive(Debug, Clone)]
 pub struct HybridConfig {
-    /// Item count below which the parallel strategy is selected.
+    /// Item count below which `ExecutionStrategy::Async` is selected directly.
     pub parallel_threshold: usize,
-    /// Item count above which the async strategy is selected.
+    /// Item count above which `ExecutionStrategy::Parallel` is selected directly.
     pub async_threshold: usize,
-    /// Exponential weighting applied to new performance observations during adaptation.
+    /// EWMA smoothing factor (clamped to `[0.01, 1.0]`, defaulting to `0.1` if
+    /// non-finite) applied to per-item duration observations.
     pub adaptation_factor: f64,
-    /// Number of recent performance observations retained per strategy.
+    /// Maximum recent per-item observations retained per strategy (at least `1`).
     pub history_window: usize,
 }
 
@@ -41,7 +82,7 @@ impl Default for HybridConfig {
         Self {
             parallel_threshold: 1000,
             async_threshold: 10000,
-            adaptation_factor: 0.1,
+            adaptation_factor: DEFAULT_ADAPTATION_FACTOR,
             history_window: 10,
         }
     }
@@ -50,8 +91,8 @@ impl Default for HybridConfig {
 /// Performance history for adaptive execution decisions
 #[derive(Debug)]
 pub struct PerformanceHistory {
-    pub(super) parallel_times: VecDeque<Duration>,
-    pub(super) async_times: VecDeque<Duration>,
+    pub(super) parallel_samples: VecDeque<f64>,
+    pub(super) async_samples: VecDeque<f64>,
     pub(super) last_decision: Option<ExecutionStrategy>,
     pub(super) decision_count: usize,
 }
@@ -75,34 +116,64 @@ impl PerformanceHistory {
     /// Create a new PerformanceHistory instance
     pub fn new() -> Self {
         Self {
-            parallel_times: VecDeque::new(),
-            async_times: VecDeque::new(),
+            parallel_samples: VecDeque::new(),
+            async_samples: VecDeque::new(),
             last_decision: None,
             decision_count: 0,
         }
     }
 
-    /// Record performance of parallel strategy
+    /// Record a single-item parallel duration, bounded by a default cap.
     pub fn record_parallel_time(&mut self, duration: Duration) {
-        self.parallel_times.push_back(duration);
-        self.last_decision = Some(ExecutionStrategy::Parallel);
-        self.decision_count += 1;
+        self.record_parallel_sample(duration, 1, DEFAULT_HISTORY_CAP);
     }
 
-    /// Record performance of async strategy
+    /// Record a single-item async duration, bounded by a default cap.
     pub fn record_async_time(&mut self, duration: Duration) {
-        self.async_times.push_back(duration);
-        self.last_decision = Some(ExecutionStrategy::Async);
-        self.decision_count += 1;
+        self.record_async_sample(duration, 1, DEFAULT_HISTORY_CAP);
     }
 
-    /// Recommend strategy based on history and item count
+    /// Record a normalized parallel batch observation (ns/item), trimmed to `history_window`.
+    pub fn record_parallel_sample(
+        &mut self,
+        duration: Duration,
+        item_count: usize,
+        history_window: usize,
+    ) {
+        push_sample(
+            &mut self.parallel_samples,
+            duration,
+            item_count,
+            history_window,
+        );
+        self.last_decision = Some(ExecutionStrategy::Parallel);
+        self.decision_count = self.decision_count.saturating_add(1);
+    }
+
+    /// Record a normalized async batch observation (ns/item), trimmed to `history_window`.
+    pub fn record_async_sample(
+        &mut self,
+        duration: Duration,
+        item_count: usize,
+        history_window: usize,
+    ) {
+        push_sample(
+            &mut self.async_samples,
+            duration,
+            item_count,
+            history_window,
+        );
+        self.last_decision = Some(ExecutionStrategy::Async);
+        self.decision_count = self.decision_count.saturating_add(1);
+    }
+
+    /// Recommend strategy based on thresholds, EWMA per-item cost, bounded
+    /// hysteresis, and periodic exploration of the alternate strategy.
     pub fn recommend_strategy(
         &self,
         item_count: usize,
         config: &HybridConfig,
     ) -> ExecutionStrategy {
-        // Use config thresholds and performance history for decision
         if item_count < config.parallel_threshold {
             return ExecutionStrategy::Async;
         }
@@ -111,37 +182,63 @@ impl PerformanceHistory {
             return ExecutionStrategy::Parallel;
         }
 
-        // In the middle range, use performance history to decide
-        if self.parallel_times.is_empty() && self.async_times.is_empty() {
-            // No history, use simple heuristic
-            if item_count < (config.parallel_threshold + config.async_threshold) / 2 {
+        if self.parallel_samples.is_empty() && self.async_samples.is_empty() {
+            let mid = config.parallel_threshold
+                + (config.async_threshold - config.parallel_threshold) / 2;
+            return if item_count < mid {
                 ExecutionStrategy::Async
             } else {
                 ExecutionStrategy::Parallel
+            };
+        }
+
+        // Sample an unmeasured strategy instead of locking in with a fake default.
+        if self.parallel_samples.is_empty() {
+            return ExecutionStrategy::Parallel;
+        }
+        if self.async_samples.is_empty() {
+            return ExecutionStrategy::Async;
+        }
+
+        let alpha = if config.adaptation_factor.is_finite() {
+            config.adaptation_factor.clamp(MIN_ADAPTATION_FACTOR, 1.0)
+        } else {
+            DEFAULT_ADAPTATION_FACTOR
+        };
+        let parallel_cost = ewma(&self.parallel_samples, alpha);
+        let async_cost = ewma(&self.async_samples, alpha);
+
+        let preferred = match self.last_decision {
+            Some(ExecutionStrategy::Parallel) => {
+                if async_cost < parallel_cost * (1.0 - HYSTERESIS_MARGIN) {
+                    ExecutionStrategy::Async
+                } else {
+                    ExecutionStrategy::Parallel
+                }
+            }
+            Some(ExecutionStrategy::Async) => {
+                if parallel_cost < async_cost * (1.0 - HYSTERESIS_MARGIN) {
+                    ExecutionStrategy::Parallel
+                } else {
+                    ExecutionStrategy::Async
+                }
+            }
+            None => {
+                if parallel_cost < async_cost {
+                    ExecutionStrategy::Parallel
+                } else {
+                    ExecutionStrategy::Async
+                }
+            }
+        };
+
+        if self.decision_count > 0 && self.decision_count.is_multiple_of(EXPLORE_INTERVAL) {
+            match preferred {
+                ExecutionStrategy::Parallel => ExecutionStrategy::Async,
+                ExecutionStrategy::Async => ExecutionStrategy::Parallel,
             }
         } else {
-            // Compare average performance
-            let parallel_avg = if self.parallel_times.is_empty() {
-                Duration::from_secs(1) // Assume high if no data
-            } else {
-                let sum: Duration = self.parallel_times.iter().sum();
-                sum / self.parallel_times.len() as u32
-            };
-
-            let async_avg = if self.async_times.is_empty() {
-                Duration::from_secs(1) // Assume high if no data
-            } else {
-                let sum: Duration = self.async_times.iter().sum();
-                sum / self.async_times.len() as u32
-            };
-
-            // Choose the faster strategy, with adaptation factor
-            let factor = config.adaptation_factor;
-            if parallel_avg.as_secs_f64() * factor < async_avg.as_secs_f64() {
-                ExecutionStrategy::Parallel
-            } else {
-                ExecutionStrategy::Async
-            }
+            preferred
         }
     }
 }
@@ -187,7 +284,8 @@ impl HybridContext {
         F: Fn(T) -> R + Send + Sync + 'static,
         R: Send + 'static,
     {
-        let strategy = self.choose_strategy(items.len());
+        let item_count = items.len();
+        let strategy = self.choose_strategy(item_count);
 
         let start = Instant::now();
         let result = match strategy {
@@ -196,22 +294,21 @@ impl HybridContext {
         };
         let duration = start.elapsed();
 
-        // Record performance for future decisions
-        if let Ok(mut history) = self.performance_history.lock() {
+        if item_count > 0 {
+            let mut history = self
+                .performance_history
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             match strategy {
                 ExecutionStrategy::Parallel => {
-                    history.record_parallel_time(duration);
-                    // Apply config window size
-                    while history.parallel_times.len() > self.config.history_window {
-                        history.parallel_times.pop_front();
-                    }
+                    history.record_parallel_sample(
+                        duration,
+                        item_count,
+                        self.config.history_window,
+                    );
                 }
                 ExecutionStrategy::Async => {
-                    history.record_async_time(duration);
-                    // Apply config window size
-                    while history.async_times.len() > self.config.history_window {
-                        history.async_times.pop_front();
-                    }
+                    history.record_async_sample(duration, item_count, self.config.history_window);
                 }
             }
         }

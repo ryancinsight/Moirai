@@ -149,3 +149,127 @@ async fn yield_once() {
     })
     .await;
 }
+
+#[test]
+fn hybrid_thresholds_and_midpoint_handle_bounds_without_overflow() {
+    use super::hybrid::{ExecutionStrategy, HybridConfig, PerformanceHistory};
+
+    let cfg = HybridConfig::default();
+    let h = PerformanceHistory::new();
+    assert_eq!(h.recommend_strategy(10, &cfg), ExecutionStrategy::Async);
+    assert_eq!(
+        h.recommend_strategy(50_000, &cfg),
+        ExecutionStrategy::Parallel
+    );
+    assert_eq!(h.recommend_strategy(5_499, &cfg), ExecutionStrategy::Async);
+    assert_eq!(
+        h.recommend_strategy(5_500, &cfg),
+        ExecutionStrategy::Parallel
+    );
+
+    let hi_cfg = HybridConfig {
+        parallel_threshold: usize::MAX - 10,
+        async_threshold: usize::MAX,
+        ..HybridConfig::default()
+    };
+    assert_eq!(
+        h.recommend_strategy(usize::MAX - 6, &hi_cfg),
+        ExecutionStrategy::Async
+    );
+    assert_eq!(
+        h.recommend_strategy(usize::MAX - 5, &hi_cfg),
+        ExecutionStrategy::Parallel
+    );
+}
+
+#[test]
+fn hybrid_explores_unmeasured_strategy_and_picks_faster_ewma() {
+    use super::hybrid::{ExecutionStrategy, HybridConfig, PerformanceHistory};
+    use std::time::Duration;
+
+    let cfg = HybridConfig::default();
+    let mut only_async = PerformanceHistory::new();
+    for _ in 0..10 {
+        only_async.record_async_time(Duration::from_millis(50));
+    }
+    assert_eq!(
+        only_async.recommend_strategy(5_000, &cfg),
+        ExecutionStrategy::Parallel
+    );
+
+    let mut slow_parallel = PerformanceHistory::new();
+    slow_parallel.record_parallel_time(Duration::from_millis(900));
+    slow_parallel.record_async_time(Duration::from_millis(100));
+    assert_eq!(
+        slow_parallel.recommend_strategy(5_000, &cfg),
+        ExecutionStrategy::Async
+    );
+
+    let mut slow_async = PerformanceHistory::new();
+    slow_async.record_async_time(Duration::from_millis(900));
+    slow_async.record_parallel_time(Duration::from_millis(100));
+    assert_eq!(
+        slow_async.recommend_strategy(5_000, &cfg),
+        ExecutionStrategy::Parallel
+    );
+
+    let nan_cfg = HybridConfig {
+        adaptation_factor: f64::NAN,
+        ..HybridConfig::default()
+    };
+    assert_eq!(
+        slow_async.recommend_strategy(5_000, &nan_cfg),
+        ExecutionStrategy::Parallel
+    );
+}
+
+#[test]
+fn hybrid_normalizes_per_item_applies_ewma_hysteresis_and_periodic_explore() {
+    use super::hybrid::{ExecutionStrategy, HybridConfig, PerformanceHistory};
+    use std::time::Duration;
+
+    let mut h = PerformanceHistory::new();
+    h.record_parallel_sample(Duration::from_millis(100), 10_000, 10);
+    h.record_async_sample(Duration::from_millis(50), 1_000, 10);
+    assert_eq!(
+        h.recommend_strategy(5_000, &HybridConfig::default()),
+        ExecutionStrategy::Parallel
+    );
+
+    // 5% hysteresis retains the last strategy on a small 3% advantage.
+    let mut hyst = PerformanceHistory::new();
+    hyst.record_parallel_sample(Duration::from_millis(97), 1_000, 10);
+    hyst.record_async_sample(Duration::from_millis(100), 1_000, 10);
+    assert_eq!(
+        hyst.recommend_strategy(5_000, &HybridConfig::default()),
+        ExecutionStrategy::Async
+    );
+
+    // High EWMA alpha reacts to the latest sample immediately.
+    let responsive = HybridConfig {
+        adaptation_factor: 1.0,
+        ..HybridConfig::default()
+    };
+    let mut ewma_h = PerformanceHistory::new();
+    ewma_h.record_parallel_sample(Duration::from_millis(10), 1_000, 4);
+    ewma_h.record_parallel_sample(Duration::from_millis(500), 1_000, 4);
+    ewma_h.record_async_sample(Duration::from_millis(50), 1_000, 4);
+    assert_eq!(
+        ewma_h.recommend_strategy(5_000, &responsive),
+        ExecutionStrategy::Async
+    );
+
+    // Trimming keeps only `history_window` observations, and decision_count == 16 explores.
+    let mut capped = PerformanceHistory::new();
+    capped.record_parallel_sample(Duration::from_millis(10), 1_000, 2);
+    for _ in 0..15 {
+        capped.record_async_sample(Duration::from_millis(100), 1_000, 2);
+    }
+    assert_eq!(capped.parallel_samples.len(), 1);
+    assert_eq!(capped.async_samples.len(), 2);
+    assert_eq!(capped.decision_count, 16);
+    assert_eq!(
+        capped.recommend_strategy(5_000, &HybridConfig::default()),
+        ExecutionStrategy::Async
+    );
+}
