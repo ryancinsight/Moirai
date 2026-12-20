@@ -28,10 +28,6 @@ pub mod oneshot;
 pub mod queue;
 pub mod result_cell;
 
-// SIMD optimizations for high-performance computing
-#[cfg(all(feature = "std", any(target_arch = "x86_64", target_arch = "aarch64")))]
-pub mod simd;
-
 // Re-export commonly used types for convenience
 pub use atomic::AtomicCounter;
 pub use cache::{
@@ -40,10 +36,6 @@ pub use cache::{
 pub use memory::{prefetch_read, prefetch_write};
 pub use queue::LockFreeQueue;
 pub use result_cell::{ResultCell, Waiter};
-
-// SIMD scalar contracts (retired in Wave R4-3e).
-#[cfg(all(feature = "std", any(target_arch = "x86_64", target_arch = "aarch64")))]
-pub use simd::{SimdReal, SimdScalar, has_native_vector_path};
 
 #[cfg(test)]
 mod integration_tests {

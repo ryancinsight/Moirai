@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `compression`, `local`, and subcrate `parallel = []`) that gated zero `cfg`
   sites across workspace crates; use `mnemosyne` directly where optional
   Mnemosyne integration exists.
+- Removed `moirai_utils::{simd, SimdScalar, SimdReal, has_native_vector_path, SimdCounter, global_simd_counter}` and the `simd_benchmarks` target (Wave R4, superseded by dedicated SIMD crates; iterator SIMD remains in `moirai-iter::simd_iter`).
 
 ## [0.14.0] - Unreleased
 
