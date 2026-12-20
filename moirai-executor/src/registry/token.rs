@@ -264,6 +264,14 @@ impl<L: StateLease> Drop for TaskLifecycleToken<L> {
 }
 
 impl<L: StateLease> RunningTaskToken<L> {
+    /// Whether a cooperative cancel has been requested for this running task.
+    #[inline]
+    pub(crate) fn cancel_requested(&self) -> bool {
+        self.lease
+            .as_ref()
+            .is_some_and(|lease| lease.state().cancel_requested())
+    }
+
     /// Abandon a started task and return its detached waiter.
     #[inline]
     pub(crate) fn cancel(mut self) -> TaskCompletion {

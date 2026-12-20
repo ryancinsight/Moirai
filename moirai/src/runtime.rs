@@ -310,17 +310,26 @@ impl Moirai {
 
     /// Shutdown the runtime gracefully.
     ///
-    /// This will wait for all currently running tasks to complete before
-    /// shutting down the thread pools.
+    /// Drains queued and active tasks before shutting down the thread pools.
+    /// Calling this on the process-global handle returned by [`crate::global()`]
+    /// is a no-op so shared parallel helpers remain usable.
     pub fn shutdown(&self) {
+        if crate::global::is_global_executor(&self.executor) {
+            return;
+        }
         self.executor.shutdown();
     }
 
-    /// Shutdown the runtime with a timeout.
+    /// Shutdown the runtime, waiting up to `timeout` for drain completion.
     ///
-    /// If tasks don't complete within the timeout, they will be forcefully
-    /// terminated.
+    /// Signals shutdown and waits up to `timeout` for queued and active tasks
+    /// to finish. Running tasks are **not** forcefully terminated; if the
+    /// timeout expires first, this method returns while draining continues in
+    /// the background. Calling this on [`crate::global()`] is a no-op.
     pub fn shutdown_timeout(&self, timeout: Duration) {
+        if crate::global::is_global_executor(&self.executor) {
+            return;
+        }
         self.executor.shutdown_timeout(timeout);
     }
 
