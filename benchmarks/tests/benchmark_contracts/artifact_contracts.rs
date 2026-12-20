@@ -142,7 +142,6 @@ fn criterion_benchmarks_are_executable_and_bounded() {
 
     for name in [
         "industry_comparison",
-        "simd_benchmarks",
         "thread_schedule_comparison",
         "performance_benchmarks",
         "moirai_benchmarks",
@@ -182,7 +181,6 @@ fn criterion_benchmarks_are_executable_and_bounded() {
         "benches/thread_schedule_comparison.rs",
         "benches/performance_benchmarks.rs",
         "benches/moirai_benchmarks.rs",
-        "benches/simd_benchmarks.rs",
         "benches/public_result_handle_comparison.rs",
         "benches/example_pattern_comparison.rs",
         "benches/channel_matrix.rs",

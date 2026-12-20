@@ -397,7 +397,6 @@ embedded_sources![
     "benches/result_handle_diagnostics/types.rs",
     "benches/result_handle_diagnostics/wrapper_primitives.rs",
     "benches/result_handle_diagnostics/wrapper_registry.rs",
-    "benches/simd_benchmarks.rs",
     "benches/sorting_comparison.rs",
     "benches/thread_schedule_comparison.rs",
     "benches/thread_schedule_comparison/dispatch_floor.rs",
