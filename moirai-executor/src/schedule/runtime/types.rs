@@ -161,6 +161,7 @@ pub struct SchedulerScope<
     pub(super) scheduler: &'scope ThreadScheduler<BLOCKING_QUEUE_CAPACITY, SPIN_LIMIT>,
     pub(super) state: NonNull<SchedulerScopeState<'scope>>,
     pub(super) priority: Priority,
+    pub(super) lifo_polls: std::cell::Cell<u8>,
     pub(super) locality_hint: Option<usize>,
     pub(super) jobs: RefCell<Vec<ScheduledJob>>,
     /// Pins `'scope` invariant. A covariant scope could be shrunk inside the body,

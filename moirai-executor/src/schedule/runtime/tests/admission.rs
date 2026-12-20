@@ -337,3 +337,61 @@ fn blocking_lane_rejects_admission_after_shutdown() {
     let result = scheduler.schedule::<BlockingTask, _>(Priority::Normal, None, |_| {});
     assert_eq!(result, Err(ExecutorError::ShuttingDown));
 }
+
+#[test]
+fn blocking_lane_dependent_jobs_do_not_head_of_line_deadlock() {
+    let scheduler = ThreadScheduler::new(2, "blocking-hol").unwrap();
+    let (tx, rx) = mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel::<bool>();
+
+    scheduler
+        .schedule::<BlockingTask, _>(Priority::Normal, None, move |_| {
+            let received = rx.recv_timeout(TEST_EVENT_DEADLINE).is_ok();
+            done_tx.send(received).unwrap();
+        })
+        .unwrap();
+    scheduler
+        .schedule::<BlockingTask, _>(Priority::Normal, None, |_| {})
+        .unwrap();
+    scheduler
+        .schedule::<BlockingTask, _>(Priority::Normal, None, move |_| {
+            let _ = tx.send(());
+        })
+        .unwrap();
+
+    assert!(
+        done_rx.recv_timeout(TEST_EVENT_DEADLINE).unwrap(),
+        "dependent blocking job B must run on the idle blocking worker"
+    );
+    scheduler.join().unwrap();
+    scheduler.shutdown();
+}
+
+#[test]
+fn blocking_lane_spreads_first_jobs_from_multiple_threads() {
+    let scheduler = ThreadScheduler::new(2, "blocking-fanout").unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    let (done_tx, done_rx) = mpsc::channel();
+
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            let scheduler = scheduler.clone();
+            let barrier = Arc::clone(&barrier);
+            let done_tx = done_tx.clone();
+            scope.spawn(move || {
+                scheduler
+                    .schedule::<BlockingTask, _>(Priority::Normal, None, move |_| {
+                        barrier.wait();
+                        done_tx.send(()).unwrap();
+                    })
+                    .unwrap();
+            });
+        }
+    });
+    drop(done_tx);
+
+    done_rx.recv_timeout(TEST_EVENT_DEADLINE).unwrap();
+    done_rx.recv_timeout(TEST_EVENT_DEADLINE).unwrap();
+    scheduler.join().unwrap();
+    scheduler.shutdown();
+}

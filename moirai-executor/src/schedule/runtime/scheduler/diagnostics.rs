@@ -117,7 +117,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             .try_push_external(Priority::Normal, ScheduledJob::new(|_| {}))
             .map_or((), |_| panic!("diagnostic queue has capacity"));
 
-        next_shared_job(&self.inner, index)
+        next_shared_job(&self.inner, index, &mut 0)
             .map(|job| {
                 execute_job(&self.inner, index, job);
                 index + 1
@@ -216,7 +216,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             )
             .map_or((), |_| panic!("diagnostic queue has capacity"));
 
-        next_shared_job(&self.inner, index)
+        next_shared_job(&self.inner, index, &mut 0)
             .map(|job| {
                 execute_job(&self.inner, index, job);
                 index + 1
@@ -239,7 +239,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             )
             .map_or((), |_| panic!("diagnostic queue has capacity"));
 
-        next_shared_job(&self.inner, index)
+        next_shared_job(&self.inner, index, &mut 0)
             .map(|job| {
                 execute_job(&self.inner, index, job);
                 index + 1
