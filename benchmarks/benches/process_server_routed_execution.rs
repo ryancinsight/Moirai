@@ -235,10 +235,12 @@ fn run_public_process_route_once(runtime: &Moirai, iteration: u64) {
 fn benchmark_routed_execution(c: &mut Criterion) {
     let public_runtime = Moirai::new().expect("public facade runtime must build");
 
-    run_server_route_once(0);
-    run_process_route_once(0);
-    run_public_server_route_once(&public_runtime, 0);
-    run_public_process_route_once(&public_runtime, 0);
+    if !std::env::args_os().any(|arg| arg == "--list") {
+        run_server_route_once(0);
+        run_process_route_once(0);
+        run_public_server_route_once(&public_runtime, 0);
+        run_public_process_route_once(&public_runtime, 0);
+    }
 
     let mut group = c.benchmark_group("process_server_routed_execution");
 
