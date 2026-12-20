@@ -49,6 +49,23 @@ pub(crate) fn valid_field_value(value: &str) -> bool {
         .all(|byte| byte == b'\t' || byte >= 0x20 && byte != 0x7f)
 }
 
+/// Parses an RFC 9110 §8.6 `Content-Length` (`1*DIGIT`) without accepting signs.
+pub(crate) fn parse_content_length(value: &str) -> Option<usize> {
+    if value.is_empty() {
+        return None;
+    }
+    let mut acc = 0usize;
+    for byte in value.bytes() {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        acc = acc
+            .checked_mul(10)?
+            .checked_add(usize::from(byte.checked_sub(b'0')?))?;
+    }
+    Some(acc)
+}
+
 /// Extend the output by exactly `len` bytes, consuming prefetched bytes first.
 /// Grow geometrically as the output fills, up to the caller's admitted capacity.
 pub(crate) async fn append_exact<S: AsyncRead + Unpin>(

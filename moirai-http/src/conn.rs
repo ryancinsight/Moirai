@@ -53,6 +53,20 @@ pub enum Conn {
     Tls(Box<TlsStream<TcpStream>>),
 }
 
+fn tls_server_name(host: &str) -> io::Result<ServerName<'static>> {
+    if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let ipv6 = inner
+            .parse::<std::net::Ipv6Addr>()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        return Ok(ServerName::IpAddress(std::net::IpAddr::V6(ipv6).into()));
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return Ok(ServerName::IpAddress(ip.into()));
+    }
+    ServerName::try_from(host.to_owned())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
+}
+
 impl Conn {
     /// Open a new connection to `origin`, performing the TLS handshake when secure.
     ///
@@ -61,8 +75,7 @@ impl Conn {
     pub async fn connect(origin: &Origin, tls: &TlsConnector) -> io::Result<Self> {
         let tcp = TcpStream::connect(&origin.authority()).await?;
         if origin.secure {
-            let domain = ServerName::try_from(origin.host.clone())
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+            let domain = tls_server_name(&origin.host)?;
             let stream = tls.connect(domain, tcp).await?;
             Ok(Conn::Tls(Box::new(stream)))
         } else {
@@ -152,5 +165,42 @@ mod tests {
             origin.port = 8080;
             assert_eq!(origin.host_header(), "[::1]:8080");
         }
+    }
+
+    #[test]
+    fn tls_server_name_handles_ipv6_bare_ip_dns_and_rejects_invalid_brackets() {
+        assert_eq!(
+            tls_server_name("[::1]").expect("bracketed loopback IPv6"),
+            ServerName::IpAddress(std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST).into())
+        );
+        assert_eq!(
+            tls_server_name("[2001:db8::1]").expect("bracketed IPv6"),
+            ServerName::IpAddress(
+                "2001:db8::1"
+                    .parse::<std::net::IpAddr>()
+                    .expect("valid IPv6")
+                    .into()
+            )
+        );
+        assert_eq!(
+            tls_server_name("127.0.0.1").expect("bare IPv4"),
+            ServerName::IpAddress(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST).into())
+        );
+        assert_eq!(
+            tls_server_name("example.com").expect("DNS name"),
+            ServerName::try_from("example.com".to_owned()).expect("valid DNS")
+        );
+        assert_eq!(
+            tls_server_name("[127.0.0.1]")
+                .expect_err("bracketed IPv4 must be rejected")
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            tls_server_name("[example.com]")
+                .expect_err("bracketed DNS name must be rejected")
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 }
