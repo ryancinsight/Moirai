@@ -106,12 +106,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
                 return Err(ExecutorError::ShuttingDown);
             }
             if let Some(lane) = self.inner.blocking_lane.get() {
-                return lane.submit(
-                    priority,
-                    locality_hint,
-                    job,
-                    &self.inner.blocking_pending_tasks,
-                );
+                return lane.submit(priority, job, &self.inner.blocking_pending_tasks);
             }
 
             let _lane_init = lock_mutex(&self.inner.blocking_lane_init);
@@ -130,12 +125,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
                 .blocking_lane
                 .get()
                 .expect("invariant: blocking lane initialized before submission");
-            return lane.submit(
-                priority,
-                locality_hint,
-                job,
-                &self.inner.blocking_pending_tasks,
-            );
+            return lane.submit(priority, job, &self.inner.blocking_pending_tasks);
         }
 
         let pending_before_submit = self.inner.pending_tasks.load(Ordering::Acquire);

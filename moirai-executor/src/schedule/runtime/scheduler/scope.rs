@@ -62,7 +62,10 @@ where
             return wait(None);
         };
         let inner = &self.scheduler.inner;
-        if let Some(job) = next_shared_job(inner, id) {
+        let mut lifo_polls = self.lifo_polls.get();
+        let next = next_shared_job(inner, id, &mut lifo_polls);
+        self.lifo_polls.set(lifo_polls);
+        if let Some(job) = next {
             execute_job(inner, id, job);
         } else {
             wait(Some(SCOPE_REPROBE));
@@ -293,6 +296,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             scheduler: self,
             state: NonNull::from(&state),
             priority,
+            lifo_polls: std::cell::Cell::new(0),
             locality_hint,
             jobs: std::cell::RefCell::new(Vec::new()),
             _scope: PhantomData,
@@ -351,13 +355,14 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
 
         let inner = &self.inner;
         let mut idle_spins = 0usize;
+        let mut lifo_polls = 0u8;
         loop {
             if state.pending_tasks.load(Ordering::Acquire) == 0 {
                 state.wait();
                 return;
             }
 
-            if let Some(job) = next_shared_job(inner, worker_id) {
+            if let Some(job) = next_shared_job(inner, worker_id, &mut lifo_polls) {
                 execute_job(inner, worker_id, job);
                 idle_spins = 0;
                 continue;
