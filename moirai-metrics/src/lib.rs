@@ -16,7 +16,7 @@ mod snapshot;
 
 pub use collector::{Metrics, MetricsCollector};
 pub use counter::Counter;
-pub use exporter::PrometheusExporter;
+pub use exporter::{MetricKind, MetricNameError, PrometheusExporter};
 pub use gauge::Gauge;
 pub use histogram::{Histogram, HistogramError, HistogramStats};
 pub use snapshot::MetricsSnapshot;
