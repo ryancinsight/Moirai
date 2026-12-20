@@ -273,6 +273,24 @@ impl HybridContext {
         history.recommend_strategy(item_count, &self.config)
     }
 
+    fn record_sample(&self, strategy: ExecutionStrategy, duration: Duration, item_count: usize) {
+        if item_count == 0 {
+            return;
+        }
+        let mut history = self
+            .performance_history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match strategy {
+            ExecutionStrategy::Parallel => {
+                history.record_parallel_sample(duration, item_count, self.config.history_window);
+            }
+            ExecutionStrategy::Async => {
+                history.record_async_sample(duration, item_count, self.config.history_window);
+            }
+        }
+    }
+
     /// Execute an iterator operation with hybrid processing
     pub fn execute_iter<T, F, R>(
         &self,
@@ -292,26 +310,55 @@ impl HybridContext {
             ExecutionStrategy::Parallel => self.parallel_context.execute_iter(items, func),
             ExecutionStrategy::Async => self.async_context.execute_iter(items, func),
         };
-        let duration = start.elapsed();
+        self.record_sample(strategy, start.elapsed(), item_count);
 
-        if item_count > 0 {
-            let mut history = self
-                .performance_history
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match strategy {
-                ExecutionStrategy::Parallel => {
-                    history.record_parallel_sample(
-                        duration,
-                        item_count,
-                        self.config.history_window,
-                    );
-                }
-                ExecutionStrategy::Async => {
-                    history.record_async_sample(duration, item_count, self.config.history_window);
-                }
+        result
+    }
+
+    /// Execute a filter operation with adaptive strategy selection, preserving input order.
+    pub fn execute_filter<T, F>(
+        &self,
+        items: Vec<T>,
+        predicate: F,
+    ) -> Result<Vec<T>, Box<dyn std::error::Error + Send + Sync>>
+    where
+        T: Send + 'static,
+        F: Fn(&T) -> bool + Send + Sync + 'static,
+    {
+        let item_count = items.len();
+        let strategy = self.choose_strategy(item_count);
+
+        let start = Instant::now();
+        let result = match strategy {
+            ExecutionStrategy::Parallel => self.parallel_context.execute_filter(items, predicate),
+            ExecutionStrategy::Async => {
+                Ok(items.into_iter().filter(|item| predicate(item)).collect())
             }
-        }
+        };
+        self.record_sample(strategy, start.elapsed(), item_count);
+
+        result
+    }
+
+    /// Execute a reduction with adaptive strategy selection, preserving index order.
+    pub fn execute_reduce<T, F>(
+        &self,
+        items: Vec<T>,
+        func: F,
+    ) -> Result<Option<T>, Box<dyn std::error::Error + Send + Sync>>
+    where
+        T: Send + 'static,
+        F: Fn(T, T) -> T + Send + Sync + 'static,
+    {
+        let item_count = items.len();
+        let strategy = self.choose_strategy(item_count);
+
+        let start = Instant::now();
+        let result = match strategy {
+            ExecutionStrategy::Parallel => self.parallel_context.execute_reduce(items, func),
+            ExecutionStrategy::Async => Ok(items.into_iter().reduce(func)),
+        };
+        self.record_sample(strategy, start.elapsed(), item_count);
 
         result
     }

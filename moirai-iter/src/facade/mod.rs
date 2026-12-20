@@ -61,13 +61,15 @@ impl<T: Send + 'static> MoiraiIterator<T> {
         MoiraiIterator::new(results, context)
     }
 
-    /// Filter operation.
+    /// Filter operation dispatched through the execution context while preserving input order.
     pub fn filter<F>(self, predicate: F) -> MoiraiIterator<T>
     where
         F: Fn(&T) -> bool + Send + Sync + 'static,
     {
         let Self { data, context } = self;
-        let filtered = data.into_iter().filter(|item| predicate(item)).collect();
+        let filtered = context
+            .execute_filter(data, predicate)
+            .expect("iterator filter execution must not fail");
 
         MoiraiIterator::new(filtered, context)
     }
@@ -97,7 +99,7 @@ impl<T: Send + 'static> MoiraiIterator<T> {
         self.collect().await
     }
 
-    /// Reduce operation.
+    /// Sequential reduce operation in input order. See [`Self::reduce_parallel`] for chunked execution.
     pub async fn reduce<F>(self, func: F) -> Option<T>
     where
         F: Fn(T, T) -> T + Send + Sync + 'static,
@@ -105,7 +107,7 @@ impl<T: Send + 'static> MoiraiIterator<T> {
         self.data.into_iter().reduce(func)
     }
 
-    /// Parallel reduce with work-stealing.
+    /// Chunked parallel reduce preserving left-to-right index order (sequential on `Async` contexts or within a single chunk).
     pub async fn reduce_parallel<F>(self, func: F) -> Option<T>
     where
         F: Fn(T, T) -> T + Send + Sync + 'static,

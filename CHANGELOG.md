@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **#798**: Dispatched `MoiraiIterator::filter`, `ExecutionContext::execute_reduce`,
+  and `MoiraiIterator::reduce_parallel` through `ParallelContext` and
+  `HybridContext` using chunked index-ordered `owned_chunks` execution (preserving
+  non-commutative associativity and `NonClone` items without `Arc` wrapping),
+  recording hybrid samples via a shared `record_sample` helper, and clarifying
+  `MoiraiIterator::reduce` as sequential.
 - **#797**: Fixed `HybridConfig` threshold/adaptation docs, normalized
   `PerformanceHistory` observations to per-item nanoseconds with EWMA
   (`adaptation_factor` clamped to `[0.01, 1.0]`, default `0.1` if non-finite)
