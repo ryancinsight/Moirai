@@ -291,3 +291,53 @@ fn test_panic_safety_no_double_drop() {
     drop(v);
     assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 4);
 }
+
+#[test]
+fn unstable_sort_handles_middle_pivot_killer_within_n_log_n() {
+    const N: usize = 65_536;
+    let mut killer: Vec<u64> = (0..N)
+        .map(|i| u64::try_from(i).expect("index fits in u64"))
+        .collect();
+    // Reverse the middle-pivot partition swaps so `v[len / 2]` would yield a
+    // 0/len-1 split at every level without ninther selection and depth limit.
+    for start in (0..(N - 1)).rev() {
+        killer.swap(start, start + (N - start) / 2);
+    }
+
+    let comparisons = AtomicUsize::new(0);
+    par_sort_unstable_by_impl(
+        global(),
+        &mut killer,
+        &|a, b| {
+            comparisons.fetch_add(1, Ordering::Relaxed);
+            a.cmp(b)
+        },
+        1024,
+    );
+
+    assert!(killer.windows(2).all(|pair| pair[0] <= pair[1]));
+    let budget = 40 * N * 16;
+    let actual = comparisons.load(Ordering::Relaxed);
+    assert!(
+        actual <= budget,
+        "expected O(n log n) comparisons <= {budget}, got {actual}"
+    );
+}
+
+#[test]
+fn unstable_sort_handles_duplicates_and_zero_depth_limit() {
+    const N: usize = 65_536;
+    let mut equal = vec![7_u64; N];
+    par_sort_unstable_by_impl(global(), &mut equal, &u64::cmp, 1024);
+    assert!(equal.iter().all(|&value| value == 7));
+
+    let mut alternating: Vec<u64> = (0..N)
+        .map(|i| u64::try_from(i % 2).expect("remainder fits in u64"))
+        .collect();
+    par_sort_unstable_by_impl(global(), &mut alternating, &u64::cmp, 1024);
+    assert!(alternating.windows(2).all(|pair| pair[0] <= pair[1]));
+
+    let mut fallback: Vec<u64> = (0..512_u64).rev().collect();
+    par_sort_unstable_bounded(global(), &mut fallback, &u64::cmp, 64, 0);
+    assert!(fallback.windows(2).all(|pair| pair[0] <= pair[1]));
+}
