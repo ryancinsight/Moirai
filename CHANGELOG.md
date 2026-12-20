@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **#797**: Fixed `HybridConfig` threshold/adaptation docs, normalized
+  `PerformanceHistory` observations to per-item nanoseconds with EWMA
+  (`adaptation_factor` clamped to `[0.01, 1.0]`, default `0.1` if non-finite)
+  and bounded trimming, explored unmeasured strategies plus every 16th decision
+  with 5% hysteresis, prevented midpoint overflow, and recovered poisoned
+  history locks in `HybridContext::execute_iter`.
 - **#796**: Delegated
   `moirai_iter::windows::{Windows, Chunks, ChunksMut, ChunksExact, ChunksExactMut}`
   to `core::slice` via `#[repr(transparent)]` wrappers (fixing `next_back`,
