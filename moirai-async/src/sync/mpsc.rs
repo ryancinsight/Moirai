@@ -15,7 +15,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-use super::wait_queue::{WaitQueue, WaiterPoll};
+use super::wait_queue::{DeregisterOutcome, WaitQueue, WaiterPoll};
 
 struct SharedState<T> {
     buffer: VecDeque<T>,
@@ -186,10 +186,17 @@ impl<'a, T: Unpin> Future for SendFuture<'a, T> {
 
 impl<'a, T> Drop for SendFuture<'a, T> {
     fn drop(&mut self) {
-        if let Some(id) = self.id
+        let waker = if let Some(id) = self.id
             && let Ok(mut shared) = self.sender.shared.lock()
+            && let DeregisterOutcome::Forwarded(waker) =
+                shared.send_waiters.deregister_and_forward(id)
         {
-            shared.send_waiters.deregister(id);
+            Some(waker)
+        } else {
+            None
+        };
+        if let Some(waker) = waker {
+            waker.wake();
         }
     }
 }
@@ -319,10 +326,15 @@ impl<'a, T> Drop for RecvFuture<'a, T> {
 }
 
 /// Create a bounded channel with the given buffer capacity.
+///
+/// # Panics
+///
+/// Panics if `capacity == 0`.
 #[must_use]
 pub fn channel<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+    assert!(capacity > 0, "mpsc bounded channel requires capacity > 0");
     let shared = Arc::new(Mutex::new(SharedState {
-        buffer: VecDeque::with_capacity(capacity),
+        buffer: VecDeque::with_capacity(capacity.min(1024)),
         capacity,
         sender_count: 1,
         closed: false,
