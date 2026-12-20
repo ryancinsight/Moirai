@@ -87,15 +87,32 @@ fn rejects_intermediate_and_final_symlinks() {
         .expect("final link creation must succeed");
 
     // `O_NOFOLLOW` refuses a link with `ELOOP`. std's kind for it
-    // (`FilesystemLoop`) is not stable, so the refusal is read from the OS
-    // code; it is the kernel's, and the same for a link in the middle of
-    // the path and one at its end.
+    // (`FilesystemLoop`) is not stable, so the refusal is read from the
+    // wrapped source OS error while the outer message preserves path context.
+    let root_text = root.path.display().to_string();
     let intermediate = open_file_within_root(root.path.join("nested/slice.dcm"), &root.path)
         .expect_err("intermediate symlink must be rejected");
-    assert_eq!(intermediate.raw_os_error(), Some(libc::ELOOP));
+    let intermediate_msg = intermediate.to_string();
+    assert!(
+        intermediate_msg.contains("nested") && intermediate_msg.contains(&root_text),
+        "unexpected intermediate error message: {intermediate_msg}"
+    );
+    let intermediate_os = std::error::Error::source(&intermediate)
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .and_then(std::io::Error::raw_os_error);
+    assert_eq!(intermediate_os, Some(libc::ELOOP));
+
     let final_link = open_file_within_root(root.path.join("final.dcm"), &root.path)
         .expect_err("final symlink must be rejected");
-    assert_eq!(final_link.raw_os_error(), Some(libc::ELOOP));
+    let final_msg = final_link.to_string();
+    assert!(
+        final_msg.contains("final.dcm") && final_msg.contains(&root_text),
+        "unexpected final error message: {final_msg}"
+    );
+    let final_os = std::error::Error::source(&final_link)
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .and_then(std::io::Error::raw_os_error);
+    assert_eq!(final_os, Some(libc::ELOOP));
 }
 
 #[test]

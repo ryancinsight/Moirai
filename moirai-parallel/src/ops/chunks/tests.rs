@@ -185,13 +185,88 @@ fn chunk_buffers_treat_empty_shapes_as_no_ops() {
     .expect("empty buffers must be valid");
 
     let mut values = [1_u8, 2, 3];
-    for_each_chunk_buffers_mut_enumerated_with::<Sequential, _, _, 1>([&mut values], 0, |_, _| {
-        calls.fetch_add(1, Ordering::Relaxed);
-    })
-    .expect("zero chunk size must be a no-op");
+    let error = for_each_chunk_buffers_mut_enumerated_with::<Sequential, _, _, 1>(
+        [&mut values],
+        0,
+        |_, _| {
+            calls.fetch_add(1, Ordering::Relaxed);
+        },
+    )
+    .expect_err("zero chunk size must fail");
 
+    assert_eq!(error, ChunkBuffersError::ZeroChunkSize);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     assert_eq!(values, [1, 2, 3]);
+}
+
+#[test]
+#[should_panic(expected = "for_each_chunk_pair_mut_enumerated_with")]
+fn chunk_pair_panics_when_first_buffer_is_shorter() {
+    let mut a = [0_u8; 3];
+    let mut b = [0_u8; 5];
+    for_each_chunk_pair_mut_enumerated_with::<Sequential, _, _, _>(&mut a, &mut b, 2, |_, _, _| {});
+}
+
+#[test]
+#[should_panic(expected = "for_each_chunk_pair_mut_enumerated_with")]
+fn chunk_pair_panics_when_second_buffer_is_shorter() {
+    let mut a = [0_u8; 5];
+    let mut b = [0_u8; 3];
+    for_each_chunk_pair_mut_enumerated_with::<Sequential, _, _, _>(&mut a, &mut b, 2, |_, _, _| {});
+}
+
+#[test]
+#[should_panic(expected = "for_each_chunk_triple_mut_enumerated_with")]
+fn chunk_triple_panics_on_unequal_lengths() {
+    let mut a = [0_u8; 4];
+    let mut b = [0_u8; 4];
+    let mut c = [0_u8; 2];
+    for_each_chunk_triple_mut_enumerated_with::<Sequential, _, _, _, _>(
+        &mut a,
+        &mut b,
+        &mut c,
+        2,
+        |_, _, _, _| {},
+    );
+}
+
+#[test]
+#[should_panic(expected = "for_each_chunk_quad_mut_enumerated_with")]
+fn chunk_quad_panics_on_unequal_lengths() {
+    let mut a = [0_u8; 4];
+    let mut b = [0_u8; 4];
+    let mut c = [0_u8; 4];
+    let mut d = [0_u8; 3];
+    for_each_chunk_quad_mut_enumerated_with::<Sequential, _, _, _, _, _>(
+        &mut a,
+        &mut b,
+        &mut c,
+        &mut d,
+        2,
+        |_, _, _, _, _| {},
+    );
+}
+
+#[test]
+#[should_panic(expected = "chunk_size must be greater than zero")]
+fn chunk_mut_panics_on_zero_chunk_size() {
+    let mut data: [u8; 0] = [];
+    for_each_chunk_mut_with::<Sequential, _, _>(&mut data, 0, |_| {});
+}
+
+#[test]
+#[should_panic(expected = "chunk_size must be greater than zero")]
+fn chunk_mut_with_state_panics_on_zero_chunk_size() {
+    let mut data: [u8; 0] = [];
+    for_each_chunk_mut_with_state::<Sequential, _, _, _, _>(&mut data, 0, || 0_u8, |_, _| {});
+}
+
+#[test]
+#[should_panic(expected = "chunk_size must be greater than zero")]
+fn chunk_pair_panics_on_zero_chunk_size() {
+    let mut a: [u8; 0] = [];
+    let mut b: [u8; 0] = [];
+    for_each_chunk_pair_mut_enumerated_with::<Sequential, _, _, _>(&mut a, &mut b, 0, |_, _, _| {});
 }
 
 /// Busy-waits `nanos` on the calling thread so a task has a known cost
