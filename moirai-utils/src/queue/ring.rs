@@ -284,7 +284,7 @@ impl<T> LockFreeQueue<T> {
                     match self.head.compare_exchange_weak(
                         pos,
                         pos.wrapping_add(1),
-                        Ordering::Relaxed,
+                        Ordering::Release,
                         Ordering::Relaxed,
                     ) {
                         Ok(_) => {
@@ -325,19 +325,18 @@ impl<T> LockFreeQueue<T> {
     ///
     /// This is a best-effort check: the queue may have items added or removed
     /// between this call and the next operation. It is safe to call
-    /// concurrently with enqueue/dequeue.
+    /// concurrently with enqueue/dequeue. Kept single-pass (wait-free) because
+    /// equality cannot suffer the `wrapping_sub` underflow of [`len`](Self::len).
     pub fn is_empty(&self) -> bool {
         self.tail.load(Ordering::Acquire) == self.head.load(Ordering::Acquire)
     }
 
     /// Check if the queue holds `capacity` items.
     ///
-    /// Best-effort in the same sense as [`is_empty`](LockFreeQueue::is_empty).
+    /// Best-effort in the same sense as [`is_empty`](LockFreeQueue::is_empty),
+    /// and may retry under continuous concurrent pushes.
     pub fn is_full(&self) -> bool {
-        self.tail
-            .load(Ordering::Acquire)
-            .wrapping_sub(self.head.load(Ordering::Acquire))
-            >= self.capacity
+        self.len() >= self.capacity
     }
 
     /// Number of items the queue accepts before `try_enqueue` reports full.
@@ -348,13 +347,27 @@ impl<T> LockFreeQueue<T> {
     /// Number of items currently queued.
     ///
     /// Best-effort in the same sense as [`is_empty`](LockFreeQueue::is_empty):
-    /// it is the cursor difference, so a push that has reserved its position but
-    /// not yet published its slot is already counted, and the value can change
-    /// under the caller immediately after the read.
+    /// it is a consistent snapshot of the cursor difference, so a push that
+    /// has reserved its position but not yet published its slot is already
+    /// counted, the result is always within `0..=self.capacity()`, and the
+    /// value can change under the caller immediately after the read. May retry
+    /// under continuous concurrent pushes.
     pub fn len(&self) -> usize {
-        self.tail
-            .load(Ordering::Acquire)
-            .wrapping_sub(self.head.load(Ordering::Acquire))
+        loop {
+            // Load tail, then head (Acquire), then verify tail did not advance.
+            // Because `claim_front` advances `head` with `Release` after
+            // acquiring the slot's published sequence, observing `head`
+            // establishes happens-before with the producer that advanced `tail`,
+            // so by CoWR a consistent `tail` read guarantees `head <= tail`
+            // (barring a full 2^W lap wraparound). `Relaxed` suffices on `tail`
+            // because only the `head` Acquire edge participates in that proof.
+            let tail = self.tail.load(Ordering::Relaxed);
+            let head = self.head.load(Ordering::Acquire);
+            if self.tail.load(Ordering::Relaxed) == tail {
+                return tail.wrapping_sub(head).min(self.capacity);
+            }
+            core::hint::spin_loop();
+        }
     }
 }
 

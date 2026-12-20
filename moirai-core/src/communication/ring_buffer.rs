@@ -110,22 +110,38 @@ impl<T> RingBuffer<T> {
         self.buffer.len()
     }
 
-    /// Check if the ring buffer is empty
+    /// Check if the ring buffer is empty.
+    ///
+    /// Kept single-pass (wait-free) because equality cannot suffer the
+    /// `wrapping_sub` underflow of [`len`](Self::len).
     pub fn is_empty(&self) -> bool {
         self.consumer_acquire() == self.producer_acquire()
     }
 
-    /// Check if the ring buffer is full
+    /// Check if the ring buffer is full.
+    ///
+    /// May retry under continuous concurrent pushes.
     pub fn is_full(&self) -> bool {
-        self.producer_acquire()
-            .wrapping_sub(self.consumer_acquire())
-            >= self.buffer.len()
+        self.len() >= self.buffer.len()
     }
 
-    /// Get the number of items currently in the buffer
+    /// Get the number of items currently in the buffer within `0..=self.capacity()`.
+    ///
+    /// Uses a consistent `producer -> consumer -> producer` snapshot so
+    /// concurrent consumption cannot wrap `wrapping_sub` near `usize::MAX`.
+    /// May retry under continuous concurrent pushes.
     pub fn len(&self) -> usize {
-        self.producer_acquire()
-            .wrapping_sub(self.consumer_acquire())
+        loop {
+            // `consume_at` stores `consumer_seq` with `Release` after observing
+            // the producer's published slot, so `consumer_acquire()` pairs with
+            // it and a matching `producer` re-read guarantees `consumer <= producer`.
+            let producer = self.producer_acquire();
+            let consumer = self.consumer_acquire();
+            if self.producer_relaxed() == producer {
+                return producer.wrapping_sub(consumer).min(self.buffer.len());
+            }
+            core::hint::spin_loop();
+        }
     }
 }
 
