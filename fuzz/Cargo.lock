@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "aequitas",
  "futures-io",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bytemuck",
  "libc",
@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "melinoe",
  "moirai-core",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "http",
  "httparse",
@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-pal"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "loom",
  "mnemosyne-memory",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-tls"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "futures-rustls",
  "moirai-async",
@@ -920,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-utils"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 
 [[package]]
 name = "nu-ansi-term"
