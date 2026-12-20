@@ -1,6 +1,6 @@
 [package]
 name = "moirai-pal"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -168,9 +168,7 @@ name = "webview_bridge_fixture"
 crate-type = ["cdylib"]
 
 [features]
-default = ["parallel", "mnemosyne-memory"]
-parallel = []
-mnemosyne-memory = []
+default = []
 metrics = ["moirai-core/metrics"]
 webview2 = ["dep:png", "dep:serde", "dep:serde_json", "dep:webview2-com", "dep:windows-core"]
 

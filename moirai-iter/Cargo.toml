@@ -1,6 +1,6 @@
 [package]
 name = "moirai-iter"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -19,12 +19,9 @@ moirai-core = { workspace = true }
 moirai-executor = { workspace = true }
 moirai-async = { workspace = true, optional = true }
 moirai-utils = { workspace = true }
-moirai-scheduler = { workspace = true }
-themis = { workspace = true }
 pin-project-lite = "0.2"
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-num_cpus = "1.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
@@ -41,9 +38,7 @@ moirai-async.workspace = true
 loom = { workspace = true }
 
 [features]
-default = ["parallel", "mnemosyne-memory"]
-parallel = []
-mnemosyne-memory = []
+default = []
 async = ["moirai-async"]
 metrics = ["moirai-core/metrics"]
 

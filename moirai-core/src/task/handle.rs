@@ -1,3 +1,4 @@
+#[cfg(feature = "std")]
 use crate::error::TaskError;
 
 use super::id_and_context::TaskId;
@@ -323,7 +324,7 @@ impl<T> Drop for TaskResultSender<T> {
 
 // ── TaskHandle (no_std) ───────────────────────────────────────────────────────
 
-// For no_std environments, provide a simpler handle
+/// A lightweight handle identifying a task in `no_std` environments.
 #[cfg(not(feature = "std"))]
 pub struct TaskHandle<T> {
     id: TaskId,

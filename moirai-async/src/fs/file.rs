@@ -33,7 +33,7 @@ use std::task::{Context, Poll, ready};
 
 use moirai_pal::fs::{File as Handle, FileOpenOptions};
 
-use crate::blocking::{Abandoned, Admission, Completion};
+use crate::blocking::{Abandoned, Admission, AdmitFuture, Completion};
 use crate::fs::pool;
 use crate::fs::stats::FileStats;
 
@@ -44,13 +44,10 @@ mod traits;
 use fence::Fence;
 use request::{Outcome, Request};
 
-/// A pending admission, stored so repeated polls continue the same wait.
-type Admitting = Pin<Box<dyn Future<Output = io::Result<Admission>> + Send + Sync>>;
-
 enum State {
     Idle,
     /// Waiting for a pool slot for the next operation.
-    Admitting(Admitting),
+    Admitting(AdmitFuture),
     /// A stream operation is queued or running on the pool.
     Busy(Completion<Outcome>),
 }
@@ -378,12 +375,19 @@ impl File {
 
     fn poll_admission(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Admission>> {
         if matches!(self.state, State::Idle) {
-            self.state = State::Admitting(Box::pin(pool().admit()));
+            let mut admitting = pool().admit();
+            return match Pin::new(&mut admitting).poll(cx) {
+                Poll::Ready(admitted) => Poll::Ready(admitted),
+                Poll::Pending => {
+                    self.state = State::Admitting(admitting);
+                    Poll::Pending
+                }
+            };
         }
         let State::Admitting(admitting) = &mut self.state else {
             unreachable!("invariant: callers settle a busy state before admission");
         };
-        let admitted = ready!(admitting.as_mut().poll(cx));
+        let admitted = ready!(Pin::new(admitting).poll(cx));
         self.state = State::Idle;
         Poll::Ready(admitted)
     }
@@ -427,5 +431,17 @@ impl File {
             },
         )?;
         Poll::Ready(Ok(buf.len()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::File;
+
+    const fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn file_is_send_sync() {
+        assert_send_sync::<File>();
     }
 }

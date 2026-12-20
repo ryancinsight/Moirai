@@ -3,13 +3,14 @@ fn scheduled_job_storage_keeps_inline_capacity_without_slot_alignment() {
     let source = read_benchmark("../moirai-executor/src/schedule/job/mod.rs");
 
     for required in [
-        "const INLINE_JOB_WORDS: usize = 14",
+        "const INLINE_JOB_WORDS: usize = 15",
         "#[repr(C)]",
         "pub(crate) struct ScheduledJob",
         "job: InlineJob",
         "InlineJob::new(boxed_job(task))",
         "fn boxed_job<F>(task: F) -> impl FnOnce(usize) + Send",
-        "drop_consumed",
+        "struct JobVTable",
+        "ManuallyDrop::new(self)",
         "inline_job_uses_natural_alignment_with_same_capacity",
         "maximum_inline_capacity_job_uses_inline_storage",
         "over_aligned_job_uses_typed_boxed_trampoline",

@@ -40,6 +40,20 @@ const SPLIT_MODULE_ALIASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "../moirai-iter/src/parallel/sources.rs",
+        &[
+            "../moirai-iter/src/parallel/sources.rs",
+            "../moirai-iter/src/parallel/sources/borrowed.rs",
+        ],
+    ),
+    (
+        "../moirai-iter/src/parallel/consumers.rs",
+        &[
+            "../moirai-iter/src/parallel/consumers.rs",
+            "../moirai-iter/src/parallel/consumers/terminals.rs",
+        ],
+    ),
+    (
         "../moirai-executor/src/schedule/queue/mod.rs",
         &[
             "../moirai-executor/src/schedule/queue/mod.rs",
@@ -178,6 +192,7 @@ const SPLIT_MODULE_ALIASES: &[(&str, &[&str])] = &[
             "../moirai-executor/src/registry/registry.rs",
             "../moirai-executor/src/registry/diagnostics.rs",
             "../moirai-executor/src/registry/tests.rs",
+            "../moirai-executor/src/registry/waker_slot.rs",
         ],
     ),
     (
@@ -353,6 +368,7 @@ const SPLIT_MODULE_ALIASES: &[(&str, &[&str])] = &[
         &[
             "../moirai-async/src/executor/mod.rs",
             "../moirai-async/src/executor/core.rs",
+            "../moirai-async/src/executor/core/tests.rs",
             "../moirai-async/src/executor/task.rs",
             "../moirai-async/src/executor/stats.rs",
             "../moirai-async/src/executor/waker.rs",
@@ -431,21 +447,6 @@ const SPLIT_MODULE_ALIASES: &[(&str, &[&str])] = &[
         &[
             "../moirai-transport/src/route.rs",
             "../moirai-transport/src/route/process_client.rs",
-        ],
-    ),
-    (
-        "../moirai-utils/src/simd/scalar.rs",
-        &[
-            "../moirai-utils/src/simd/scalar.rs",
-            "../moirai-utils/src/simd/scalar/capability.rs",
-            "../moirai-utils/src/simd/scalar/validation.rs",
-        ],
-    ),
-    (
-        "benches/simd_benchmarks.rs",
-        &[
-            "benches/simd_benchmarks.rs",
-            "benches/simd_benchmarks/wide.rs",
         ],
     ),
 ];

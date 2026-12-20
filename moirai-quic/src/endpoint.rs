@@ -252,7 +252,7 @@ pub struct QuicConnection {
 impl QuicConnection {
     fn authenticated(
         connection: quinn::Connection,
-        mut config: QuicConfig,
+        config: QuicConfig,
         health: Arc<RuntimeHealth>,
     ) -> Result<Self, QuicError> {
         // Condition 1: Quinn's TLS handshake ABI exposes protocol metadata as Any.
@@ -267,10 +267,8 @@ impl QuicConnection {
             );
             return Err(QuicError::ApplicationProtocol);
         }
-        let Some(protocol) = protocol else {
-            return Err(QuicError::ApplicationProtocol);
-        };
-        config.alpn = Arc::from(protocol);
+        // The negotiated protocol equals the configured one byte for byte, so
+        // every connection and stream shares the endpoint's ALPN allocation.
         let streams = StreamAdmission::new(config.max_streams);
         Ok(Self {
             connection,

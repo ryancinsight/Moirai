@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::fmt;
-use std::hash::{BuildHasher, Hash, Hasher};
+use std::hash::{BuildHasher, Hash};
 use std::sync::RwLock;
 
 /// Default concurrent map segment count for optimal performance
@@ -76,9 +76,7 @@ impl<K: Hash + Eq, V> Default for ConcurrentHashMap<K, V> {
 impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentHashMap<K, V, S> {
     /// Get the segment index for a key.
     pub(crate) fn segment_index(&self, key: &K) -> usize {
-        let mut hasher = self.hasher.build_hasher();
-        key.hash(&mut hasher);
-        let hash = hasher.finish();
+        let hash = self.hasher.hash_one(key);
         // Use bitmask for even distribution across power-of-2 segments
         (hash as usize) & (self.segments.len() - 1)
     }

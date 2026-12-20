@@ -63,6 +63,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, reason = "test scope"))]
 
 /// Maximum generic spin attempts before falling back to blocking
+#[cfg(feature = "std")]
 pub(crate) const MAX_SPIN_ATTEMPTS: usize = 64;
 
 /// Task builder types: `TaskBuilder`, `BaseTask`, `Closure`, `Chained`, `Mapped`, `Parameterized`, `Group`, `Spawner`.

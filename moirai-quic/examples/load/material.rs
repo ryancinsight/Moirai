@@ -26,7 +26,8 @@ pub(super) fn authorize(connection: &QuicConnection) -> ProbeResult<()> {
     Ok(())
 }
 
-pub(crate) fn endpoint<const RESPONDER: bool>(
+pub(crate) fn endpoint(
+    responder: bool,
     address: SocketAddr,
     plan: Plan,
 ) -> ProbeResult<QuicEndpoint> {
@@ -55,7 +56,7 @@ pub(crate) fn endpoint<const RESPONDER: bool>(
         Duration::from_secs(60),
     )?
     .with_congestion_policy(plan.policy);
-    if RESPONDER {
+    if responder {
         Ok(QuicEndpoint::server(
             executor,
             address,

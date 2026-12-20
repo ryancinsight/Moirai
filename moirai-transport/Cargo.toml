@@ -1,6 +1,6 @@
 [package]
 name = "moirai-transport"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -16,8 +16,6 @@ description = "Unified transport layer for Moirai concurrency library - seamless
 [dependencies]
 moirai-core = { workspace = true }
 moirai-executor = { workspace = true, optional = true }
-moirai-scheduler = { workspace = true }
-moirai-utils = { workspace = true }
 # Pod frame for the shared-memory IPC transport (see src/ipc.rs).
 bytemuck = { workspace = true }
 
@@ -35,15 +33,10 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 
 [features]
-default = ["local", "parallel", "mnemosyne-memory"]
-local = []  # In-memory and shared memory transports
-parallel = []
-mnemosyne-memory = []
+default = []
 scheduler-routes = ["moirai-executor"]
 network = []  # TCP/UDP network transports
 distributed = ["network"]  # Full distributed computing support
-encryption = []  # Message encryption for secure communication
-compression = []  # Message compression for bandwidth optimization
 metrics = ["moirai-core/metrics"]
 
 [lints]

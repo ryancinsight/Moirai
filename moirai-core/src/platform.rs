@@ -16,7 +16,7 @@ pub use std::{
 };
 
 #[cfg(not(feature = "std"))]
-pub use alloc::{boxed::Box, collections::HashMap, string::String, sync::Arc, vec::Vec};
+pub use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 
 #[cfg(not(feature = "std"))]
 pub use core::time::Duration;
@@ -75,6 +75,7 @@ pub use std::fmt::{self, Debug, Display};
 pub use core::fmt::{self, Debug, Display};
 
 // Time abstraction for no-std environments
+/// Monotonic instant placeholder for `no_std` environments.
 #[cfg(not(feature = "std"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Instant(u64);
@@ -105,29 +106,20 @@ impl Instant {
 #[cfg(feature = "std")]
 pub use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-#[cfg(not(feature = "std"))]
-pub use spin::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
-
 /// Channel abstraction for cross-platform message passing.
 ///
 /// This module provides a unified interface for channels that works
 /// across different platforms and feature configurations.
+#[cfg(feature = "std")]
 pub mod channel {
-    #[cfg(feature = "std")]
     pub use std::sync::mpsc::{Receiver, RecvError, Sender, TryRecvError, channel};
-
-    #[cfg(not(feature = "std"))]
-    pub use alloc::sync::mpsc::{Receiver, RecvError, Sender, TryRecvError, channel};
 }
 
 /// Thread abstraction for cross-platform threading support.
 ///
 /// This module provides a unified interface for thread operations that works
 /// across different platforms and feature configurations.
+#[cfg(feature = "std")]
 pub mod thread {
-    #[cfg(feature = "std")]
     pub use std::thread::{JoinHandle, Thread, ThreadId, sleep, spawn, yield_now};
-
-    #[cfg(not(feature = "std"))]
-    compile_error!("Thread support requires std feature");
 }

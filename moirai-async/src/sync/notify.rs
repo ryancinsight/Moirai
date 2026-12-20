@@ -6,17 +6,12 @@
 //! admission state (the stored single permit) and the grant-restoration
 //! policy for cancelled futures.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll};
 
-use crate::sync::wait_queue::{WaitQueue, WaiterPoll};
+use crate::sync::wait_queue::{DeregisterOutcome, WaitQueue, WaiterPoll};
 
 /// Grant payload distinguishing how a waiter was notified: a `notify_one`
 /// grant is a transferable single permit (restored to the next waiter or the
@@ -66,7 +61,10 @@ impl Notify {
     /// discipline as `notify_waiters` below and `hybrid::notify`.
     pub fn notify_one(&self) {
         let waker = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let waker = state.waiters.grant_oldest(NotifyGrant::One);
             if waker.is_none() {
                 state.notified = true;
@@ -85,7 +83,10 @@ impl Notify {
     /// `notify_one` (issued with no waiters present) is left intact, so a
     /// subsequent `notified()` still observes it.
     pub fn notify_waiters(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let wakers = state.waiters.grant_all(NotifyGrant::All);
         drop(state);
 
@@ -111,31 +112,38 @@ impl<'a> Future for NotifyFuture<'a> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self.notify.state.lock().unwrap();
+        let mut state = self
+            .notify
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        // 1. Check if a stored permit is available
-        if state.notified {
-            state.notified = false;
-            if let Some(id) = self.id.take() {
-                // Parity with the pre-consolidation state machine: the entry
-                // is removed regardless of grant state, so a `One` grant on
-                // our own entry is consumed together with the stored permit.
-                let _removed_grant = state.waiters.deregister(id);
-            }
-            return Poll::Ready(());
-        }
-
-        // 2. Check if already registered
+        // 1. Check our own registration first so an already-granted waiter
+        // consumes its own grant (`One` or `All`) without destroying a stored
+        // `notify_one` permit meant for the next waiter.
         if let Some(id) = self.id {
             match state.waiters.poll_waiter(id, cx.waker()) {
                 WaiterPoll::Granted(_) => {
                     self.id = None;
                     return Poll::Ready(());
                 }
-                WaiterPoll::Pending => return Poll::Pending,
-                // Our registration was lost; re-register below.
-                WaiterPoll::NotRegistered => {}
+                WaiterPoll::Pending => {
+                    if state.notified {
+                        state.notified = false;
+                        self.id = None;
+                        let _ = state.waiters.deregister(id);
+                        return Poll::Ready(());
+                    }
+                    return Poll::Pending;
+                }
+                WaiterPoll::NotRegistered => self.id = None,
             }
+        }
+
+        // 2. Consume a stored permit if available.
+        if state.notified {
+            state.notified = false;
+            return Poll::Ready(());
         }
 
         // 3. Register a (new) waiter.
@@ -154,23 +162,54 @@ impl<'a> Drop for NotifyFuture<'a> {
                 Ok(state) => state,
                 Err(_) => return,
             };
-            // If we were holding a single-task permit but never observed
-            // it, hand it to the next pending waiter (or store it) so it
-            // is not lost. Broadcast (`All`) grants are not restored.
-            if state.waiters.deregister(id) == Some(NotifyGrant::One) {
-                let waker = state.waiters.grant_oldest(NotifyGrant::One);
-                if waker.is_none() {
+            // Forward an unconsumed `One` grant to the next pending waiter (or
+            // store it); broadcast (`All`) grants are never restored.
+            match state
+                .waiters
+                .deregister_and_forward_if(id, |grant| *grant == NotifyGrant::One)
+            {
+                DeregisterOutcome::Forwarded(waker) => Some(waker),
+                DeregisterOutcome::Unforwarded(NotifyGrant::One) => {
                     state.notified = true;
+                    None
                 }
-                waker
-            } else {
-                None
+                DeregisterOutcome::Unforwarded(NotifyGrant::All) | DeregisterOutcome::NoGrant => {
+                    None
+                }
             }
         } else {
             None
         };
         if let Some(waker) = waker {
             waker.wake();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::Waker;
+
+    #[test]
+    fn granted_waiter_does_not_consume_stored_notify_one_permit() {
+        let mut cx = Context::from_waker(Waker::noop());
+        for broadcast in [false, true] {
+            let notify = Notify::new();
+            let mut a = Box::pin(notify.notified());
+            assert!(a.as_mut().poll(&mut cx).is_pending());
+            if broadcast {
+                notify.notify_waiters();
+            } else {
+                notify.notify_one();
+            }
+            notify.notify_one(); // stored permit for the next waiter
+            assert!(a.as_mut().poll(&mut cx).is_ready());
+            let mut b = Box::pin(notify.notified());
+            assert!(
+                b.as_mut().poll(&mut cx).is_ready(),
+                "stored notify_one permit lost (broadcast={broadcast})"
+            );
         }
     }
 }

@@ -1,8 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use crate::channel::error::{Channel, Result};
 use crate::channel::mpmc::MpmcChannel;
 use std::sync::Arc;
@@ -44,7 +39,9 @@ impl<T: Send> crate::channel::roles::Consumer<T> for MpmcReceiver<T> {
 impl<T> Clone for MpmcReceiver<T> {
     fn clone(&self) -> Self {
         let (mutex, _, _) = &self.channel.state;
-        let mut guard = mutex.lock().unwrap();
+        let mut guard = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.receiver_count += 1;
         Self {
             channel: self.channel.clone(),
@@ -55,12 +52,15 @@ impl<T> Clone for MpmcReceiver<T> {
 impl<T> Drop for MpmcReceiver<T> {
     fn drop(&mut self) {
         let (mutex, not_full, _) = &self.channel.state;
-        let mut guard = mutex.lock().unwrap();
+        let mut guard = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.receiver_count -= 1;
         if guard.receiver_count == 0 {
             guard.closed = true;
             self.channel
                 .closed
+                .0
                 .store(true, std::sync::atomic::Ordering::Release);
             not_full.notify_all();
         }

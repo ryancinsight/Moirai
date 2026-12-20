@@ -12,13 +12,40 @@ use proc_macro::TokenStream;
 
 /// Marks an `async fn main` as the program entry point.
 ///
-/// Rewrites the annotated function into a synchronous `main` that builds
-/// an `AsyncExecutor` and blocks on the original body, preserving the
-/// function's attributes and visibility.
+/// Rewrites the annotated function into a synchronous `main` that builds an
+/// `AsyncExecutor` and returns `executor.block_on(async move #block)`,
+/// preserving attributes, visibility, and return type (`()`, `Result`,
+/// `ExitCode`, or any `std::process::Termination` impl). Because `block_on`
+/// requires `Future + Send + 'static`, futures holding `!Send` state across
+/// `.await` are rejected at compile time.
 ///
-/// The attribute takes no arguments and the executor is constructed with
-/// its defaults; a caller needing a configured executor should build one
-/// directly and call `block_on` instead.
+/// The attribute takes no arguments and requires an `async fn main()` with no
+/// parameters or generic parameters:
+///
+/// ```compile_fail
+/// #[moirai_async_macros::main(worker_threads = 4)]
+/// async fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #[moirai_async_macros::main]
+/// fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// #[moirai_async_macros::main]
+/// async fn run() {}
+/// ```
+///
+/// ```compile_fail
+/// #[moirai_async_macros::main]
+/// async fn main(_arg: u8) {}
+/// ```
+///
+/// ```compile_fail
+/// #[moirai_async_macros::main]
+/// async fn main<T>() {}
+/// ```
 ///
 /// # Panics
 ///
@@ -26,21 +53,59 @@ use proc_macro::TokenStream;
 /// deliberate: it runs before any user code, so there is no state to
 /// unwind and nothing useful to recover to.
 #[proc_macro_attribute]
-pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let input: syn::ItemFn = syn::parse(item).expect("expected a function");
+pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let _ = syn::parse_macro_input!(attr as syn::parse::Nothing);
+    let input = syn::parse_macro_input!(item as syn::ItemFn);
+
+    let err = if input.sig.asyncness.is_none() {
+        Some((
+            input.sig.fn_token.span,
+            "the `async` keyword is missing from the function declaration",
+        ))
+    } else if input.sig.ident != "main" {
+        Some((
+            input.sig.ident.span(),
+            "the `#[moirai_async::main]` attribute can only be used on `fn main`",
+        ))
+    } else if !input.sig.inputs.is_empty() {
+        Some((
+            input
+                .sig
+                .inputs
+                .first()
+                .map_or(input.sig.ident.span(), |arg| {
+                    syn::spanned::Spanned::span(arg)
+                }),
+            "the `main` function cannot accept arguments",
+        ))
+    } else if !input.sig.generics.params.is_empty() {
+        Some((
+            input
+                .sig
+                .generics
+                .lt_token
+                .map_or(input.sig.ident.span(), |t| t.span),
+            "the `main` function cannot have generic parameters",
+        ))
+    } else {
+        None
+    };
+    if let Some((span, msg)) = err {
+        return syn::Error::new(span, msg).to_compile_error().into();
+    }
 
     let fn_attrs = &input.attrs;
     let fn_vis = &input.vis;
+    let fn_output = &input.sig.output;
     let fn_block = &input.block;
 
-    let result = quote::quote! {
+    quote::quote! {
         #(#fn_attrs)*
-        #fn_vis fn main() {
+        #fn_vis fn main() #fn_output {
             let executor = moirai_async::executor::AsyncExecutor::new()
                 .expect("Failed to create Moirai async executor");
-            executor.block_on(async #fn_block);
+            executor.block_on(async move #fn_block)
         }
-    };
-
-    result.into()
+    }
+    .into()
 }

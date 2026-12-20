@@ -64,8 +64,8 @@ use rustls::{CipherSuite, CipherSuiteCommon, Error, SupportedCipherSuite, Tls13C
 /// - Cipher suites: `TLS13_CHACHA20_POLY1305_SHA256`, `TLS13_AES_128_GCM_SHA256`,
 ///   `TLS13_AES_256_GCM_SHA384`.
 /// - Key exchange groups: X25519 and NIST P-256 (secp256r1).
-/// - Signature verification: ECDSA (P-256/P-384) and RSA (PKCS#1 v1.5 and PSS)
-///   with SHA-256/SHA-384.
+/// - Signature verification: ECDSA (P-256/P-384 with SHA-256/SHA-384) and RSA
+///   (≥2048-bit PKCS#1 v1.5 and PSS) with SHA-256/SHA-384/SHA-512.
 #[must_use]
 pub fn provider() -> CryptoProvider {
     CryptoProvider {

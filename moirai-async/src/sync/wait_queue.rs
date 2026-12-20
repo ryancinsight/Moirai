@@ -1,277 +1,282 @@
 //! Shared waiter-queue state machine for the async sync primitives.
 //!
-//! `Notify`, `Semaphore`, and `RwLock` (read and write queues) all require the
-//! same mechanics: FIFO-ordered waiter registration keyed by a monotonic id,
-//! grant hand-off to the oldest pending waiter (or a batch), a three-phase
-//! poll (granted-check → primitive-specific admission → register), and
-//! grant restoration when a granted-but-unconsumed future is cancelled.
-//! [`WaitQueue`] owns those mechanics once; each primitive keeps only its
-//! admission predicate (permit counter, reader/writer state, notify flag) and
-//! its grant-restoration policy in its own `poll`/`Drop` bodies.
-//!
-//! The queue is keyed by a monotonic `u64` id (a `BTreeMap` rather than a
-//! linear `VecDeque`) so per-waiter `poll`/drop lookups and removals are
-//! O(log n) instead of O(n) — the primitive's state lock is held for less
-//! time per operation under contention. Monotonic ids keep in-order iteration
-//! FIFO, so grants go to the oldest waiter first.
-//!
-//! Grant semantics (verified by the pre-consolidation sync-primitive tests,
-//! which pass unmodified against this implementation):
-//! - a grant marks the entry with its payload and leaves it in the queue; the
-//!   entry is removed when the waiter consumes it ([`WaitQueue::poll_waiter`]
-//!   returning [`WaiterPoll::Granted`]) or is cancelled
-//!   ([`WaitQueue::deregister`]);
-//! - [`WaitQueue::deregister`] returns the unconsumed grant payload so the caller
-//!   can restore it (re-grant a permit, release a lock) instead of losing it;
-//! - [`WaitQueue::grant_all`] marks every pending waiter, returning their wakers,
-//!   for batch admission (reader batches, `notify_waiters`).
+//! `Notify`, `Semaphore`, `Mutex`, `Condvar`, `mpsc`, and `RwLock` share the
+//! same FIFO registration, grant hand-off, three-phase poll, and cancellation
+//! grant-restoration mechanics. [`WaitQueue`] stores waiters in a single
+//! generational `Vec` slab with an intrusive `u32` doubly-linked pending list
+//! and a `u32` free list: O(1) register/grant/poll/deregister, zero
+//! per-waiter heap allocation once warmed, `Waker` move (no clone) on grant,
+//! and 32-bit slot generations packed into `u64` tokens to reject stale IDs.
 
-use std::collections::{BTreeMap, VecDeque};
+use core::mem;
 use std::task::Waker;
 
+const NONE: u32 = u32::MAX;
+
 /// FIFO waiter queue generic over the grant payload `G`.
-///
-/// `G` carries whatever the granting side must hand to the waiter (e.g. a
-/// notification kind); use `()` when the grant itself is the only signal.
-///
-/// # Implementation notes
-///
-/// Waiters are stored in a `BTreeMap` keyed by a monotonic id so that
-/// per-waiter lookup, poll, and cancellation are O(log n).  A separate
-/// `VecDeque<u64>` keeps the ids of *pending* waiters in FIFO order, which
-/// lets `grant_oldest` run in amortized O(1) instead of scanning every waiter.
-/// Ids of cancelled waiters are left in the pending queue and skipped lazily
-/// when they reach the front; this avoids an O(n) removal cost on the
-/// cancellation hot path.
 pub(crate) struct WaitQueue<G> {
-    waiters: BTreeMap<u64, WaitEntry<G>>,
-    /// Ids of waiters that are still pending, in registration order.
-    pending: VecDeque<u64>,
-    next_id: u64,
+    slots: Vec<Slot<G>>,
+    pending_head: u32,
+    pending_tail: u32,
+    free_head: u32,
+    active_len: u32,
+    pending_len: u32,
 }
 
-struct WaitEntry<G> {
-    waker: Waker,
-    /// `Some(payload)` once the entry has been granted; `None` while pending.
-    granted: Option<G>,
+enum Slot<G> {
+    /// `(generation, next_free)`
+    Vacant(u32, u32),
+    /// `(generation, prev, next, waker)`
+    Pending(u32, u32, u32, Waker),
+    /// `(generation, payload)`
+    Granted(u32, G),
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(core::mem::size_of::<WaitQueue<()>>() == 48);
+    assert!(core::mem::size_of::<Slot<()>>() == 32);
+};
 
 /// Outcome of polling a registered waiter.
 pub(crate) enum WaiterPoll<G> {
-    /// The waiter had been granted; its entry has been removed and the grant
-    /// payload is returned for consumption.
+    /// The waiter had been granted; its slot has been recycled.
     Granted(G),
-    /// Still pending; the stored waker has been refreshed.
+    /// Still pending; the stored waker has been refreshed if changed.
     Pending,
-    /// The registration is gone (id absent); the caller retries its admission
-    /// predicate and re-registers.
+    /// The registration is gone (absent or stale generation).
     NotRegistered,
+}
+
+/// Outcome of deregistering a waiter with optional grant forwarding.
+pub(crate) enum DeregisterOutcome<G> {
+    /// The waiter held no unconsumed grant.
+    NoGrant,
+    /// Its grant was forwarded to the oldest pending waiter, whose waker must be woken outside the lock.
+    Forwarded(Waker),
+    /// It held a grant that was not forwarded (no pending waiter or predicate rejected it).
+    Unforwarded(G),
+}
+
+#[inline]
+fn encode_id(index: u32, generation: u32) -> u64 {
+    (u64::from(generation) << 32) | u64::from(index)
+}
+
+#[inline]
+fn decode_id(id: u64) -> (u32, u32) {
+    let idx = u32::try_from(id & u64::from(u32::MAX)).expect("masked to u32");
+    (idx, u32::try_from(id >> 32).expect("shifted to u32"))
+}
+
+#[inline]
+fn as_index(index: u32) -> usize {
+    usize::try_from(index).expect("u32 index fits in usize")
 }
 
 impl<G> WaitQueue<G> {
     pub(crate) const fn new() -> Self {
         Self {
-            waiters: BTreeMap::new(),
-            pending: VecDeque::new(),
-            next_id: 0,
+            slots: Vec::new(),
+            pending_head: NONE,
+            pending_tail: NONE,
+            free_head: NONE,
+            active_len: 0,
+            pending_len: 0,
         }
     }
 
     /// `true` when no waiter (pending or granted) is registered.
     pub(crate) fn is_empty(&self) -> bool {
-        self.waiters.is_empty()
+        self.active_len == 0
     }
 
-    /// Register a fresh pending waiter, returning its id.
+    /// Register a fresh pending waiter at the FIFO tail, returning its token.
     pub(crate) fn register(&mut self, waker: Waker) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.waiters.insert(
-            id,
-            WaitEntry {
-                waker,
-                granted: None,
-            },
-        );
-        self.pending.push_back(id);
-        id
-    }
-
-    /// Grant `payload` to the oldest pending waiter and return its waker to
-    /// wake. Returns `None` (dropping `payload`) if no waiter is pending, in
-    /// which case the caller applies its no-waiter policy (store a permit,
-    /// bump an availability counter, ...).
-    pub(crate) fn grant_oldest(&mut self, payload: G) -> Option<Waker> {
-        while let Some(&id) = self.pending.front() {
-            match self.waiters.get_mut(&id) {
-                Some(entry) if entry.granted.is_none() => {
-                    entry.granted = Some(payload);
-                    self.pending.pop_front();
-                    return Some(entry.waker.clone());
-                }
-                _ => {
-                    self.pending.pop_front();
-                }
-            }
+        let prev = self.pending_tail;
+        let (idx_u32, generation) = if self.free_head != NONE {
+            let idx_u32 = self.free_head;
+            let slot = &mut self.slots[as_index(idx_u32)];
+            let Slot::Vacant(generation, next_free) = *slot else {
+                unreachable!("free_head must reference a Vacant slot");
+            };
+            self.free_head = next_free;
+            *slot = Slot::Pending(generation, prev, NONE, waker);
+            (idx_u32, generation)
+        } else {
+            let idx_u32 = u32::try_from(self.slots.len()).expect("wait queue capacity exhausted");
+            assert!(idx_u32 != NONE, "wait queue capacity exhausted");
+            self.slots.push(Slot::Pending(0, prev, NONE, waker));
+            (idx_u32, 0)
+        };
+        if prev != NONE {
+            self.set_link(prev, false, idx_u32);
+        } else {
+            self.pending_head = idx_u32;
         }
-        None
+        self.pending_tail = idx_u32;
+        self.active_len += 1;
+        self.pending_len += 1;
+        encode_id(idx_u32, generation)
     }
 
-    /// Grant a clone of `payload` to every pending waiter, returning their
-    /// wakers. The returned length is the number of waiters granted.
+    /// Grant `payload` to the oldest pending waiter, moving its waker out.
+    pub(crate) fn grant_oldest(&mut self, payload: G) -> Option<Waker> {
+        let idx_u32 = self.pending_head;
+        if idx_u32 == NONE {
+            return None;
+        }
+        let slot = &mut self.slots[as_index(idx_u32)];
+        let Slot::Pending(generation, ..) = *slot else {
+            unreachable!("pending_head must reference a Pending slot");
+        };
+        let Slot::Pending(_, _, next, waker) =
+            mem::replace(slot, Slot::Granted(generation, payload))
+        else {
+            unreachable!("pending_head must reference a Pending slot");
+        };
+        self.pending_head = next;
+        if next != NONE {
+            self.set_link(next, true, NONE);
+        } else {
+            self.pending_tail = NONE;
+        }
+        self.pending_len -= 1;
+        Some(waker)
+    }
+
+    /// Grant a clone of `payload` to every pending waiter, moving wakers out.
     pub(crate) fn grant_all(&mut self, payload: G) -> Vec<Waker>
     where
         G: Clone,
     {
-        let mut wakers = Vec::with_capacity(self.pending.len());
-        for id in self.pending.drain(..) {
-            if let Some(entry) = self.waiters.get_mut(&id)
-                && entry.granted.is_none()
-            {
-                entry.granted = Some(payload.clone());
-                wakers.push(entry.waker.clone());
+        let mut wakers = Vec::with_capacity(as_index(self.pending_len));
+        while self.pending_head != NONE {
+            // Clone before mutating links so a panicking `G::clone` leaves queue intact.
+            if let Some(waker) = self.grant_oldest(payload.clone()) {
+                wakers.push(waker);
             }
         }
         wakers
     }
 
-    /// Poll a registered waiter: consume its grant if present (removing the
-    /// entry), otherwise refresh its waker.
+    /// Poll a registered waiter: consume its grant or refresh its waker.
     pub(crate) fn poll_waiter(&mut self, id: u64, waker: &Waker) -> WaiterPoll<G> {
-        let Some(entry) = self.waiters.get_mut(&id) else {
-            return WaiterPoll::NotRegistered;
-        };
-        if entry.granted.is_none() {
-            // A task repolled for an unrelated reason arrives with its own
-            // waker again; replacing it would clone (and, for a task waker,
-            // allocate) on every poll for no change. `will_wake` skips the
-            // store when the stored waker already wakes the same task.
-            if !entry.waker.will_wake(waker) {
-                entry.waker = waker.clone();
+        let (idx_u32, expected) = decode_id(id);
+        match self.slots.get_mut(as_index(idx_u32)) {
+            Some(Slot::Pending(generation, _, _, stored)) if *generation == expected => {
+                if !stored.will_wake(waker) {
+                    *stored = waker.clone();
+                }
+                return WaiterPoll::Pending;
             }
-            return WaiterPoll::Pending;
+            Some(Slot::Granted(generation, _)) if *generation == expected => {}
+            _ => return WaiterPoll::NotRegistered,
         }
-        let entry = self
-            .waiters
-            .remove(&id)
-            .expect("invariant: entry present, checked above");
-        WaiterPoll::Granted(
-            entry
-                .granted
-                .expect("invariant: grant present, checked above"),
-        )
+        let Slot::Granted(_, payload) = self.release_slot(idx_u32, expected) else {
+            unreachable!("slot verified Granted above");
+        };
+        WaiterPoll::Granted(payload)
     }
 
-    /// Remove a waiter (cancellation or post-acquire cleanup). Returns the
-    /// unconsumed grant payload if the entry had been granted, so the caller
-    /// can restore it; `None` if the entry was pending or absent.
+    /// Remove a waiter, returning any unconsumed grant payload.
     pub(crate) fn deregister(&mut self, id: u64) -> Option<G> {
-        self.waiters.remove(&id).and_then(|entry| entry.granted)
+        let (idx_u32, expected) = decode_id(id);
+        let (prev, next, is_granted) = match self.slots.get(as_index(idx_u32)) {
+            Some(Slot::Pending(generation, prev, next, _)) if *generation == expected => {
+                (*prev, *next, false)
+            }
+            Some(Slot::Granted(generation, _)) if *generation == expected => (NONE, NONE, true),
+            _ => return None,
+        };
+        if !is_granted {
+            if prev != NONE {
+                self.set_link(prev, false, next);
+            } else {
+                self.pending_head = next;
+            }
+            if next != NONE {
+                self.set_link(next, true, prev);
+            } else {
+                self.pending_tail = prev;
+            }
+            self.pending_len -= 1;
+        }
+        match self.release_slot(idx_u32, expected) {
+            Slot::Granted(_, payload) => Some(payload),
+            Slot::Pending(..) => None,
+            Slot::Vacant(..) => unreachable!("slot verified occupied above"),
+        }
+    }
+
+    /// Remove a waiter and forward its unconsumed grant to the oldest pending
+    /// waiter when `should_forward` accepts it.
+    pub(crate) fn deregister_and_forward_if(
+        &mut self,
+        id: u64,
+        should_forward: impl FnOnce(&G) -> bool,
+    ) -> DeregisterOutcome<G> {
+        let Some(grant) = self.deregister(id) else {
+            return DeregisterOutcome::NoGrant;
+        };
+        if should_forward(&grant) && self.pending_head != NONE {
+            let waker = self
+                .grant_oldest(grant)
+                .expect("pending_head != NONE guarantees a pending waiter");
+            DeregisterOutcome::Forwarded(waker)
+        } else {
+            DeregisterOutcome::Unforwarded(grant)
+        }
+    }
+
+    /// Remove a waiter and unconditionally forward any unconsumed grant to the
+    /// oldest pending waiter.
+    pub(crate) fn deregister_and_forward(&mut self, id: u64) -> DeregisterOutcome<G> {
+        self.deregister_and_forward_if(id, |_| true)
+    }
+
+    fn set_link(&mut self, idx: u32, is_prev: bool, value: u32) {
+        let Slot::Pending(_, prev, next, _) = &mut self.slots[as_index(idx)] else {
+            unreachable!("pending link must reference a Pending slot");
+        };
+        if is_prev {
+            *prev = value;
+        } else {
+            *next = value;
+        }
+    }
+
+    fn release_slot(&mut self, idx_u32: u32, generation: u32) -> Slot<G> {
+        let next_free = self.free_head;
+        let old = mem::replace(
+            &mut self.slots[as_index(idx_u32)],
+            Slot::Vacant(generation.wrapping_add(1), next_free),
+        );
+        self.free_head = idx_u32;
+        self.active_len -= 1;
+        old
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{WaitQueue, WaiterPoll};
-    use std::{
-        sync::{Arc, Mutex},
-        task::{Wake, Waker},
+pub(super) fn counting_waker() -> (
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::task::Waker,
+) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
     };
-
-    struct OrderedWake {
-        id: usize,
-        order: Arc<Mutex<Vec<usize>>>,
-    }
-
-    impl Wake for OrderedWake {
+    struct Count(Arc<AtomicUsize>);
+    impl std::task::Wake for Count {
         fn wake(self: Arc<Self>) {
-            self.order
-                .lock()
-                .expect("wake-order lock must remain available")
-                .push(self.id);
-        }
-
-        fn wake_by_ref(self: &Arc<Self>) {
-            self.order
-                .lock()
-                .expect("wake-order lock must remain available")
-                .push(self.id);
+            self.0.fetch_add(1, Ordering::Release);
         }
     }
-
-    fn noop_waker() -> Waker {
-        Waker::noop().clone()
-    }
-
-    fn ordered_waker(id: usize, order: &Arc<Mutex<Vec<usize>>>) -> Waker {
-        Waker::from(Arc::new(OrderedWake {
-            id,
-            order: Arc::clone(order),
-        }))
-    }
-
-    #[test]
-    fn cancelled_head_does_not_block_fifo_grant() {
-        let mut queue = WaitQueue::new();
-        let cancelled = queue.register(noop_waker());
-        let active = queue.register(noop_waker());
-
-        assert_eq!(queue.deregister(cancelled), None);
-        assert!(queue.grant_oldest(17_u8).is_some());
-        assert!(matches!(
-            queue.poll_waiter(active, &noop_waker()),
-            WaiterPoll::Granted(17)
-        ));
-        assert!(queue.is_empty());
-    }
-
-    #[test]
-    fn grant_all_preserves_every_pending_payload() {
-        let mut queue = WaitQueue::new();
-        let first = queue.register(noop_waker());
-        let second = queue.register(noop_waker());
-
-        assert_eq!(queue.grant_all(29_u8).len(), 2);
-        assert!(matches!(
-            queue.poll_waiter(first, &noop_waker()),
-            WaiterPoll::Granted(29)
-        ));
-        assert!(matches!(
-            queue.poll_waiter(second, &noop_waker()),
-            WaiterPoll::Granted(29)
-        ));
-        assert!(queue.is_empty());
-    }
-
-    #[test]
-    fn grant_all_skips_cancelled_ids_and_preserves_wake_order() {
-        let order = Arc::new(Mutex::new(Vec::new()));
-        let mut queue = WaitQueue::new();
-        let first = queue.register(ordered_waker(1, &order));
-        let cancelled = queue.register(ordered_waker(2, &order));
-        let third = queue.register(ordered_waker(3, &order));
-
-        assert_eq!(queue.deregister(cancelled), None);
-        for waker in queue.grant_all(31_u8) {
-            waker.wake();
-        }
-
-        assert_eq!(
-            *order.lock().expect("wake-order lock must remain available"),
-            vec![1, 3]
-        );
-        assert!(matches!(
-            queue.poll_waiter(first, &noop_waker()),
-            WaiterPoll::Granted(31)
-        ));
-        assert!(matches!(
-            queue.poll_waiter(cancelled, &noop_waker()),
-            WaiterPoll::NotRegistered
-        ));
-        assert!(matches!(
-            queue.poll_waiter(third, &noop_waker()),
-            WaiterPoll::Granted(31)
-        ));
-        assert!(queue.is_empty());
-    }
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let waker = std::task::Waker::from(Arc::new(Count(Arc::clone(&wakes))));
+    (wakes, waker)
 }
+
+#[cfg(test)]
+mod tests;

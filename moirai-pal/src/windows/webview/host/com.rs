@@ -106,6 +106,7 @@ pub(super) fn create_controller(
                 .map_err(|_| callback_error("WebView2 controller waiter was dropped"))
         },
     ));
+    // SAFETY: STA owner-thread call; `environment` and `&handler` are live COM interfaces and `parent` is passed to Win32 (errors surface as `HRESULT`).
     unsafe {
         environment
             .CreateCoreWebView2Controller(parent, &handler)

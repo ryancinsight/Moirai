@@ -1,5 +1,6 @@
 //! Error types and handling for the Moirai runtime.
 
+use crate::platform::String;
 use core::fmt;
 
 /// Errors that can occur during task operations.
@@ -235,12 +236,10 @@ pub type ExecutorResult<T> = Result<T, ExecutorError>;
 /// A result type for scheduler operations.
 pub type SchedulerResult<T> = Result<T, SchedulerError>;
 
-#[cfg(feature = "std")]
-impl std::error::Error for TaskError {}
+impl core::error::Error for TaskError {}
 
-#[cfg(feature = "std")]
-impl std::error::Error for ExecutorError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl core::error::Error for ExecutorError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::WorkerPlacementFailed { cause, .. } => Some(cause),
             _ => None,
@@ -248,11 +247,9 @@ impl std::error::Error for ExecutorError {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for PlacementFailure {}
+impl core::error::Error for PlacementFailure {}
 
-#[cfg(feature = "std")]
-impl std::error::Error for SchedulerError {}
+impl core::error::Error for SchedulerError {}
 
 #[cfg(test)]
 mod tests {
@@ -275,7 +272,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "std")]
     #[test]
     fn placement_failure_names_worker_processor_and_keeps_cause_as_source() {
         let error = ExecutorError::WorkerPlacementFailed {
@@ -287,12 +283,12 @@ mod tests {
             format!("{error}"),
             "worker 3 could not be pinned to logical processor 17"
         );
-        let source = std::error::Error::source(&error).expect("invariant: cause is the source");
+        let source = core::error::Error::source(&error).expect("invariant: cause is the source");
         assert_eq!(
             format!("{source}"),
             "the operating system refused the binding (error code 87)"
         );
-        assert!(std::error::Error::source(&ExecutorError::ShuttingDown).is_none());
+        assert!(core::error::Error::source(&ExecutorError::ShuttingDown).is_none());
         assert_eq!(
             format!("{}", PlacementFailure::Unsupported),
             "thread binding is unsupported on this target"

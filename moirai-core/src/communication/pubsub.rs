@@ -1,8 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use crate::channel::{ChannelError, MpmcReceiver, MpmcSender, mpmc};
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -36,7 +31,10 @@ impl<K: Hash + Eq + Clone, V: Clone + Send + 'static> PubSub<K, V> {
     pub fn subscribe(&self, topic: K) -> MpmcReceiver<V> {
         let (tx, rx) = mpmc(SUBSCRIBER_QUEUE_CAPACITY);
 
-        let mut subs = self.subscribers.write().unwrap();
+        let mut subs = self
+            .subscribers
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         subs.entry(topic).or_default().push(tx);
 
         rx
@@ -51,7 +49,10 @@ impl<K: Hash + Eq + Clone, V: Clone + Send + 'static> PubSub<K, V> {
         let mut sent = 0;
         let mut saw_closed = false;
         {
-            let subs = self.subscribers.read().unwrap();
+            let subs = self
+                .subscribers
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(subscribers) = subs.get(topic) {
                 for sub in subscribers {
                     match sub.try_send(message.clone()) {
@@ -66,7 +67,10 @@ impl<K: Hash + Eq + Clone, V: Clone + Send + 'static> PubSub<K, V> {
         }
 
         if saw_closed {
-            let mut subs = self.subscribers.write().unwrap();
+            let mut subs = self
+                .subscribers
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(subscribers) = subs.get_mut(topic) {
                 subscribers.retain(|sub| !sub.is_closed());
                 if subscribers.is_empty() {
@@ -80,7 +84,10 @@ impl<K: Hash + Eq + Clone, V: Clone + Send + 'static> PubSub<K, V> {
 
     /// Get the number of subscribers for a topic
     pub fn subscriber_count(&self, topic: &K) -> usize {
-        let subs = self.subscribers.read().unwrap();
+        let subs = self
+            .subscribers
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         subs.get(topic).map_or(0, Vec::len)
     }
 }

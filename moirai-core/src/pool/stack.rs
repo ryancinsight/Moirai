@@ -48,9 +48,12 @@ struct StackNode<T> {
     next: AtomicU32,
 }
 
-// Safety: StackNode is Send and Sync because access is controlled by LockFreeStack
+// SAFETY: `LockFreeStack` only writes via `.write(item)` and moves out via
+// `.assume_init_read()` on an exclusively acquired slot; `T: Send` suffices.
 unsafe impl<T: Send> Send for StackNode<T> {}
-unsafe impl<T: Sync> Sync for StackNode<T> {}
+// SAFETY: `LockFreeStack` never exposes `&T` to `StackNode` payloads; slot
+// ownership transfers across threads under the exclusive freelist protocol.
+unsafe impl<T: Send> Sync for StackNode<T> {}
 
 /// Lock-free stack for object pooling.
 ///
@@ -182,11 +185,14 @@ impl<T> LockFreeStack<T> {
                 generation: state.generation.wrapping_add(1),
             };
 
+            // Acquire on success pairs with Release pushes (closing any
+            // ABA-wrap ordering edge; logical ABA relies on generation width).
+            // The initial Acquire load is still needed before reading `next`.
             if head
                 .compare_exchange_weak(
                     current_val,
                     new_state.to_u64(),
-                    Ordering::Release,
+                    Ordering::Acquire,
                     Ordering::Relaxed,
                 )
                 .is_ok()
@@ -209,8 +215,10 @@ impl<T> LockFreeStack<T> {
             unsafe {
                 (*self.nodes[index as usize].data.get()).write(item);
             }
+            // Increment `len` before publishing `index` so a racing `pop`
+            // cannot observe the pushed node and wrap `len` to `usize::MAX`.
+            self.len.fetch_add(1, Ordering::Relaxed);
             self.push_list(&self.occupied_head, index);
-            self.len.fetch_add(1, Ordering::Release);
             Ok(())
         } else {
             Err(item)

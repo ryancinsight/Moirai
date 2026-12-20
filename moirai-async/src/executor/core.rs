@@ -1,7 +1,4 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
+#![cfg_attr(test, allow(clippy::unwrap_used, reason = "test scope"))]
 
 use moirai_core::{Priority, TaskId};
 use moirai_pal::reactor::IoReactor;
@@ -54,7 +51,7 @@ impl AsyncExecutor {
     }
 
     /// Spawn an async task with specified priority.
-    pub fn spawn_with_priority<F, T>(&self, future: F, priority: Priority) -> AsyncHandle<T>
+    pub fn spawn_with_priority<F, T>(&self, future: F, _priority: Priority) -> AsyncHandle<T>
     where
         F: Future<Output = T> + Send + 'static,
         T: Send + 'static,
@@ -69,18 +66,15 @@ impl AsyncExecutor {
         };
 
         let task = Arc::new(AsyncTask {
-            task_id,
             future: std::cell::UnsafeCell::new(ErasedTaskFuture::new(wrapped_future)),
             future_lock: std::sync::Mutex::new(()),
             run_queue: Arc::downgrade(&self.run_queue),
             reactor: Arc::downgrade(&self.reactor),
             is_queued: AtomicBool::new(true),
             completed: AtomicBool::new(false),
-            priority,
-            created_at: Instant::now(),
         });
 
-        self.run_queue.enqueue(Arc::clone(&task));
+        self.run_queue.enqueue(task);
 
         self.stats.tasks_spawned.fetch_add(1, Ordering::Relaxed);
         self.stats.tasks_pending.fetch_add(1, Ordering::Relaxed);
@@ -178,12 +172,23 @@ impl AsyncExecutor {
             // finished future anyway. Testing inside the critical section makes
             // the guard and the poll atomic with respect to the completing
             // writer below.
-            let _lock = task.future_lock.lock().unwrap();
+            let Ok(_lock) = task.future_lock.lock() else {
+                // A prior poll panicked while holding `future_lock`; mark the task
+                // completed once and never re-poll the panicked future.
+                if !task.completed.swap(true, Ordering::AcqRel) {
+                    self.stats.tasks_pending.fetch_sub(1, Ordering::Relaxed);
+                }
+                continue;
+            };
 
             if task.completed.load(Ordering::Acquire) {
                 continue;
             }
 
+            // SAFETY: `_lock` (`task.future_lock`) grants exclusive access to
+            // `task.future` for the duration of this poll, and the `completed`
+            // check under the same guard ensures a finished or panicked future
+            // is never polled again.
             let future_mut = unsafe { &mut *task.future.get() };
             match future_mut.poll(&mut context) {
                 std::task::Poll::Ready(()) => {
@@ -263,215 +268,4 @@ impl Default for AsyncExecutor {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_native_async_executor_creation() {
-        let executor = AsyncExecutor::new().expect("a fresh AsyncExecutor must build");
-        let stats = executor.stats();
-        assert_eq!(stats.tasks_spawned, 0);
-        assert_eq!(stats.tasks_completed, 0);
-        assert_eq!(stats.tasks_pending, 0);
-    }
-
-    #[test]
-    fn test_task_spawning() {
-        let executor = AsyncExecutor::new().unwrap();
-
-        let _handle = executor.spawn(async { 42 });
-
-        let stats = executor.stats();
-        assert_eq!(stats.tasks_spawned, 1);
-        assert_eq!(stats.tasks_pending, 1);
-    }
-
-    #[test]
-    fn test_task_ids_are_unique() {
-        let executor = AsyncExecutor::new().unwrap();
-
-        let first = executor.spawn(async { 1usize });
-        let second = executor.spawn(async { 2usize });
-
-        assert_ne!(first.id(), second.id());
-    }
-
-    #[test]
-    fn test_ready_task_completion_publishes_result() {
-        use std::task::Poll;
-
-        let executor = AsyncExecutor::new().unwrap();
-        let mut handle = Box::pin(executor.spawn(async { 7usize }));
-        let waker = futures::task::noop_waker();
-        let mut context = Context::from_waker(&waker);
-
-        assert!(matches!(handle.as_mut().poll(&mut context), Poll::Pending));
-
-        executor.process_pending_tasks();
-
-        assert_eq!(executor.stats().tasks_completed, 1);
-        assert!(matches!(handle.as_mut().poll(&mut context), Poll::Ready(7)));
-    }
-
-    #[test]
-    fn test_ready_task_completion_wakes_registered_handle() {
-        use futures::task::{ArcWake, waker_ref};
-        use std::sync::atomic::AtomicUsize;
-        use std::task::Poll;
-
-        struct WakeCounter(AtomicUsize);
-
-        impl ArcWake for WakeCounter {
-            fn wake_by_ref(arc_self: &Arc<Self>) {
-                arc_self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-
-        let executor = AsyncExecutor::new().unwrap();
-        let mut handle = Box::pin(executor.spawn(async { 11usize }));
-        let wake_counter = Arc::new(WakeCounter(AtomicUsize::new(0)));
-        let waker = waker_ref(&wake_counter);
-        let mut context = Context::from_waker(&waker);
-
-        assert!(matches!(handle.as_mut().poll(&mut context), Poll::Pending));
-
-        executor.process_pending_tasks();
-
-        assert_eq!(wake_counter.0.load(Ordering::SeqCst), 1);
-        assert!(matches!(
-            handle.as_mut().poll(&mut context),
-            Poll::Ready(11)
-        ));
-    }
-
-    #[test]
-    fn stale_waker_after_completion_does_not_repoll() {
-        use std::sync::Mutex;
-        use std::sync::atomic::AtomicUsize;
-
-        // Regression: a completed task whose real executor waker is fired
-        // again must not be re-enqueued or re-polled — re-polling a finished
-        // future violates the Future contract.
-        let executor = AsyncExecutor::new().unwrap();
-        let polls = Arc::new(AtomicUsize::new(0));
-        let captured_waker = Arc::new(Mutex::new(None::<Waker>));
-        let future_polls = Arc::clone(&polls);
-        let future_waker = Arc::clone(&captured_waker);
-        let mut handle = Box::pin(executor.spawn(futures::future::poll_fn(move |context| {
-            future_polls.fetch_add(1, Ordering::SeqCst);
-            *future_waker
-                .lock()
-                .expect("captured-waker mutex must remain available") =
-                Some(context.waker().clone());
-            Poll::Ready(5usize)
-        })));
-
-        executor.process_pending_tasks();
-        assert_eq!(executor.stats().tasks_completed, 1);
-        assert_eq!(polls.load(Ordering::SeqCst), 1);
-        assert!(executor.run_queue.is_empty());
-
-        captured_waker
-            .lock()
-            .expect("captured-waker mutex must remain available")
-            .take()
-            .expect("the completed future must capture its executor waker")
-            .wake();
-        assert!(
-            executor.run_queue.is_empty(),
-            "a stale wake must not requeue a completed task"
-        );
-
-        executor.process_pending_tasks();
-        assert_eq!(polls.load(Ordering::SeqCst), 1);
-        assert_eq!(executor.stats().tasks_completed, 1);
-
-        let handle_waker = futures::task::noop_waker();
-        let mut context = Context::from_waker(&handle_waker);
-        assert!(matches!(handle.as_mut().poll(&mut context), Poll::Ready(5)));
-    }
-
-    #[test]
-    fn completion_under_lock_blocks_a_concurrent_polling_thread() {
-        use std::sync::atomic::AtomicUsize;
-        use std::sync::{Arc, Barrier};
-
-        // Regression for a re-poll-after-completion race between two threads
-        // running `process_pending_tasks` on one executor (`run` takes `&self`,
-        // and the executor is shared as an `Arc` in-tree).
-        //
-        // `process_pending_tasks` clears `is_queued` before polling, so a wake
-        // during a poll re-enqueues the task and a second thread can dequeue it
-        // while the first still holds `future_lock`. If that thread tested
-        // `completed` *before* taking the lock, it would pass the test, block on
-        // the lock, and then poll a future the first thread had completed
-        // meanwhile — which panics with "resumed after completion".
-        //
-        // The interleaving is forced deterministically (no timing): this thread
-        // holds `future_lock` and marks the task completed while a second thread
-        // is provably parked inside `process_pending_tasks` on that same lock.
-        let executor = Arc::new(AsyncExecutor::new().unwrap());
-        let polls = Arc::new(AtomicUsize::new(0));
-
-        // A future that would panic if polled a second time, standing in for the
-        // "resumed after completion" panic of a finished `async` block.
-        let poll_counter = Arc::clone(&polls);
-        let _handle = executor.spawn(async move {
-            assert_eq!(
-                poll_counter.fetch_add(1, Ordering::SeqCst),
-                0,
-                "future must never be polled after completion"
-            );
-        });
-
-        // Take the queued task, hold its future lock, and put it back so the
-        // other thread dequeues the same task while the lock is held.
-        let task = executor
-            .run_queue
-            .try_dequeue()
-            .expect("spawned task must be queued");
-        let guard = task.future_lock.lock().unwrap();
-        executor.run_queue.enqueue(Arc::clone(&task));
-
-        let barrier = Arc::new(Barrier::new(2));
-        let poller = {
-            let executor = Arc::clone(&executor);
-            let barrier = Arc::clone(&barrier);
-            std::thread::spawn(move || {
-                barrier.wait();
-                // Dequeues the task, then parks on `future_lock`.
-                executor.process_pending_tasks();
-            })
-        };
-
-        barrier.wait();
-
-        // The poller is either about to block or already blocked on the lock we
-        // hold; completing the task now is exactly the race being guarded. The
-        // lock is released after the flag is set, so the poller observes a
-        // completed task the instant it acquires the lock.
-        task.completed.store(true, Ordering::Release);
-        drop(guard);
-
-        poller.join().expect("polling thread must not panic");
-
-        assert_eq!(
-            polls.load(Ordering::SeqCst),
-            0,
-            "a task completed while another thread waited on its lock must not be polled"
-        );
-    }
-
-    #[test]
-    fn test_priority_scheduling() {
-        let executor = AsyncExecutor::new().unwrap();
-
-        let _high_priority = executor.spawn_with_priority(async { "high" }, Priority::High);
-        let _normal_priority = executor.spawn_with_priority(async { "normal" }, Priority::Normal);
-        let _low_priority = executor.spawn_with_priority(async { "low" }, Priority::Low);
-
-        let stats = executor.stats();
-        assert_eq!(stats.tasks_spawned, 3);
-        assert_eq!(stats.tasks_pending, 3);
-    }
-}
+mod tests;

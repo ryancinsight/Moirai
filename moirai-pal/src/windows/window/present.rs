@@ -201,11 +201,17 @@ impl NativeWindow {
 ///
 /// `BeginPaint` can deliver `WM_ERASEBKGND` to the window procedure, so no
 /// state is lent across it.
+///
+/// # Safety
+/// `hwnd` must be a live window handle owned by the calling thread, and `state`
+/// must remain alive across synchronous `WM_ERASEBKGND`/`WM_PAINT` dispatch.
 pub(super) unsafe fn paint(hwnd: HWND, state: &SharedWindowState) -> LRESULT {
+    // SAFETY: caller satisfies `paint`'s `# Safety` contract; inner calls uphold local preconditions.
     unsafe {
         let mut paint = PAINTSTRUCT::default();
         // SAFETY: `paint` is writable storage and hwnd is the callback's live handle.
         let hdc = BeginPaint(hwnd, &mut paint);
+        // SAFETY: `hwnd` and `state` come from `paint`'s contract and `hdc` was returned by `BeginPaint`.
         paint_frame(hwnd, state, hdc);
         // SAFETY: paint was initialized by BeginPaint and belongs to hwnd.
         let _ = EndPaint(hwnd, &paint);
@@ -218,6 +224,10 @@ pub(super) unsafe fn paint(hwnd: HWND, state: &SharedWindowState) -> LRESULT {
 /// The frame is moved out of the state for the duration of the GDI call and
 /// restored afterwards, so a message delivered re-entrantly during the call
 /// finds the state unborrowed and no reference into it outlives a lend.
+///
+/// # Safety
+/// `hwnd` and `hdc` must be live handles for the synchronous call on the owner
+/// thread, and `state` must remain alive across re-entrant GDI dispatch.
 pub(super) unsafe fn paint_frame(hwnd: HWND, state: &SharedWindowState, hdc: HDC) {
     if hdc.is_invalid() {
         return;
@@ -235,7 +245,11 @@ pub(super) unsafe fn paint_frame(hwnd: HWND, state: &SharedWindowState, hdc: HDC
     });
 }
 
+/// # Safety
+/// `hwnd` and `hdc` must be live handles for the synchronous GDI call on the
+/// owner thread, and `frame` must outlive the call.
 unsafe fn stretch_frame(hwnd: HWND, hdc: HDC, frame: &PresentedFrame) {
+    // SAFETY: caller satisfies `stretch_frame`'s `# Safety` contract; inner GDI calls uphold local preconditions.
     unsafe {
         let mut client = RECT::default();
         // SAFETY: `client` is writable storage for this live hwnd.

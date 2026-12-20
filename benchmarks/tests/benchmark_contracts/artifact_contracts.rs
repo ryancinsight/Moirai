@@ -142,7 +142,6 @@ fn criterion_benchmarks_are_executable_and_bounded() {
 
     for name in [
         "industry_comparison",
-        "simd_benchmarks",
         "thread_schedule_comparison",
         "performance_benchmarks",
         "moirai_benchmarks",
@@ -182,7 +181,6 @@ fn criterion_benchmarks_are_executable_and_bounded() {
         "benches/thread_schedule_comparison.rs",
         "benches/performance_benchmarks.rs",
         "benches/moirai_benchmarks.rs",
-        "benches/simd_benchmarks.rs",
         "benches/public_result_handle_comparison.rs",
         "benches/example_pattern_comparison.rs",
         "benches/channel_matrix.rs",
@@ -284,7 +282,7 @@ fn version_artifacts_are_synchronized_for_current_target() {
              {workspace_version} compatible series"
         );
         assert!(
-            semver_triple(requirement) <= semver_triple(&member_version),
+            semver_accepts(requirement, &member_version),
             "{crate_name} path requirement {requirement} must accept its member version {member_version}"
         );
     }
@@ -487,14 +485,62 @@ fn result_handle_diagnostics_separates_slot_and_scheduler_costs() {
     }
 }
 
-/// `major.minor.patch` of a plain version or caret requirement.
+/// Split a version string into `(core, prerelease)` after stripping optional `+build`.
+fn split_version(version: &str) -> (&str, Option<&str>) {
+    let without_build = version.split_once('+').map_or(version, |(head, _)| head);
+    without_build
+        .split_once('-')
+        .map_or((without_build, None), |(core, pre)| (core, Some(pre)))
+}
+
+/// `major.minor.patch` of a plain version, prerelease, or caret requirement.
 fn semver_triple(version: &str) -> (u64, u64, u64) {
-    let mut parts = version.split('.').map(|part| {
+    let (core, _) = split_version(version);
+    let mut parts = core.split('.').map(|part| {
         part.parse::<u64>()
-            .unwrap_or_else(|_| panic!("{version} must be a plain major.minor.patch version"))
+            .unwrap_or_else(|_| panic!("{version} must start with a major.minor.patch version"))
     });
     let mut next = || parts.next().unwrap_or(0);
     (next(), next(), next())
+}
+
+/// Compare dot-separated SemVer 2.0.0 prerelease identifiers.
+fn cmp_prerelease(left: &str, right: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut l_ids = left.split('.');
+    let mut r_ids = right.split('.');
+    loop {
+        match (l_ids.next(), r_ids.next()) {
+            (Some(l), Some(r)) => {
+                let ord = match (l.parse::<u64>(), r.parse::<u64>()) {
+                    (Ok(ln), Ok(rn)) => ln.cmp(&rn),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => l.cmp(r),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+        }
+    }
+}
+
+/// Whether `requirement <= member` under SemVer 2.0.0 precedence rules.
+fn semver_accepts(requirement: &str, member: &str) -> bool {
+    use std::cmp::Ordering;
+    match semver_triple(requirement).cmp(&semver_triple(member)) {
+        Ordering::Less => true,
+        Ordering::Greater => false,
+        Ordering::Equal => match (split_version(requirement).1, split_version(member).1) {
+            (_, None) => true,
+            (None, Some(_)) => false,
+            (Some(req_pre), Some(mem_pre)) => cmp_prerelease(req_pre, mem_pre) != Ordering::Greater,
+        },
+    }
 }
 
 /// The leading components that a caret requirement holds fixed: the major

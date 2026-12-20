@@ -62,7 +62,10 @@ where
             return wait(None);
         };
         let inner = &self.scheduler.inner;
-        if let Some(job) = next_shared_job(inner, id) {
+        let mut lifo_polls = self.lifo_polls.get();
+        let next = next_shared_job(inner, id, &mut lifo_polls);
+        self.lifo_polls.set(lifo_polls);
+        if let Some(job) = next {
             execute_job(inner, id, job);
         } else {
             wait(Some(SCOPE_REPROBE));
@@ -168,7 +171,7 @@ where
             }
         };
 
-        // Safety: `ThreadScheduler::scope` waits for every scheduled scoped job
+        // SAFETY: `ThreadScheduler::scope` waits for every scheduled scoped job
         // and drops unscheduled buffered jobs before borrowed scope data can
         // expire. A refused job runs below, inside the same scope, so it
         // observes the same live borrows.
@@ -208,7 +211,7 @@ where
     }
 
     fn state(&self) -> &SchedulerScopeState<'scope> {
-        // Safety: `ThreadScheduler::scope` creates this pointer from a local
+        // SAFETY: `ThreadScheduler::scope` creates this pointer from a local
         // state value and waits for every scheduled scoped job before returning.
         unsafe { self.state.as_ref() }
     }
@@ -293,6 +296,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             scheduler: self,
             state: NonNull::from(&state),
             priority,
+            lifo_polls: std::cell::Cell::new(0),
             locality_hint,
             jobs: std::cell::RefCell::new(Vec::new()),
             _scope: PhantomData,
@@ -351,13 +355,14 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
 
         let inner = &self.inner;
         let mut idle_spins = 0usize;
+        let mut lifo_polls = 0u8;
         loop {
             if state.pending_tasks.load(Ordering::Acquire) == 0 {
                 state.wait();
                 return;
             }
 
-            if let Some(job) = next_shared_job(inner, worker_id) {
+            if let Some(job) = next_shared_job(inner, worker_id, &mut lifo_polls) {
                 execute_job(inner, worker_id, job);
                 idle_spins = 0;
                 continue;

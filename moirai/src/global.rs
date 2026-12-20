@@ -17,7 +17,10 @@ pub fn initialize() {
 /// Get or initialize the global Moirai runtime.
 ///
 /// This provides a convenient way to access a shared runtime instance
-/// without having to pass it around explicitly.
+/// without having to pass it around explicitly. Because the executor is shared
+/// process-wide with `moirai-parallel` and the Melinoe bridge, calling
+/// [`Moirai::shutdown`] or [`Moirai::shutdown_timeout`] on the global handle is
+/// a no-op.
 ///
 /// # Panics
 ///
@@ -30,6 +33,14 @@ pub fn global() -> &'static Moirai {
     GLOBAL_RUNTIME.get_or_init(|| Moirai {
         executor: moirai_executor::shared(),
     })
+}
+
+pub(crate) fn is_global_executor(
+    executor: &std::sync::Arc<moirai_executor::HybridExecutor>,
+) -> bool {
+    GLOBAL_RUNTIME
+        .get()
+        .is_some_and(|global| std::sync::Arc::ptr_eq(&global.executor, executor))
 }
 
 /// Spawn an async task on the global runtime.
@@ -56,4 +67,31 @@ where
     F: Future,
 {
     global().block_on(future)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn global_shutdown_is_noop_while_owned_runtime_shuts_down() {
+        assert_eq!(
+            std::mem::size_of::<Moirai>(),
+            std::mem::size_of::<std::sync::Arc<moirai_executor::HybridExecutor>>()
+        );
+        let rt = global();
+        rt.shutdown();
+        rt.shutdown_timeout(Duration::from_millis(1));
+        assert!(!rt.is_shutting_down());
+        assert_eq!(spawn_fn(|| 42usize).join(), Some(Ok(42)));
+
+        let mut data = vec![1u32; 16];
+        crate::for_each_mut_with::<crate::Parallel, _, _>(&mut data, |x| *x += 1);
+        assert!(data.iter().all(|&x| x == 2));
+
+        let owned = Moirai::new().expect("owned runtime");
+        owned.shutdown();
+        assert!(owned.is_shutting_down());
+    }
 }

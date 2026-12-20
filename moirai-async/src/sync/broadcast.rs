@@ -3,11 +3,6 @@
 //! Provides broadcast channel implementation that allows one sender to
 //! broadcast messages to multiple receivers with SLAP-compliant design.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
@@ -76,8 +71,16 @@ pub struct BroadcastSender<T> {
 impl<T: Clone> BroadcastSender<T> {
     /// Send a message to all receivers
     pub fn send(&self, message: T) -> Result<usize, BroadcastError> {
+        // Declared outside the lock so `state` unlocks before evicted values
+        // drop even on unwind. Both stay empty when `!needs_drop::<T>()`, so
+        // LLVM folds the buffering away for POD payloads.
+        let mut first_evicted: Option<T> = None;
+        let mut extra_evicted: Vec<T> = Vec::new();
         let (receiver_count, wakers) = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.closed {
                 return Err(BroadcastError::Closed);
             }
@@ -111,26 +114,43 @@ impl<T: Clone> BroadcastSender<T> {
                     .front()
                     .is_some_and(|(seq, _)| *seq <= min_position)
             {
-                state.messages.pop_front();
+                if let Some((_, value)) = state.messages.pop_front()
+                    && std::mem::needs_drop::<T>()
+                {
+                    if first_evicted.is_none() {
+                        first_evicted = Some(value);
+                    } else {
+                        extra_evicted.push(value);
+                    }
+                }
             }
 
             (receiver_count, wakers)
         };
         wake_drained(wakers);
+        drop(first_evicted);
+        drop(extra_evicted);
 
         Ok(receiver_count)
     }
 
     /// Get the number of active receivers
     pub fn receiver_count(&self) -> usize {
-        self.state.lock().unwrap().subscribers.len()
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .subscribers
+            .len()
     }
 }
 
 impl<T> Drop for BroadcastSender<T> {
     fn drop(&mut self) {
         let wakers = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.closed = true;
             state.subscribers.drain_wakers()
         };
@@ -153,17 +173,19 @@ impl<T: Clone> BroadcastReceiver<T> {
 
     /// Try to receive a message immediately
     pub fn try_recv(&mut self) -> Result<T, BroadcastError> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        if state.messages.is_empty() {
+        let Some(&(oldest_seq, _)) = state.messages.front() else {
             if state.closed {
                 return Err(BroadcastError::Closed);
             }
             return Err(BroadcastError::Empty);
-        }
+        };
 
         // Lagging check
-        let oldest_seq = state.messages.front().unwrap().0;
         if self.position + 1 < oldest_seq {
             self.position = oldest_seq - 1;
             if let Some(subscriber) = state.subscribers.get_mut(self.id) {
@@ -200,7 +222,10 @@ impl<T: Clone> BroadcastReceiver<T> {
 
     /// Clone this receiver to create a new independent receiver
     pub fn resubscribe(&self) -> BroadcastReceiver<T> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let current_sequence = state.sequence;
         let id = state.subscribers.register(current_sequence);
 
@@ -213,9 +238,12 @@ impl<T: Clone> BroadcastReceiver<T> {
 
     /// Poll to receive a message, registering waker if empty.
     pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Result<T, BroadcastError>> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        if state.messages.is_empty() {
+        let Some(&(oldest_seq, _)) = state.messages.front() else {
             if state.closed {
                 return Poll::Ready(Err(BroadcastError::Closed));
             }
@@ -223,10 +251,9 @@ impl<T: Clone> BroadcastReceiver<T> {
                 subscriber.waker = Some(cx.waker().clone());
             }
             return Poll::Pending;
-        }
+        };
 
         // Lagging check
-        let oldest_seq = state.messages.front().unwrap().0;
         if self.position + 1 < oldest_seq {
             self.position = oldest_seq - 1;
             if let Some(subscriber) = state.subscribers.get_mut(self.id) {

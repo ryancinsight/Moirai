@@ -42,7 +42,7 @@ jobs:
           toolchain: 1.97.0
       - name: Check registry dependencies and package all release candidates together
         run: |
-          cargo package --locked --registry crates-io -p moirai-core -p moirai-pal -p moirai-sync -p moirai-scheduler -p moirai-executor -p moirai-transport -p moirai-async -p moirai-quic
+          cargo package --locked --registry crates-io -p moirai-core -p moirai-pal -p moirai-sync -p moirai-scheduler -p moirai-executor -p moirai-transport -p moirai-async -p moirai-iter -p moirai-metrics -p moirai-gpu -p moirai-parallel
 
   # Release and dispatch each validate exactly one Cargo package. An unrelated
   # crate with unreleased changes must not become part of this release.
@@ -79,12 +79,12 @@ jobs:
   semver:
     name: SemVer gate (release)
     needs: release-package
-    uses: ryancinsight/atlas/.github/workflows/semver-gate.yml@7d51d14243fab1bc36b681d3ac3250756df26658
+    uses: ryancinsight/atlas/.github/workflows/semver-gate.yml@8a47e50309b770b7e7a89c81fafc1d13039df568
     with:
       release-gate: true
       package: ${{ needs.release-package.outputs.package }}
       rust-toolchain: 1.97.0
-      atlas-ref: 7d51d14243fab1bc36b681d3ac3250756df26658
+      atlas-ref: 8a47e50309b770b7e7a89c81fafc1d13039df568
     permissions:
       contents: read
 
@@ -105,26 +105,16 @@ jobs:
       dispatch-package: ${{ inputs.package }}
       dispatch-version: ${{ inputs.version }}
 
-  # Only this explicitly approved cohort publishes on default-branch pushes
-  # and schedules. The shared planner verifies registry dependencies first.
+  # Release-safety default (ADR 0068): keep cohort-json empty at rest so
+  # incremental 0.x PRs merging to main never trigger unintended crates.io
+  # publications. Arm an explicit cohort in a reviewed release PR when ready.
   publish-pending:
     if: github.event_name == 'push' || github.event_name == 'schedule'
-    uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@7d51d14243fab1bc36b681d3ac3250756df26658
+    uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@8a47e50309b770b7e7a89c81fafc1d13039df568
     permissions:
       contents: write # release tags for the published versions
       id-token: write # OIDC trusted publishing; no stored registry token.
     with:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
-      # Publish the PAL, sync and QUIC corrections with their 0.13 providers.
-      cohort-json: >-
-          {
-            "moirai-core": "0.13.0",
-            "moirai-pal": "0.13.0",
-            "moirai-sync": "0.13.0",
-            "moirai-scheduler": "0.13.0",
-            "moirai-executor": "0.13.0",
-            "moirai-transport": "0.13.0",
-            "moirai-async": "0.13.0",
-            "moirai-quic": "0.13.0"
-          }
+      cohort-json: '{}'

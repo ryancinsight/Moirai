@@ -55,6 +55,31 @@ pub struct AdaptiveBackoff {
     pub(super) consecutive_failures: AtomicUsize,
 }
 
+const PAUSE_NS_ESTIMATE: u128 = 40;
+const SPIN_THRESHOLD_NS: u128 = 1_000;
+const SLEEP_THRESHOLD_NS: u128 = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BackoffAction {
+    Spin(u32),
+    Yield,
+    Sleep(Duration),
+}
+
+fn backoff_action(delay: Duration) -> BackoffAction {
+    let nanos = delay.as_nanos();
+    if nanos == 0 {
+        BackoffAction::Spin(0)
+    } else if nanos < SPIN_THRESHOLD_NS {
+        let spins = u32::try_from((nanos / PAUSE_NS_ESTIMATE).max(1)).unwrap_or(u32::MAX);
+        BackoffAction::Spin(spins)
+    } else if nanos < SLEEP_THRESHOLD_NS {
+        BackoffAction::Yield
+    } else {
+        BackoffAction::Sleep(delay)
+    }
+}
+
 impl AdaptiveBackoff {
     /// Create a new adaptive backoff strategy.
     ///
@@ -84,12 +109,16 @@ impl AdaptiveBackoff {
     /// Record a failed steal operation and increase backoff.
     pub fn record_failure(&self) {
         let failures = self.consecutive_failures.fetch_add(1, Ordering::Relaxed);
-        // saturating_mul: the exponential factor (up to 1<<10) can overflow the
-        // product under `overflow-checks` for a pathologically large base delay;
-        // saturate to the configured cap instead of panicking.
-        let new_delay = delay_nanos(self.base_delay)
-            .saturating_mul(1u64 << failures.min(10))
-            .min(delay_nanos(self.max_delay));
+        let base_ns = delay_nanos(self.base_delay);
+        let max_ns = delay_nanos(self.max_delay);
+        let new_delay = if base_ns == 0 {
+            0
+        } else {
+            u32::try_from(failures)
+                .ok()
+                .and_then(|shift| 1u64.checked_shl(shift))
+                .map_or(max_ns, |factor| base_ns.saturating_mul(factor).min(max_ns))
+        };
         self.current_delay_ns.store(new_delay, Ordering::Relaxed);
     }
 
@@ -100,19 +129,14 @@ impl AdaptiveBackoff {
 
     /// Perform backoff delay.
     pub fn backoff(&self) {
-        let delay = self.current_delay();
-        if delay.as_nanos() < 1000 {
-            // For very short delays, use spin loop
-            for _ in 0..(delay.as_nanos() / 10) {
-                std::hint::spin_loop();
+        match backoff_action(self.current_delay()) {
+            BackoffAction::Spin(spins) => {
+                for _ in 0..spins {
+                    std::hint::spin_loop();
+                }
             }
-        } else {
-            // For longer delays, yield or sleep
-            if delay.as_millis() < 1 {
-                thread::yield_now();
-            } else {
-                thread::sleep(delay);
-            }
+            BackoffAction::Yield => thread::yield_now(),
+            BackoffAction::Sleep(delay) => thread::sleep(delay),
         }
     }
 }
@@ -134,7 +158,7 @@ fn delay_nanos(duration: Duration) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{AdaptiveBackoff, BaseDelay, MaxDelay};
+    use super::{AdaptiveBackoff, BackoffAction, BaseDelay, MaxDelay, backoff_action};
     use std::time::Duration;
 
     #[test]
@@ -173,6 +197,72 @@ mod tests {
             backoff.record_failure();
         }
         assert_eq!(backoff.current_delay(), Duration::from_nanos(u64::MAX));
+    }
+
+    #[test]
+    fn default_reaches_max_delay_and_sleep_band() {
+        let backoff = AdaptiveBackoff::default();
+        for _ in 0..15 {
+            backoff.record_failure();
+        }
+        assert_eq!(backoff.current_delay(), Duration::from_millis(1));
+        assert_eq!(
+            backoff_action(backoff.current_delay()),
+            BackoffAction::Sleep(Duration::from_millis(1))
+        );
+    }
+
+    #[test]
+    fn backoff_action_boundaries_cover_spin_yield_and_sleep() {
+        assert_eq!(
+            backoff_action(Duration::from_nanos(0)),
+            BackoffAction::Spin(0)
+        );
+        assert_eq!(
+            backoff_action(Duration::from_nanos(20)),
+            BackoffAction::Spin(1)
+        );
+        assert_eq!(
+            backoff_action(Duration::from_nanos(100)),
+            BackoffAction::Spin(2)
+        );
+        assert_eq!(
+            backoff_action(Duration::from_nanos(800)),
+            BackoffAction::Spin(20)
+        );
+        assert_eq!(
+            backoff_action(Duration::from_nanos(999)),
+            BackoffAction::Spin(24)
+        );
+        assert_eq!(
+            backoff_action(Duration::from_nanos(1_000)),
+            BackoffAction::Yield
+        );
+        assert_eq!(
+            backoff_action(Duration::from_nanos(9_999)),
+            BackoffAction::Yield
+        );
+        assert_eq!(
+            backoff_action(Duration::from_nanos(10_000)),
+            BackoffAction::Sleep(Duration::from_nanos(10_000))
+        );
+        assert_eq!(
+            backoff_action(Duration::from_millis(1)),
+            BackoffAction::Sleep(Duration::from_millis(1))
+        );
+    }
+
+    #[test]
+    fn extreme_failure_counts_preserve_zero_and_reach_u64_max() {
+        let zero = AdaptiveBackoff::new(BaseDelay::from_nanos(0), MaxDelay::from_nanos(1_000_000));
+        let growing =
+            AdaptiveBackoff::new(BaseDelay::from_nanos(1), MaxDelay::from_nanos(u64::MAX));
+        for _ in 0..72 {
+            zero.record_failure();
+            growing.record_failure();
+        }
+        assert_eq!(zero.current_delay(), Duration::ZERO);
+        assert_eq!(growing.current_delay(), Duration::from_nanos(u64::MAX));
     }
 
     #[test]

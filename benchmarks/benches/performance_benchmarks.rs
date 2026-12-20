@@ -12,9 +12,6 @@ const DEFAULT_BENCHMARK_OPS: usize = 1000;
 /// Large benchmark data size for performance testing
 const LARGE_BENCHMARK_SIZE: usize = 10000;
 
-/// SIMD benchmark vector size
-const SIMD_BENCHMARK_SIZE: usize = 1024;
-
 /// Default CPU utilization precision factor (percentage * 100)
 const CPU_UTILIZATION_PRECISION: u64 = 100;
 
@@ -166,64 +163,6 @@ fn benchmark_memory_efficiency(c: &mut Criterion) {
 
     // Cleanup after all iterations
     runtime.shutdown();
-}
-
-/// Benchmark SIMD optimization performance improvement
-/// No runtime needed for pure SIMD operations
-fn benchmark_simd_performance(c: &mut Criterion) {
-    use moirai_utils::simd::{add, mul};
-
-    let mut group = c.benchmark_group("simd_performance");
-
-    // Create test data ONCE outside all benchmarks
-    let data_a = vec![1.0f32; SIMD_BENCHMARK_SIZE];
-    let data_b = vec![2.0f32; SIMD_BENCHMARK_SIZE];
-
-    // Scalar version benchmark
-    group.bench_function("scalar_add", |b| {
-        b.iter(|| {
-            let mut result = vec![0.0f32; SIMD_BENCHMARK_SIZE];
-            for i in 0..SIMD_BENCHMARK_SIZE {
-                result[i] = data_a[i] + data_b[i];
-            }
-            assert_eq!(result, vec![3.0f32; SIMD_BENCHMARK_SIZE]);
-            black_box(result)
-        });
-    });
-
-    // SIMD version benchmark
-    group.bench_function("simd_add", |b| {
-        b.iter(|| {
-            let mut result = vec![0.0f32; 1024];
-            add(&data_a, &data_b, &mut result);
-            assert_eq!(result, vec![3.0f32; 1024]);
-            black_box(result)
-        });
-    });
-
-    // Scalar multiplication
-    group.bench_function("scalar_multiply", |b| {
-        b.iter(|| {
-            let mut result = vec![0.0f32; 1024];
-            for i in 0..1024 {
-                result[i] = data_a[i] * data_b[i];
-            }
-            assert_eq!(result, vec![2.0f32; 1024]);
-            black_box(result)
-        });
-    });
-
-    // SIMD multiplication
-    group.bench_function("simd_multiply", |b| {
-        b.iter(|| {
-            let mut result = vec![0.0f32; 1024];
-            mul(&data_a, &data_b, &mut result);
-            assert_eq!(result, vec![2.0f32; 1024]);
-            black_box(result)
-        });
-    });
-
-    group.finish();
 }
 
 /// Benchmark concurrent data structure performance
@@ -408,7 +347,6 @@ criterion_group! {
         benchmark_task_scheduling_overhead,
         benchmark_parallel_scalability,
         benchmark_memory_efficiency,
-        benchmark_simd_performance,
         benchmark_concurrent_data_structures,
         benchmark_work_stealing,
         benchmark_error_handling

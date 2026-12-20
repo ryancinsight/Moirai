@@ -252,3 +252,55 @@ fn global_capacity_supports_minimum_two_slots_per_worker() {
     );
     scheduler.shutdown();
 }
+
+#[test]
+fn lifo_slot_budget_prevents_starvation_of_external_job() {
+    const LINKS: usize = 20_000;
+    let scheduler = Arc::new(ThreadScheduler::new(1, "lifo-fairness").unwrap());
+    let link = Arc::new(AtomicUsize::new(0));
+    let (ready_tx, ready_rx) = mpsc::sync_channel(0);
+    let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+    let (x_ran_tx, x_ran_rx) = mpsc::sync_channel(0);
+
+    fn spawn_link(
+        scheduler: &Arc<ThreadScheduler>,
+        link: Arc<AtomicUsize>,
+        ready_tx: mpsc::SyncSender<()>,
+        resume_rx: Arc<Mutex<mpsc::Receiver<()>>>,
+    ) {
+        let s = Arc::clone(scheduler);
+        scheduler
+            .schedule::<SyncTask, _>(Priority::Normal, None, move |_| {
+                let n = link.fetch_add(1, Ordering::Relaxed) + 1;
+                if n == 100 {
+                    ready_tx.send(()).unwrap();
+                    resume_rx.lock().unwrap().recv().unwrap();
+                }
+                if n < LINKS {
+                    spawn_link(&s, link, ready_tx, resume_rx);
+                }
+            })
+            .unwrap();
+    }
+
+    let resume_rx = Arc::new(Mutex::new(resume_rx));
+    spawn_link(&scheduler, Arc::clone(&link), ready_tx, resume_rx);
+    ready_rx.recv_timeout(TEST_EVENT_DEADLINE).unwrap();
+    let queued_at = link.load(Ordering::Relaxed);
+    let link_for_x = Arc::clone(&link);
+    scheduler
+        .schedule::<SyncTask, _>(Priority::Normal, None, move |_| {
+            x_ran_tx.send(link_for_x.load(Ordering::Relaxed)).unwrap();
+        })
+        .unwrap();
+    resume_tx.send(()).unwrap();
+
+    let x_ran_at = x_ran_rx.recv_timeout(TEST_EVENT_DEADLINE).unwrap();
+    assert!(
+        x_ran_at <= queued_at + 64,
+        "external job waited until link {x_ran_at} (queued at {queued_at})"
+    );
+    scheduler.join().unwrap();
+    assert_eq!(link.load(Ordering::Relaxed), LINKS);
+    scheduler.shutdown();
+}

@@ -43,6 +43,8 @@ impl<T> Clone for UnifiedSender<T> {
     }
 }
 
-// Safety: UnifiedSender is safe to send and share between threads
+// SAFETY: `channel` is `Arc<UnifiedChannel<T>>` (`LockFreeQueue<T>` + `Mutex<VecDeque<T>>`),
+// which moves `T` without exposing `&T`/`&mut T`, so `T: Send` suffices despite `PhantomData<T>`.
 unsafe impl<T: Send> Send for UnifiedSender<T> {}
+// SAFETY: see above; `UnifiedChannel<T>` synchronizes all shared `&self` access (send, close, len, Clone).
 unsafe impl<T: Send> Sync for UnifiedSender<T> {}

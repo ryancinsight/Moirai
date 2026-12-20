@@ -105,6 +105,24 @@ fn open_directory(root: &Path) -> io::Result<File> {
     Ok(directory)
 }
 
+#[derive(Debug)]
+struct ContextualOsError {
+    context: String,
+    source: io::Error,
+}
+
+impl std::fmt::Display for ContextualOsError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.context, self.source)
+    }
+}
+
+impl std::error::Error for ContextualOsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 trait IoContext {
     fn with_context<F>(self, context: F) -> Self
     where
@@ -116,11 +134,12 @@ impl IoContext for io::Error {
     where
         F: FnOnce() -> String,
     {
-        let message = format!("{}: {}", context(), self);
-        if self.raw_os_error().is_some() {
-            self
-        } else {
-            io::Error::new(self.kind(), message)
-        }
+        io::Error::new(
+            self.kind(),
+            ContextualOsError {
+                context: context(),
+                source: self,
+            },
+        )
     }
 }

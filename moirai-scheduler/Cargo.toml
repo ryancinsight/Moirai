@@ -1,6 +1,6 @@
 [package]
 name = "moirai-scheduler"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -15,8 +15,6 @@ description = "Work-stealing scheduler implementation for Moirai concurrency lib
 
 [dependencies]
 moirai-core = { workspace = true }
-moirai-utils = { workspace = true }
-num_cpus = "1.16"
 mnemosyne = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -32,11 +30,9 @@ loom = { workspace = true }
 # Register the `loom` cfg so the gate stays warning-clean (it is set via
 # `RUSTFLAGS="--cfg loom"`, not a Cargo feature).
 [features]
-default = ["parallel", "mnemosyne-memory"]
-parallel = []
+default = ["mnemosyne"]
 metrics = ["moirai-core/metrics"]
 mnemosyne = ["dep:mnemosyne", "moirai-core/mnemosyne"]
-mnemosyne-memory = ["mnemosyne"]
 
 [lints]
 workspace = true

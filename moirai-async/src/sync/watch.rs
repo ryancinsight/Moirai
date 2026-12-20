@@ -204,9 +204,8 @@ impl<T> Clone for WatchReceiver<T> {
 
 impl<T> Drop for WatchReceiver<T> {
     fn drop(&mut self) {
-        if let Ok(mut state) = self.state.lock() {
-            state.subscribers.remove(self.id);
-        }
+        let mut state = lock_state(&self.state);
+        state.subscribers.remove(self.id);
     }
 }
 
@@ -222,10 +221,9 @@ impl<'a, T: Clone> Future for WatchChanged<'a, T> {
         let receiver = &mut *self.receiver;
         let mut state = lock_state(&receiver.state);
 
-        if state.closed {
-            return Poll::Ready(Err(WatchError::Closed));
-        }
-
+        // Check for an unobserved version before reporting closure so a final
+        // send followed by sender drop is delivered (matching `has_changed()`).
+        // A panicking `send_modify` sets `closed` without bumping `version`.
         let current_version = state.version;
         if current_version > receiver.version {
             receiver.version = current_version;
@@ -233,6 +231,10 @@ impl<'a, T: Clone> Future for WatchChanged<'a, T> {
                 subscriber.cursor = current_version;
             }
             return Poll::Ready(Ok(()));
+        }
+
+        if state.closed {
+            return Poll::Ready(Err(WatchError::Closed));
         }
 
         if let Some(subscriber) = state.subscribers.get_mut(receiver.id) {
@@ -312,8 +314,40 @@ mod tests {
         );
         drop(changed);
         drop(receiver);
+        assert_eq!(sender.receiver_count(), 0);
 
         // Dropping the sender on poisoned state must be clean.
         drop(sender);
+    }
+
+    #[test]
+    fn changed_delivers_final_update_before_closed() {
+        let (tx, mut rx) = Watch::new(0_u32);
+        tx.send(1).expect("send succeeds");
+        drop(tx);
+        let mut ctx = Context::from_waker(std::task::Waker::noop());
+        let mut fut = rx.changed();
+        assert_eq!(Pin::new(&mut fut).poll(&mut ctx), Poll::Ready(Ok(())));
+        drop(fut);
+        assert_eq!(rx.borrow(), 1);
+        assert!(!rx.has_changed());
+        let mut fut = rx.changed();
+        assert_eq!(
+            Pin::new(&mut fut).poll(&mut ctx),
+            Poll::Ready(Err(WatchError::Closed))
+        );
+    }
+
+    #[test]
+    fn changed_returns_closed_without_unobserved_update() {
+        let (tx, mut rx) = Watch::new(0_u32);
+        drop(tx);
+        assert!(!rx.has_changed());
+        let mut ctx = Context::from_waker(std::task::Waker::noop());
+        let mut fut = rx.changed();
+        assert_eq!(
+            Pin::new(&mut fut).poll(&mut ctx),
+            Poll::Ready(Err(WatchError::Closed))
+        );
     }
 }

@@ -28,7 +28,7 @@ pub use fallible::TryStreamItem;
 pub use indexed::IndexedParallelIterator;
 pub use sorting::ParallelSliceMut;
 pub use sources::{
-    RangeParIter, RefVecParIter, SequentialAdapter, SequentialIterAdapter, VecParIter,
+    RangeParIter, RangeStep, RefVecParIter, SequentialAdapter, SequentialIterAdapter, VecParIter,
     VecRefParIter,
 };
 pub use split::Either;

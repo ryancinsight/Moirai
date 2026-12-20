@@ -46,7 +46,7 @@ fn async_public_handle_path_uses_inline_future_state() {
         .expect("async future state must remain present");
     let async_state = &source[async_state_start..];
     let async_state_end = async_state
-        .find("\n}\n\n// Safety: `state` serializes")
+        .find("\n}\n\n// SAFETY: `state` serializes")
         .expect("async future state must retain its safety contract");
     let async_state = &async_state[..async_state_end];
     let lifecycle_field = async_state

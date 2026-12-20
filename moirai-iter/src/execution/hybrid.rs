@@ -1,10 +1,5 @@
 //! Hybrid execution context.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -174,7 +169,10 @@ impl HybridContext {
 
     /// Choose execution strategy based on workload characteristics
     pub fn choose_strategy(&self, item_count: usize) -> ExecutionStrategy {
-        let history = self.performance_history.lock().unwrap();
+        let history = self
+            .performance_history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         history.recommend_strategy(item_count, &self.config)
     }
 

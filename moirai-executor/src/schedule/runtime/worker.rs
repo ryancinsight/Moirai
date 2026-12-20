@@ -24,6 +24,7 @@ use super::types::BoundedContendedWake;
 
 pub(super) const WORKER_IDLE_SPIN_ATTEMPTS: usize = 256;
 pub(super) const JOIN_FAST_SPIN_ATTEMPTS: usize = WORKER_IDLE_SPIN_ATTEMPTS;
+pub(super) const MAX_LIFO_POLLS: u8 = 3;
 
 /// Join every worker except the thread currently executing shutdown.
 ///
@@ -65,8 +66,9 @@ pub(super) fn worker_loop<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT
         }
     }
 
+    let mut lifo_polls = 0u8;
     loop {
-        if let Some(job) = next_job(&inner, worker_id, &mut owner) {
+        if let Some(job) = next_job(&inner, worker_id, &mut owner, &mut lifo_polls) {
             execute_job(&inner, worker_id, job);
             continue;
         }
@@ -140,26 +142,49 @@ pub(super) fn next_job<const BLOCKING_QUEUE_CAPACITY: usize>(
     inner: &SchedulerInner<BLOCKING_QUEUE_CAPACITY>,
     worker_id: usize,
     owner: &mut WorkerQueueOwner,
+    lifo_polls: &mut u8,
 ) -> Option<ScheduledJob> {
     let local = &inner.workers[worker_id];
-    local
-        .lifo_slot
-        .pop()
-        .or_else(|| owner.pop_local())
+    if *lifo_polls < MAX_LIFO_POLLS
+        && let Some(job) = local.lifo_slot.pop()
+    {
+        *lifo_polls += 1;
+        return Some(job);
+    }
+    *lifo_polls = 0;
+    owner
+        .pop_local()
         .or_else(|| steal_job(inner, worker_id, owner))
+        .or_else(|| {
+            let job = local.lifo_slot.pop()?;
+            *lifo_polls = 1;
+            Some(job)
+        })
 }
 
 /// Obtain runnable work using only shared top-side capabilities.
 pub(super) fn next_shared_job<const BLOCKING_QUEUE_CAPACITY: usize>(
     inner: &SchedulerInner<BLOCKING_QUEUE_CAPACITY>,
     worker_id: usize,
+    lifo_polls: &mut u8,
 ) -> Option<ScheduledJob> {
     let local = &inner.workers[worker_id];
+    if *lifo_polls < MAX_LIFO_POLLS
+        && let Some(job) = local.lifo_slot.pop()
+    {
+        *lifo_polls += 1;
+        return Some(job);
+    }
+    *lifo_polls = 0;
     local
-        .lifo_slot
-        .pop()
-        .or_else(|| local.queues.steal_one())
+        .queues
+        .steal_one()
         .or_else(|| steal_shared_job(inner, worker_id))
+        .or_else(|| {
+            let job = local.lifo_slot.pop()?;
+            *lifo_polls = 1;
+            Some(job)
+        })
 }
 
 fn steal_job<const BLOCKING_QUEUE_CAPACITY: usize>(

@@ -88,6 +88,7 @@ const _: () = {
 };
 
 #[link(name = "kernel32")]
+// SAFETY: kernel32 symbol signatures match the Windows SDK system ABI.
 unsafe extern "system" {
     pub(super) fn QueryInformationJobObject(
         job: *mut c_void,

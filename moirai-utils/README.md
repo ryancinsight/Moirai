@@ -11,7 +11,6 @@ concurrency library, organized by domain:
 - `atomic` — `AtomicCounter` for lock-free counting.
 - `queue` — `LockFreeQueue`.
 - `memory` — `prefetch_read` / `prefetch_write`.
-- `simd` — `SimdScalar` / `SimdReal` and `has_native_vector_path`.
 
 ```toml
 [dependencies]

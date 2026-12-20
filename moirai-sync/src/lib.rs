@@ -4,8 +4,6 @@
 //! beyond the standard library, following YAGNI and DRY principles.
 
 #![deny(missing_docs)]
-#![allow(clippy::new_without_default)]
-#![allow(clippy::manual_hash_one)]
 
 /// Synchronization primitives: sharded maps and pools, spin locks,
 /// futex-backed mutexes, and completion barriers.
@@ -24,6 +22,7 @@ pub use moirai_core::pool::LockFreeStack;
 
 // Re-export sync submodule items directly at crate root
 pub use self::sync::{
-    ConcurrentHashMap, FutexMutex, FutexMutexGuard, SegmentPoisoned, ShardedResourcePool,
-    SizeBounded, SpinLock, SpinLockGuard, WaitGroup,
+    AdaptiveBackoff, AdaptiveBackoffState, BackoffPolicy, ConcurrentHashMap, FutexMutex,
+    FutexMutexGuard, SegmentPoisoned, ShardedResourcePool, SizeBounded, SpinLock, SpinLockGuard,
+    SpinOnlyBackoff, WaitGroup,
 };

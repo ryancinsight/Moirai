@@ -1,6 +1,6 @@
 [package]
 name = "moirai-tls"
-version = "0.12.2"
+version = "1.0.0-rc.1"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -13,10 +13,8 @@ description = "Async TLS client for the Moirai runtime: rustls driven over Moira
 keywords = ["tls", "rustls", "async", "moirai", "network"]
 categories = ["network-programming", "cryptography"]
 
-[features]
-default = ["parallel", "mnemosyne-memory"]
-parallel = []
-mnemosyne-memory = []
+# No cargo features: prior phantom features (`parallel`, `mnemosyne-memory`)
+# gated zero cfg sites and were removed.
 
 [dependencies]
 moirai-async = { workspace = true, features = ["futures-io-compat"] }

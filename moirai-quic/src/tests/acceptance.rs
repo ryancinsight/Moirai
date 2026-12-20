@@ -65,6 +65,8 @@ fn upstream_peer_observes_exact_frame_bytes_and_eof() {
     assert!(after.congestion_window_bytes >= u64::from(after.path_mtu));
     assert!(after.round_trip_time > Duration::ZERO);
     assert_eq!(client_connection.alpn(), ALPN);
+    // Admission verifies the negotiated protocol without copying it.
+    assert_eq!(client_connection.alpn().as_ptr(), config.alpn().as_ptr());
     assert_eq!(
         client_connection
             .peer_certificates()
@@ -237,4 +239,103 @@ fn property_messages_preserve_arbitrary_bytes_across_real_udp() {
             },
         )
         .expect("arbitrary payloads preserve exact input bytes");
+}
+
+#[test]
+fn reused_receive_buffer_keeps_capacity_and_exact_message_bytes() {
+    let _trace = trace();
+    let executor = executor();
+    let (server, client) = endpoints(&executor, &config(4096, 1, DEADLINE));
+    let (server_connection, client_connection) = pair(&server, &client);
+    let sizes = [4096_usize, 0, 1, 4095, 17, 4096];
+    let (received, ()) = moirai_executor::block_on(futures::future::join(
+        async {
+            let mut stream = server_connection.accept_stream().await.expect("accept");
+            let mut buffer = Vec::with_capacity(4096);
+            let address = buffer.as_ptr();
+            let mut received = Vec::new();
+            while stream
+                .recv_message_into(&mut buffer)
+                .await
+                .expect("framed receive")
+            {
+                // A buffer sized for the bound is never reallocated.
+                assert_eq!(buffer.as_ptr(), address);
+                assert_eq!(buffer.capacity(), 4096);
+                received.push(buffer.clone());
+            }
+            assert!(buffer.is_empty(), "EOF leaves no stale message bytes");
+            assert!(
+                !stream
+                    .recv_message_into(&mut buffer)
+                    .await
+                    .expect("repeated EOF")
+            );
+            received
+        },
+        async {
+            let mut stream = client_connection.open_stream().await.expect("stream");
+            for size in sizes {
+                stream.send_message(&payload(size)).await.expect("send");
+            }
+            stream.finish_and_wait().await.expect("acknowledged FIN");
+        },
+    ));
+    assert_eq!(
+        received,
+        sizes.iter().map(|&size| payload(size)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn owned_and_borrowed_sends_share_framing_across_window_stalls() {
+    let _trace = trace();
+    let executor = executor();
+    // One frame fills the stream window, so every later message waits for
+    // fresh credit and is accepted in partial writes.
+    let (server, client) = endpoints(&executor, &config(4096, 1, DEADLINE));
+    let (server_connection, client_connection) = pair(&server, &client);
+    let sizes = [4096_usize, 0, 4096, 1, 4095, 4096, 17];
+    let (received, ()) = moirai_executor::block_on(futures::future::join(
+        async {
+            let mut stream = server_connection.accept_stream().await.expect("accept");
+            let mut buffer = Vec::new();
+            let mut received = Vec::new();
+            while stream
+                .recv_message_into(&mut buffer)
+                .await
+                .expect("framed receive")
+            {
+                received.push(buffer.clone());
+            }
+            received
+        },
+        async {
+            let mut stream = client_connection.open_stream().await.expect("stream");
+            assert!(matches!(
+                stream.send_message_owned(payload(4097)).await,
+                Err(QuicError::MessageTooLarge {
+                    size: 4097,
+                    limit: 4096
+                })
+            ));
+            for (index, size) in sizes.into_iter().enumerate() {
+                if index % 2 == 0 {
+                    stream.send_message_owned(payload(size)).await
+                } else {
+                    stream.send_message(&payload(size)).await
+                }
+                .expect("framed send");
+            }
+            stream.finish_and_wait().await.expect("acknowledged FIN");
+            assert!(matches!(
+                stream.send_message_owned(Vec::new()).await,
+                Err(QuicError::Closed)
+            ));
+        },
+    ));
+    assert_eq!(
+        received,
+        sizes.iter().map(|&size| payload(size)).collect::<Vec<_>>()
+    );
 }

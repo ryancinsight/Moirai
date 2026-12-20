@@ -1,13 +1,8 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
-use crate::sync::wait_queue::{WaitQueue, WaiterPoll};
+use crate::sync::wait_queue::{DeregisterOutcome, WaitQueue, WaiterPoll};
 
 use super::mutex::{Mutex, MutexGuard};
 
@@ -42,7 +37,10 @@ impl Condvar {
         // after the guard is dropped will see this waiter (or will have already
         // seen it and set Granted, which poll_waiter returns immediately).
         let id = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.waiters.register(noop_waker())
         };
         drop(guard);
@@ -78,7 +76,10 @@ impl Condvar {
     /// discipline as `notify_all` below and `hybrid::notify`.
     pub fn notify_one(&self) {
         let waker = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.waiters.grant_oldest(())
         };
         if let Some(waker) = waker {
@@ -88,7 +89,10 @@ impl Condvar {
 
     /// Wake every current waiter.
     pub fn notify_all(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let wakers = state.waiters.grant_all(());
         drop(state);
         for waker in wakers {
@@ -112,7 +116,11 @@ impl<'a> Future for CondvarNotifyFuture<'a> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self.condvar.state.lock().unwrap();
+        let mut state = self
+            .condvar
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if let Some(id) = self.id {
             match state.waiters.poll_waiter(id, cx.waker()) {
@@ -121,7 +129,7 @@ impl<'a> Future for CondvarNotifyFuture<'a> {
                     return Poll::Ready(());
                 }
                 WaiterPoll::Pending => return Poll::Pending,
-                WaiterPoll::NotRegistered => {}
+                WaiterPoll::NotRegistered => self.id = None,
             }
         }
 
@@ -135,10 +143,16 @@ impl<'a> Future for CondvarNotifyFuture<'a> {
 
 impl<'a> Drop for CondvarNotifyFuture<'a> {
     fn drop(&mut self) {
-        if let Some(id) = self.id
+        let waker = if let Some(id) = self.id
             && let Ok(mut state) = self.condvar.state.lock()
+            && let DeregisterOutcome::Forwarded(waker) = state.waiters.deregister_and_forward(id)
         {
-            state.waiters.deregister(id);
+            Some(waker)
+        } else {
+            None
+        };
+        if let Some(waker) = waker {
+            waker.wake();
         }
     }
 }
@@ -157,5 +171,29 @@ mod tests {
     fn test_condvar_notify_all() {
         let cv = Condvar::new();
         cv.notify_all();
+    }
+
+    #[test]
+    fn dropping_granted_waiter_forwards_notify_one() {
+        let m = Mutex::new(false);
+        let cv = Condvar::new();
+        let mut cx = Context::from_waker(Waker::noop());
+        let (wakes, waker) = crate::sync::wait_queue::counting_waker();
+        let mut b_cx = Context::from_waker(&waker);
+        let mut a = Box::pin(async {
+            let g = m.lock().await;
+            cv.wait(g).await;
+        });
+        let mut b = Box::pin(async {
+            let g = m.lock().await;
+            let _g = cv.wait_while(g, |ready| !*ready).await;
+        });
+        assert!(a.as_mut().poll(&mut cx).is_pending());
+        assert!(b.as_mut().poll(&mut b_cx).is_pending());
+        *m.try_lock().expect("unlocked") = true;
+        cv.notify_one();
+        drop(a);
+        assert_eq!(wakes.load(std::sync::atomic::Ordering::Acquire), 1);
+        assert!(b.as_mut().poll(&mut b_cx).is_ready());
     }
 }

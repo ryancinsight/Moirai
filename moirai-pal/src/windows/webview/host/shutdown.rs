@@ -84,6 +84,7 @@ impl WebViewHost {
             remove_message(webview, &mut self.callbacks.message, &mut first_error);
         }
         if let Some(controller) = self.controller.take()
+            // SAFETY: STA owner-thread call; `controller` is an owned COM refcount closed once on shutdown.
             && let Err(error) = unsafe { controller.Close() }.map_err(windows_error)
         {
             first_error.get_or_insert(error);

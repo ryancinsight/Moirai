@@ -1226,7 +1226,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "aequitas",
  "criterion",
@@ -1237,9 +1237,7 @@ dependencies = [
  "mnemosyne-memory",
  "moirai-async-macros",
  "moirai-core",
- "moirai-executor",
  "moirai-pal",
- "moirai-transport",
  "moirai-utils",
  "proptest",
  "socket2",
@@ -1253,7 +1251,6 @@ dependencies = [
 name = "moirai-async-macros"
 version = "0.12.0"
 dependencies = [
- "proc-macro2",
  "quote",
  "syn 2.0.119",
 ]
@@ -1287,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -1324,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "loom",
@@ -1340,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-gpu"
-version = "0.12.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "mnemosyne-memory-core",
@@ -1349,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.12.6"
+version = "1.0.0-rc.1"
 dependencies = [
  "http",
  "httparse",
@@ -1363,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-iter"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "futures",
@@ -1374,30 +1371,25 @@ dependencies = [
  "moirai-async",
  "moirai-core",
  "moirai-executor",
- "moirai-scheduler",
  "moirai-stream",
  "moirai-utils",
- "num_cpus",
  "pin-project-lite",
  "proptest",
- "themis-topology",
  "tracing",
  "tracing-subscriber",
 ]
 
 [[package]]
 name = "moirai-metrics"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
- "moirai-core",
- "moirai-utils",
  "proptest",
 ]
 
 [[package]]
 name = "moirai-pal"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -1427,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-parallel"
-version = "0.12.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "melinoe",
@@ -1435,7 +1427,6 @@ dependencies = [
  "moirai-executor",
  "proptest",
  "rayon",
- "themis-topology",
 ]
 
 [[package]]
@@ -1448,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-quic"
-version = "0.13.0"
+version = "0.12.0"
 dependencies = [
  "futures",
  "moirai-async",
@@ -1466,7 +1457,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-runtime"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "fastrand",
@@ -1494,14 +1485,12 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "loom",
  "mnemosyne-memory",
  "moirai-core",
- "moirai-utils",
- "num_cpus",
  "proptest",
  "static_assertions",
 ]
@@ -1519,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-sync"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "libc",
@@ -1543,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-tls"
-version = "0.12.2"
+version = "1.0.0-rc.1"
 dependencies = [
  "futures-rustls",
  "moirai-async",
@@ -1555,15 +1544,13 @@ dependencies = [
 
 [[package]]
 name = "moirai-transport"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bytemuck",
  "criterion",
  "libc",
  "moirai-core",
  "moirai-executor",
- "moirai-scheduler",
- "moirai-utils",
  "proptest",
  "tracing",
  "tracing-subscriber",
@@ -1571,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-utils"
-version = "0.12.1"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "proptest",

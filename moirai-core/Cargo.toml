@@ -1,6 +1,6 @@
 [package]
 name = "moirai-core"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -14,7 +14,7 @@ rust-version.workspace = true
 description = "Core abstractions and traits for the Moirai concurrency library"
 
 [dependencies]
-moirai-utils = { workspace = true, features = ["std"] }
+moirai-utils = { workspace = true, default-features = false }
 mnemosyne = { workspace = true, optional = true }
 themis = { workspace = true, optional = true }
 # Pod bound for shared-memory IPC payloads (any-bit-pattern validity across the
@@ -38,15 +38,13 @@ proptest = { workspace = true }
 loom = { workspace = true }
 
 [features]
-default = ["std", "parallel", "mnemosyne-memory"]
+default = ["std", "mnemosyne"]
 no-std = []
-std = ["dep:themis"]
-parallel = []
+std = ["dep:themis", "moirai-utils/std"]
 metrics = []
 coroutine = ["std"]
 result-diagnostics = ["std"]
 mnemosyne = ["dep:mnemosyne"]
-mnemosyne-memory = ["mnemosyne"]
 
 # Register the `loom` cfg so the -D warnings gate stays clean (it is set via
 # `RUSTFLAGS="--cfg loom"`, not a Cargo feature).

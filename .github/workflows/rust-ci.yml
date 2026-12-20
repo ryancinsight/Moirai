@@ -42,6 +42,7 @@ env:
 jobs:
   workflow-lint:
     name: Workflow analyzers
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     uses: ryancinsight/atlas/.github/workflows/workflow-lint.yml@f019a0e2f51d0f4f0ed90496392a0a160cebce17
     permissions:
       contents: read
@@ -65,18 +66,20 @@ jobs:
   # any package absent from the base inventory (moirai-quic is new here).
   semver:
     name: SemVer gate
-    uses: ryancinsight/atlas/.github/workflows/semver-gate.yml@7d51d14243fab1bc36b681d3ac3250756df26658
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    uses: ryancinsight/atlas/.github/workflows/semver-gate.yml@8a47e50309b770b7e7a89c81fafc1d13039df568
     with:
       # Proc-macro-only targets have no library surface for this checker;
       # the workspace gate still compiles and tests moirai-async-macros.
       package: moirai-async,moirai-core,moirai-crypto,moirai-executor,moirai-gpu,moirai-http,moirai-iter,moirai-metrics,moirai-pal,moirai-parallel,moirai-quic,moirai-scheduler,moirai-sync,moirai-tls,moirai-transport,moirai-utils,moirai-runtime
       rust-toolchain: 1.97.0
-      atlas-ref: 7d51d14243fab1bc36b681d3ac3250756df26658
+      atlas-ref: 8a47e50309b770b7e7a89c81fafc1d13039df568
     permissions:
       contents: read
 
   adr-index:
     name: ADR index is current
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     # atlas owns the one generator (ATLAS-ADR-FORM-NORMALIZATION-2026-09-02); strict: the ADRs carry the canonical heading form and numbering.
     uses: ryancinsight/atlas/.github/workflows/adr-index-guard.yml@191617bffed5f78de9d840fee8755963fccaaa67
     permissions:
@@ -89,7 +92,7 @@ jobs:
   lockfile:
     name: Lockfile integrity
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
-    uses: ryancinsight/atlas/.github/workflows/lockfile-guard.yml@886d85b0e4bea20c8e5ec4b4239e6ba9cdbcf74d
+    uses: ryancinsight/atlas/.github/workflows/lockfile-guard.yml@8a47e50309b770b7e7a89c81fafc1d13039df568
     permissions:
       contents: read
 
@@ -108,6 +111,9 @@ jobs:
 
       - name: Reject tracked ELF core dumps
         run: python3 scripts/check_core_dumps.py
+
+      - name: SAFETY comment ratchet
+        run: python3 scripts/safety_ratchet.py check
 
       - name: Set up Rust 1.97.0
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
@@ -131,6 +137,17 @@ jobs:
 
       - name: Lint workspace
         run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
+
+      - name: Verify production unsafe documentation
+        run: cargo clippy --locked --workspace --all-features --lib --bins --no-deps -- -D clippy::undocumented_unsafe_blocks
+
+      - name: Check no_std core crates
+        run: |
+          cargo check --locked -p moirai-core --no-default-features
+          cargo check --locked -p moirai-core --no-default-features --features no-std
+          cargo check --locked -p moirai-core --no-default-features --features std
+          cargo check --locked -p moirai-core --no-default-features --features mnemosyne
+          cargo check --locked -p moirai-utils --no-default-features
 
       - name: Run native iterator and integration tests with default features
         run: cargo nextest run --locked -p moirai-iter -p moirai-tests
@@ -225,7 +242,7 @@ jobs:
         run: >-
           cargo nextest run --locked
           -p moirai-core --test loom_mpmc_waiter --test loom_spsc_ring
-          -p moirai-async --test loom_wake_dedup --test loom_connection_pool
+          -p moirai-async --test loom_async_mutex --test loom_oneshot --test loom_result_slot --test loom_wake_dedup --test loom_connection_pool
           -p moirai-iter --test loom_retained_ready_set
           -p moirai-scheduler
           --test loom_chase_lev
@@ -233,6 +250,7 @@ jobs:
           --test loom_chase_lev_resize_gate
           --test loom_chase_lev_slot_claim
           -p moirai-executor
+          --test loom_async_future_state
           --test loom_wake_handshake
           --test loom_join_quiescence
           --test loom_scope_completion
@@ -589,6 +607,73 @@ jobs:
           cargo miri test --locked -p moirai-async --lib --
           timer:: -Zunstable-options --report-time --test-threads=1
 
+  # PR- and push-gated stacked-borrows Miri gate covering four foundation
+  # crate slices (236/236 tests in 257s locally: moirai-utils 30s,
+  # moirai-scheduler 32s, moirai-core --skip ipc:: 164s, moirai-iter subset
+  # 31s). The full 4-cell stacked-borrows/tree-borrows matrix (executor + full
+  # foundation) remains in the `miri` job on schedule and workflow_dispatch.
+  miri-pr:
+    name: Miri PR gate (stacked-borrows)
+    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-08-01
+      MIRIFLAGS: -Zmiri-seed=1 -Zmiri-disable-isolation
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pinned nightly Rust with Miri
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: nightly-2026-08-01
+          components: miri, rust-src
+
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc # v2.9.1
+        with:
+          cache-on-failure: false
+          cache-directories: ~/.cache/miri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Assert the Miri toolchain
+        run: |
+          rustc_ver="$(rustc --version)"
+          echo "$rustc_ver"
+          cargo miri --version
+          case "$rustc_ver" in
+            *nightly*) ;;
+            *) echo "error: expected nightly rustc for Miri, got: $rustc_ver" >&2; exit 1 ;;
+          esac
+
+      - name: Interpret the utility queue and result-cell tests
+        run: >-
+          cargo miri test --locked -p moirai-utils --lib --
+          -Zunstable-options --report-time --test-threads=1
+
+      - name: Interpret the scheduler deque tests
+        run: >-
+          cargo miri test --locked -p moirai-scheduler --lib --
+          -Zunstable-options --report-time --test-threads=1
+
+      - name: Interpret the core channel, pool, ring, and map output tests
+        run: >-
+          cargo miri test --locked -p moirai-core --lib --
+          --skip ipc::
+          -Zunstable-options --report-time --test-threads=1
+
+      - name: Interpret the iterator slot, adapter, and sorting tests
+        run: >-
+          cargo miri test --locked -p moirai-iter --lib --
+          stream::slots parallel::adapters
+          parallel::sorting::tests::merge_interleaves_two_sorted_runs_stably
+          -Zunstable-options --report-time --test-threads=1
+
   # The one job the branch protection requires. A job that fails in this
   # workflow, or is cancelled, fails this one; a job skipped by its own
   # condition passes, so a draft pull request is failed here on purpose and
@@ -599,7 +684,7 @@ jobs:
   verdict:
     name: Verification result
     if: ${{ always() }}
-    needs: [workflow-lint, semver, adr-index, lockfile, gate, msrv, loom, supply-chain, fuzz, miri, quic]
+    needs: [workflow-lint, semver, adr-index, lockfile, gate, msrv, loom, supply-chain, fuzz, miri, miri-pr, quic]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}
@@ -607,9 +692,10 @@ jobs:
       - name: Require every job to have passed
         env:
           NEEDS: ${{ toJSON(needs) }}
+          EVENT_NAME: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          if [ "$DRAFT" = "true" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$DRAFT" != "false" ]; then
             echo "A draft pull request is not verified: mark it ready to run the gate." >&2
             exit 1
           fi

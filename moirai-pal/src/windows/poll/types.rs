@@ -87,10 +87,11 @@ impl Drop for PollSnapshot<'_> {
     }
 }
 
-// SAFETY: all shared state is behind the `registrations` and `poll_buffer` `Mutex`es;
+// SAFETY: all shared state is behind the `registrations`, `poll_buffer`, and `lease_buffer` `Mutex`es;
 // the `wake` `UdpSocket` supports concurrent `send_to` (any thread) and `recv`
 // (the poll thread), which winsock permits for UDP.
 unsafe impl Send for WsaPollReactor {}
+// SAFETY: see above; shared state is mutex-guarded and Winsock permits concurrent UDP `send_to`/`recv`.
 unsafe impl Sync for WsaPollReactor {}
 
 pub(super) fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

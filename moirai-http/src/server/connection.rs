@@ -66,6 +66,12 @@ async fn read_request_inner<S: AsyncRead + Unpin>(
     if head.version() != "HTTP/1.1" {
         return Err(invalid_data("HTTP server requires HTTP/1.1"));
     }
+    if !matches!(head.header("host"), Some(h) if !h.is_empty() && !h.bytes().any(|b| b.is_ascii_whitespace()))
+    {
+        return Err(invalid_data(
+            "HTTP/1.1 request requires a non-empty Host header",
+        ));
+    }
     let body_length = request_body_length(&head, config.max_body_bytes)?;
     let remaining = body_length
         .checked_sub(body.len())
@@ -179,9 +185,8 @@ fn request_body_length(
     let Some(value) = head.header("content-length") else {
         return Ok(0);
     };
-    let length = value
-        .parse::<usize>()
-        .map_err(|_| invalid_data("HTTP Content-Length is not a decimal byte count"))?;
+    let length = crate::wire::parse_content_length(value)
+        .ok_or_else(|| invalid_data("HTTP Content-Length is not a decimal byte count"))?;
     if length > max_body_bytes {
         return Err(invalid_data(
             "HTTP request body exceeds configured byte bound",
@@ -224,7 +229,7 @@ mod tests {
     fn prefetched_and_fragmented_request_body_share_one_output() {
         let bytes: Vec<_> = (0..32_768u32).map(|x| x.to_le_bytes()[0]).collect();
         let mut wire = format!(
-            "POST /upload HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            "POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
             bytes.len()
         )
         .into_bytes();
@@ -246,11 +251,12 @@ mod tests {
     fn incomplete_and_excess_prefetched_body_are_rejected() {
         for (wire, expected) in [
             (
-                b"POST / HTTP/1.1\r\nContent-Length: 1048576\r\n\r\na".as_slice(),
+                b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048576\r\n\r\na"
+                    .as_slice(),
                 io::ErrorKind::UnexpectedEof,
             ),
             (
-                b"POST / HTTP/1.1\r\nContent-Length: 1\r\n\r\nab",
+                b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\nab",
                 io::ErrorKind::InvalidData,
             ),
         ] {
@@ -261,6 +267,28 @@ mod tests {
             let err = moirai::block_on(read_request_inner(&mut Reader(wire), &config))
                 .expect_err("body framing must fail");
             assert_eq!(err.kind(), expected);
+        }
+    }
+
+    #[test]
+    fn strict_content_length_and_host_are_enforced() {
+        let config = ServerConfig::default();
+        let leading_zero = b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 05\r\n\r\nhello";
+        let ok = moirai::block_on(read_request_inner(&mut Reader(leading_zero), &config))
+            .expect("leading zero digits are valid per RFC 9110 §8.6");
+        assert_eq!(ok.body(), b"hello");
+        for bad in [
+            b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: +5\r\n\r\nhello".as_slice(),
+            b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: -0\r\n\r\n",
+            b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: \r\n\r\n",
+            b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 18446744073709551616\r\n\r\n",
+            b"GET / HTTP/1.1\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: \r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: bad host\r\n\r\n",
+        ] {
+            let err = moirai::block_on(read_request_inner(&mut Reader(bad), &config))
+                .expect_err("invalid Content-Length or Host must be rejected");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         }
     }
 }

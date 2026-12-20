@@ -2,7 +2,11 @@
 fn sorting_slice_extension_is_value_semantic_and_benchmarked() {
     let audit = read_benchmark("../docs/rayon_adapter_surface_audit.md");
     let comparison_report = read_benchmark("../docs/moirai_rayon_tokio_comparison.md");
-    let sorting_source = read_benchmark("../moirai-iter/src/parallel/sorting.rs");
+    let sorting_source = format!(
+        "{}\n{}",
+        read_benchmark("../moirai-iter/src/parallel/sorting.rs"),
+        read_benchmark("../moirai-iter/src/parallel/sorting/tests.rs")
+    );
     let parallel_root = read_benchmark("../moirai-iter/src/parallel.rs");
     let lib_root = read_benchmark("../moirai-iter/src/lib.rs");
     let sorting_benchmark = read_benchmark("benches/sorting_comparison.rs");

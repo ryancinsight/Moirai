@@ -45,10 +45,14 @@ pub(super) trait ChunkShards {
     /// Element count of the first buffer.
     fn len(&self) -> usize;
 
+    /// Assert that every buffer has the same length as the first buffer,
+    /// naming `context` in the panic message if any buffer differs.
+    fn validate_equal_lengths(&self, context: &'static str);
+
     /// Chunk indices the pass visits: the minimum over the buffers of
-    /// `len.div_ceil(chunk_size)`. Equal-length buffers make this the first
-    /// buffer's count; the paired form's shorter buffer makes `min` the `zip`
-    /// extent the sequential path has always used.
+    /// `len.div_ceil(chunk_size)`. Equal-length buffers (enforced by
+    /// [`Self::validate_equal_lengths`] before dispatch) make this the first
+    /// buffer's count.
     fn task_count(&self, chunk_size: usize) -> usize;
 
     /// Partition the buffers into `chunk_size`-cell views.
@@ -99,6 +103,21 @@ macro_rules! chunk_shards {
             }
 
             #[inline]
+            fn validate_equal_lengths(&self, context: &'static str) {
+                let expected = self.$first_field.len();
+                let _ = (expected, context);
+                $(
+                    assert_eq!(
+                        self.$field.len(),
+                        expected,
+                        "{context}: buffer `{}` has length {}, expected {expected}",
+                        stringify!($field),
+                        self.$field.len(),
+                    );
+                )*
+            }
+
+            #[inline]
             fn task_count(&self, chunk_size: usize) -> usize {
                 [self.$first_field.len() $(, self.$field.len())*]
                     .into_iter()
@@ -133,7 +152,10 @@ macro_rules! chunk_shards {
                     // bounds for every view because it is below `task_count`.
                     unsafe { $first_field.get_unchecked_chunk(index) }.into_mut_slice()
                     $(
-                        , unsafe { $field.get_unchecked_chunk(index) }.into_mut_slice()
+                        , {
+                            // SAFETY: delegated to this method's contract (`index < task_count`).
+                            unsafe { $field.get_unchecked_chunk(index) }.into_mut_slice()
+                        }
                     )*
                     ,
                 )
@@ -158,6 +180,22 @@ impl<'buffer, T: Send, const N: usize> ChunkShards for BufferArray<'buffer, T, N
     #[inline]
     fn len(&self) -> usize {
         self.buffers.first().map_or(0, |buffer| buffer.len())
+    }
+
+    #[inline]
+    fn validate_equal_lengths(&self, context: &'static str) {
+        let Some(first) = self.buffers.first() else {
+            return;
+        };
+        let expected = first.len();
+        for (buffer_index, buffer) in self.buffers.iter().enumerate().skip(1) {
+            assert_eq!(
+                buffer.len(),
+                expected,
+                "{context}: buffer {buffer_index} has length {}, expected {expected}",
+                buffer.len(),
+            );
+        }
     }
 
     #[inline]
@@ -197,8 +235,13 @@ where
     B: ChunkShards,
     F: Fn(usize, B::Chunk) + Send + Sync,
 {
+    buffers.validate_equal_lengths(context);
+    assert!(
+        chunk_size > 0,
+        "{context}: chunk_size must be greater than zero"
+    );
     let len = buffers.len();
-    if len == 0 || chunk_size == 0 {
+    if len == 0 {
         return;
     }
     let num_chunks = len.div_ceil(chunk_size);

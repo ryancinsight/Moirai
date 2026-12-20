@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Mutex, MutexGuard},
+    sync::{RwLock, RwLockReadGuard, RwLockWriteGuard},
     time::SystemTime,
 };
 
@@ -51,9 +51,9 @@ impl Metrics {
 /// A thread-safe metrics collector.
 #[derive(Debug, Default)]
 pub struct MetricsCollector {
-    counters: Mutex<HashMap<String, Counter>>,
-    gauges: Mutex<HashMap<String, Gauge>>,
-    histograms: Mutex<HashMap<String, Histogram>>,
+    counters: RwLock<HashMap<String, Counter>>,
+    gauges: RwLock<HashMap<String, Gauge>>,
+    histograms: RwLock<HashMap<String, Histogram>>,
 }
 
 impl MetricsCollector {
@@ -61,45 +61,42 @@ impl MetricsCollector {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            counters: Mutex::new(HashMap::new()),
-            gauges: Mutex::new(HashMap::new()),
-            histograms: Mutex::new(HashMap::new()),
+            counters: RwLock::new(HashMap::new()),
+            gauges: RwLock::new(HashMap::new()),
+            histograms: RwLock::new(HashMap::new()),
         }
     }
 
     /// Get or create a counter by name.
     #[must_use]
     pub fn counter(&self, name: &str) -> Counter {
-        let mut counters = lock_map(&self.counters);
-        counters.entry(name.to_owned()).or_default().clone()
+        get_or_create(&self.counters, name)
     }
 
     /// Get or create a gauge by name.
     #[must_use]
     pub fn gauge(&self, name: &str) -> Gauge {
-        let mut gauges = lock_map(&self.gauges);
-        gauges.entry(name.to_owned()).or_default().clone()
+        get_or_create(&self.gauges, name)
     }
 
     /// Get or create a histogram by name.
     #[must_use]
     pub fn histogram(&self, name: &str) -> Histogram {
-        let mut histograms = lock_map(&self.histograms);
-        histograms.entry(name.to_owned()).or_default().clone()
+        get_or_create(&self.histograms, name)
     }
 
     /// Collect all metrics into a value snapshot.
     #[must_use]
     pub fn collect(&self) -> MetricsSnapshot {
-        let counters = lock_map(&self.counters)
+        let counters = read_map(&self.counters)
             .iter()
             .map(|(name, counter)| (name.clone(), counter.get()))
             .collect();
-        let gauges = lock_map(&self.gauges)
+        let gauges = read_map(&self.gauges)
             .iter()
             .map(|(name, gauge)| (name.clone(), gauge.get()))
             .collect();
-        let histograms = lock_map(&self.histograms)
+        let histograms = read_map(&self.histograms)
             .iter()
             .map(|(name, histogram)| (name.clone(), histogram.stats()))
             .collect();
@@ -113,8 +110,24 @@ impl MetricsCollector {
     }
 }
 
-fn lock_map<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
+fn get_or_create<T: Default + Clone>(map: &RwLock<HashMap<String, T>>, name: &str) -> T {
+    if let Some(metric) = read_map(map).get(name) {
+        return metric.clone();
+    }
+    let mut guard = write_map(map);
+    if let Some(metric) = guard.get(name) {
+        return metric.clone();
+    }
+    let metric = T::default();
+    guard.insert(name.to_owned(), metric.clone());
+    metric
+}
+
+fn read_map<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn write_map<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

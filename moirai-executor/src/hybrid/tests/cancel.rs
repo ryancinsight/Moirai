@@ -141,3 +141,135 @@ fn cancel_running_task_is_not_preempted() {
     assert_eq!(executor.task_status(id), Some(TaskStatus::Completed));
     executor.shutdown();
 }
+
+#[test]
+fn cancel_started_pending_async_task_wakes_drops_future_and_resolves_cancelled() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll, Waker};
+
+    struct ParkedFuture {
+        entered: Option<std::sync::mpsc::SyncSender<()>>,
+        polls: Arc<AtomicUsize>,
+        drops: Arc<AtomicUsize>,
+        parked_waker: Arc<std::sync::Mutex<Option<Waker>>>,
+    }
+
+    impl Future for ParkedFuture {
+        type Output = ();
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            self.polls.fetch_add(1, Ordering::Relaxed);
+            *self.parked_waker.lock().unwrap() = Some(cx.waker().clone());
+            if let Some(tx) = self.entered.take() {
+                tx.send(()).unwrap();
+            }
+            Poll::Pending
+        }
+    }
+
+    impl Drop for ParkedFuture {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let executor = HybridExecutor::new(ExecutorConfig {
+        worker_threads: 2,
+        ..ExecutorConfig::default()
+    })
+    .unwrap();
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(0);
+    let polls = Arc::new(AtomicUsize::new(0));
+    let drops = Arc::new(AtomicUsize::new(0));
+    let parked_waker = Arc::new(std::sync::Mutex::new(None));
+
+    let handle = executor
+        .spawn_async(ParkedFuture {
+            entered: Some(entered_tx),
+            polls: Arc::clone(&polls),
+            drops: Arc::clone(&drops),
+            parked_waker: Arc::clone(&parked_waker),
+        })
+        .unwrap();
+    let id = handle.id();
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+
+    executor.cancel_task(id).unwrap();
+    assert_eq!(handle.join(), Some(Err(moirai_core::TaskError::Cancelled)));
+    assert_eq!(executor.task_status(id), Some(TaskStatus::Cancelled));
+    assert_eq!(polls.load(Ordering::Relaxed), 1);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    drop(parked_waker);
+    executor.shutdown();
+}
+
+#[test]
+fn cancel_running_async_task_during_poll_cancels_on_pending_without_repoll() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
+
+    struct CancelMidPoll {
+        entered: Option<std::sync::mpsc::SyncSender<()>>,
+        proceed: Option<std::sync::mpsc::Receiver<()>>,
+        polls: Arc<AtomicUsize>,
+        drops: Arc<AtomicUsize>,
+    }
+
+    impl Future for CancelMidPoll {
+        type Output = ();
+        fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+            self.polls.fetch_add(1, Ordering::Relaxed);
+            if let Some(tx) = self.entered.take() {
+                tx.send(()).unwrap();
+            }
+            if let Some(rx) = self.proceed.take() {
+                rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            }
+            Poll::Pending
+        }
+    }
+
+    impl Drop for CancelMidPoll {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let executor = HybridExecutor::new(ExecutorConfig {
+        worker_threads: 2,
+        ..ExecutorConfig::default()
+    })
+    .unwrap();
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(0);
+    let (proceed_tx, proceed_rx) = std::sync::mpsc::channel();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let drops = Arc::new(AtomicUsize::new(0));
+
+    let handle = executor
+        .spawn_async(CancelMidPoll {
+            entered: Some(entered_tx),
+            proceed: Some(proceed_rx),
+            polls: Arc::clone(&polls),
+            drops: Arc::clone(&drops),
+        })
+        .unwrap();
+    let id = handle.id();
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    executor.cancel_task(id).unwrap();
+    proceed_tx.send(()).unwrap();
+
+    assert_eq!(handle.join(), Some(Err(moirai_core::TaskError::Cancelled)));
+    assert_eq!(executor.task_status(id), Some(TaskStatus::Cancelled));
+    assert_eq!(polls.load(Ordering::Relaxed), 1);
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
+    executor.shutdown();
+}

@@ -3,10 +3,12 @@
 
 use super::ring::Slot;
 use super::*;
+#[cfg(feature = "std")]
+use core::sync::atomic::AtomicBool;
 use core::{
     mem::size_of,
     num::NonZeroUsize,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 #[cfg(feature = "std")]
@@ -235,4 +237,38 @@ fn test_lock_free_queue_concurrent_mpmc() {
     }
 
     assert_eq!(consumed.load(Ordering::Relaxed), total_items);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn len_and_is_full_never_wrap_under_concurrent_churn() {
+    let queue = Arc::new(LockFreeQueue::<u64>::with_capacity(8));
+    let stop = Arc::new(AtomicBool::new(false));
+    let producer = {
+        let queue = Arc::clone(&queue);
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if queue.try_enqueue(1).is_ok() {
+                    while queue.try_dequeue().is_none() {
+                        std::thread::yield_now();
+                    }
+                }
+            }
+        })
+    };
+
+    let polls = if cfg!(miri) { 2_000 } else { 200_000 };
+    for _ in 0..polls {
+        let len = queue.len();
+        assert!(
+            len < queue.capacity(),
+            "8-slot queue with <=1 item wrapped or reported full: len={len}"
+        );
+        assert!(!queue.is_full(), "8-slot queue with <=1 item reported full");
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    producer.join().expect("producer thread must complete");
+    assert!(queue.is_empty());
 }

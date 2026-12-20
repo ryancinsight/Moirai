@@ -39,6 +39,7 @@ pub(super) struct WindowState {
     pub(super) capture_owned: bool,
     pub(super) capture_release_pending: bool,
     pub(super) overflowed: bool,
+    pub(super) natively_destroyed: bool,
     pub(super) error: Option<io::Error>,
 }
 
@@ -73,6 +74,7 @@ impl WindowState {
             capture_owned: false,
             capture_release_pending: false,
             overflowed: false,
+            natively_destroyed: false,
             error: None,
         })
     }

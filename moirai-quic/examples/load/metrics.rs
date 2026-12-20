@@ -20,10 +20,7 @@ pub(crate) struct Report {
     samples_ns: Vec<u64>,
 }
 
-pub(crate) fn report<const RESPONDER: bool>(
-    plan: Plan,
-    mut result: Exchange,
-) -> ProbeResult<Report> {
+pub(crate) fn report(responder: bool, plan: Plan, mut result: Exchange) -> ProbeResult<Report> {
     let count = u64::from(plan.streams) * u64::from(plan.messages);
     if u64::try_from(result.samples.len())? != count || result.elapsed_ns == 0 {
         return Err(
@@ -37,7 +34,7 @@ pub(crate) fn report<const RESPONDER: bool>(
         u128::from(plan.payload_bytes) * 8 * 1_000_000_000 / u128::from(result.elapsed_ns);
     Ok(Report {
         schema: 1,
-        responder: RESPONDER,
+        responder,
         congestion_policy: match plan.policy {
             moirai_quic::CongestionPolicy::Cubic => "cubic",
             moirai_quic::CongestionPolicy::NewReno => "newreno",
@@ -57,9 +54,9 @@ pub(crate) fn report<const RESPONDER: bool>(
 }
 
 fn percentile(sorted: &[u64], percent: usize) -> u64 {
-    // Quotient/remainder form avoids multiplying the complete length by 100.
-    let rank = sorted.len() / 100 * percent + (sorted.len() % 100 * percent).div_ceil(100);
-    sorted[rank - 1]
+    let rank = super::nearest_rank_index(sorted.len(), percent)
+        .expect("a report always holds at least one sample");
+    sorted[rank]
 }
 
 #[cfg(test)]
@@ -78,7 +75,8 @@ mod tests {
         let samples: Vec<_> = (0..20).rev().map(|index| 3 * index + 2).collect();
         drop(arrange);
         let act = tracing::info_span!("act").entered();
-        let measured = report::<false>(
+        let measured = report(
+            false,
             plan,
             Exchange {
                 connection_setup_ns: 19,

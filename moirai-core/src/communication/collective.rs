@@ -1,8 +1,3 @@
-#![expect(
-    clippy::unwrap_used,
-    reason = "ratchet MOIRAI-UNWRAP-1: pre-existing debt"
-)]
-
 /// CSR-shaped chunked buffer: one contiguous flat allocation plus a
 /// chunk-offset table.
 ///
@@ -125,11 +120,13 @@ impl CollectiveOps {
         }
         let mut offsets = Vec::with_capacity(columns + 1);
         offsets.push(0);
+        let mut total = 0usize;
         for column in 0..columns {
             let count = data.chunks().filter(|chunk| chunk.len() > column).count();
-            offsets.push(offsets.last().unwrap() + count);
+            total += count;
+            offsets.push(total);
         }
-        let mut flat = Vec::with_capacity(*offsets.last().unwrap());
+        let mut flat = Vec::with_capacity(total);
         for column in 0..columns {
             for chunk in data.chunks() {
                 if let Some(item) = chunk.get(column) {

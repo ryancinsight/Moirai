@@ -1,24 +1,36 @@
 //! Scheduled job representation.
 
 use core::{
-    mem::{MaybeUninit, align_of, size_of},
+    marker::PhantomData,
+    mem::{ManuallyDrop, MaybeUninit, align_of, size_of},
     ptr,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-const INLINE_JOB_WORDS: usize = 14;
+const INLINE_JOB_WORDS: usize = 15;
 
 /// Job stored inside worker queues.
 pub(crate) struct ScheduledJob {
     job: InlineJob,
 }
 
-#[repr(C)]
-pub(crate) struct InlineJob {
-    storage: InlineJobStorage,
+struct JobVTable {
     execute: unsafe fn(*mut InlineJobStorage, usize) -> bool,
     drop: unsafe fn(*mut InlineJobStorage),
 }
+
+#[repr(C)]
+pub(crate) struct InlineJob {
+    storage: InlineJobStorage,
+    vtable: &'static JobVTable,
+}
+
+const _: () = {
+    assert!(size_of::<InlineJobStorage>() == INLINE_JOB_WORDS * size_of::<usize>());
+    assert!(size_of::<InlineJob>() == (INLINE_JOB_WORDS + 1) * size_of::<usize>());
+    assert!(size_of::<ScheduledJob>() == size_of::<InlineJob>());
+    assert!(size_of::<Option<ScheduledJob>>() == size_of::<ScheduledJob>());
+};
 
 #[repr(C)]
 struct InlineJobStorage {
@@ -92,70 +104,69 @@ impl ScheduledJob {
         }
     }
 
-    pub(crate) fn execute(mut self, worker_id: usize) -> bool {
+    pub(crate) fn execute(self, worker_id: usize) -> bool {
         self.job.execute(worker_id)
     }
 }
 
+struct InlineVTable<F>(PhantomData<F>);
+impl<F: FnOnce(usize) + Send> InlineVTable<F> {
+    const VTABLE: JobVTable = JobVTable {
+        execute: execute_inline::<F>,
+        drop: drop_inline::<F>,
+    };
+}
+struct ScopedVTable<F, C>(PhantomData<(F, C)>);
+impl<F: FnOnce(usize) + Send, C: FnOnce(bool) + Send> ScopedVTable<F, C> {
+    const INLINE: JobVTable = JobVTable {
+        execute: execute_scoped_inline::<F, C>,
+        drop: drop_inline::<ScopedJob<F, C>>,
+    };
+    const BOXED: JobVTable = JobVTable {
+        execute: execute_boxed_scoped::<F, C>,
+        drop: drop_inline::<Box<ScopedJob<F, C>>>,
+    };
+}
+
 impl InlineJob {
-    fn new<F>(task: F) -> Self
-    where
-        F: FnOnce(usize) + Send,
-    {
-        Self::new_with(task, execute_inline::<F>)
+    fn new<F: FnOnce(usize) + Send>(task: F) -> Self {
+        Self::new_with(task, &InlineVTable::<F>::VTABLE)
     }
 
-    fn new_scoped<F, Complete>(task: F, complete: Complete) -> Self
-    where
-        F: FnOnce(usize) + Send,
-        Complete: FnOnce(bool) + Send,
-    {
+    fn new_scoped<F: FnOnce(usize) + Send, Complete: FnOnce(bool) + Send>(
+        task: F,
+        complete: Complete,
+    ) -> Self {
         let scoped = ScopedJob { task, complete };
         if inline_job_fits::<ScopedJob<F, Complete>>() {
-            Self::new_with(scoped, execute_scoped_inline::<F, Complete>)
+            Self::new_with(scoped, &ScopedVTable::<F, Complete>::INLINE)
         } else {
-            Self::new_with(Box::new(scoped), execute_boxed_scoped::<F, Complete>)
+            Self::new_with(Box::new(scoped), &ScopedVTable::<F, Complete>::BOXED)
         }
     }
 
-    fn new_with<F>(task: F, execute: unsafe fn(*mut InlineJobStorage, usize) -> bool) -> Self
-    where
-        F: Send,
-    {
-        // Checked in release too, not just under `debug_assert`: this is a safe
-        // function whose precondition is UB-critical, since an `F` too large for
-        // the storage would be written past it, and a debug-only guard
-        // disappears exactly where the consequence stops being a panic.
-        //
-        // It costs nothing. Both operands are compile-time constants, so for a
-        // type that fits this folds to `assert!(true)` and leaves no code.
-        //
-        // A `const` assertion cannot be used here even though the operands are
-        // constant: `ScheduledJob::new` picks between the inline and boxed forms
-        // at runtime, and the inline branch is still *instantiated* for an
-        // oversized closure it never takes. Asserting at compile time therefore
-        // rejects the boxed path's own callers.
+    fn new_with<F: Send>(task: F, vtable: &'static JobVTable) -> Self {
+        // Checked in release too: UB-critical precondition if `F` exceeds
+        // storage. Both operands are const so this folds away when `F` fits;
+        // a `const` assert cannot be used because both branches instantiate.
         assert!(inline_job_fits::<F>());
         let mut job = Self {
             storage: InlineJobStorage::new(),
-            execute,
-            drop: drop_inline::<F>,
+            vtable,
         };
-
-        // Safety: `inline_job_fits` proves size and alignment fit the storage.
-        unsafe {
-            job.storage.as_mut_ptr::<F>().write(task);
-        }
-
+        // SAFETY: `inline_job_fits` proves size and alignment fit the storage.
+        unsafe { job.storage.as_mut_ptr::<F>().write(task) };
         job
     }
 
-    fn execute(&mut self, worker_id: usize) -> bool {
-        self.drop = drop_consumed;
-        // Safety: `InlineJob::new` initialized storage as the same `F` used to
-        // create this function pointer. Replacing `drop` before execution
-        // prevents a second drop after `execute_inline` moves the closure out.
-        unsafe { (self.execute)(&mut self.storage, worker_id) }
+    fn execute(self, worker_id: usize) -> bool {
+        let mut this = ManuallyDrop::new(self);
+        let execute = this.vtable.execute;
+        // SAFETY: `InlineJob::new_with` initialized `storage` as the exact
+        // type matching `vtable.execute`. `ManuallyDrop` suppresses
+        // `InlineJob::drop` both on normal return and if a scoped
+        // completion callback unwinds after `storage` has been moved out.
+        unsafe { execute(&mut this.storage, worker_id) }
     }
 }
 
@@ -163,10 +174,11 @@ impl Drop for InlineJob {
     fn drop(&mut self) {
         // Lifecycle-token cleanup may notify arbitrary waiter code. Keep that
         // callback inside the job boundary's guarded panic disposal path.
+        let drop_fn = self.vtable.drop;
         run_caught(|| {
-            // Safety: storage contains the initialized closure until `execute`
-            // swaps this function pointer to `drop_consumed`.
-            unsafe { (self.drop)(&mut self.storage) };
+            // SAFETY: `execute` consumes `self` via `ManuallyDrop`, so `drop`
+            // runs only when the job was never executed.
+            unsafe { drop_fn(&mut self.storage) };
         });
     }
 }
@@ -216,7 +228,7 @@ unsafe fn execute_inline<F>(storage: *mut InlineJobStorage, worker_id: usize) ->
 where
     F: FnOnce(usize) + Send,
 {
-    // Safety: `InlineJob::new` initialized this storage as `F`; execute reads
+    // SAFETY: `InlineJob::new` initialized this storage as `F`; execute reads
     // it exactly once before marking the inline job consumed.
     let task = unsafe { ptr::read((*storage).as_mut_ptr::<F>()) };
     run_caught(|| task(worker_id))
@@ -230,10 +242,11 @@ where
     F: FnOnce(usize) + Send,
     Complete: FnOnce(bool) + Send,
 {
-    // SAFETY: `InlineJob::new_scoped` initialized the storage with this exact
-    // scoped wrapper type and execution consumes it once.
-    let ScopedJob { task, complete } =
-        unsafe { ptr::read((*storage).as_mut_ptr::<ScopedJob<F, Complete>>()) };
+    let ScopedJob { task, complete } = {
+        // SAFETY: `InlineJob::new_scoped` initialized the storage with this exact
+        // scoped wrapper type and execution consumes it once.
+        unsafe { ptr::read((*storage).as_mut_ptr::<ScopedJob<F, Complete>>()) }
+    };
     let succeeded = run_scoped_task(task, worker_id);
     complete(succeeded);
     succeeded
@@ -272,13 +285,11 @@ where
 }
 
 unsafe fn drop_inline<F>(storage: *mut InlineJobStorage) {
-    // Safety: called only when the inline job was not consumed.
+    // SAFETY: called only when the inline job was not consumed.
     unsafe {
         ptr::drop_in_place((*storage).as_mut_ptr::<F>());
     }
 }
-
-unsafe fn drop_consumed(_: *mut InlineJobStorage) {}
 
 #[cfg(test)]
 mod scoped_tests;
@@ -369,11 +380,15 @@ mod tests {
         );
         assert_eq!(
             core::mem::size_of::<InlineJob>(),
-            (INLINE_JOB_WORDS + 2) * word_size
+            (INLINE_JOB_WORDS + 1) * word_size
         );
         assert_eq!(
             core::mem::size_of::<ScheduledJob>(),
             core::mem::size_of::<InlineJob>()
+        );
+        assert_eq!(
+            core::mem::size_of::<Option<ScheduledJob>>(),
+            core::mem::size_of::<ScheduledJob>()
         );
         assert_eq!(
             core::mem::align_of::<InlineJob>(),

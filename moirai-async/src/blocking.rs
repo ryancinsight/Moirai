@@ -38,13 +38,14 @@ use std::future::Future;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 
 use moirai_pal::thread::ThreadStartError;
 
-use crate::sync::{Semaphore, SemaphorePermit, oneshot};
+use crate::sync::{Semaphore, SemaphoreAcquire, SemaphorePermit, oneshot};
 
 #[cfg(test)]
 pub(crate) mod job_lifecycle;
@@ -75,6 +76,9 @@ pub(crate) struct BlockingPool {
     admission: Semaphore,
     jobs: SyncSender<Job>,
     queue: Arc<Mutex<Receiver<Job>>>,
+    /// Set once `workers >= workers_bound` so steady-state `ensure_workers`
+    /// avoids locking `self.workers`.
+    workers_ready: AtomicBool,
     /// Workers started so far. A failed spawn is retried by the next
     /// admission, so one failure never disables the pool.
     workers: Mutex<usize>,
@@ -99,21 +103,24 @@ impl BlockingPool {
             admission: Semaphore::new(admissions),
             jobs,
             queue: Arc::new(Mutex::new(queue)),
+            workers_ready: AtomicBool::new(false),
             workers: Mutex::new(0),
             #[cfg(test)]
             hooks: test_hooks::Hooks::new(),
         }
     }
 
-    /// Wait for a slot, starting workers first if any are missing.
+    /// Return a concrete, `Unpin` future that waits for a slot, starting
+    /// workers first if any are missing.
     ///
     /// # Errors
-    /// Returns [`ThreadStartError`] when no worker is running and none can be
-    /// started.
-    pub(crate) async fn admit(&'static self) -> io::Result<Admission> {
-        self.ensure_workers()?;
-        let permit = self.admission.acquire().await;
-        Ok(Admission { pool: self, permit })
+    /// Polling the returned [`AdmitFuture`] yields [`ThreadStartError`] when
+    /// no worker is running and none can be started.
+    pub(crate) fn admit(&'static self) -> AdmitFuture {
+        AdmitFuture {
+            pool: self,
+            state: AdmitState::Init,
+        }
     }
 
     /// Admit, submit `work`, and await its result.
@@ -128,7 +135,17 @@ impl BlockingPool {
         self.admit().await?.submit(abandoned, work)?.await
     }
 
+    #[inline]
     fn ensure_workers(&'static self) -> io::Result<()> {
+        if self.workers_ready.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.ensure_workers_slow()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ensure_workers_slow(&'static self) -> io::Result<()> {
         let mut workers = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
         while *workers < self.workers_bound {
             let spawned = std::thread::Builder::new()
@@ -141,6 +158,9 @@ impl BlockingPool {
                 }
                 Err(_) => break,
             }
+        }
+        if *workers >= self.workers_bound {
+            self.workers_ready.store(true, Ordering::Release);
         }
         Ok(())
     }
@@ -261,5 +281,123 @@ impl BlockingPool {
     /// Admission slots currently free.
     pub(crate) fn free_admissions(&self) -> usize {
         self.admission.available_permits()
+    }
+}
+
+/// Concrete, `Unpin` future returned by [`BlockingPool::admit`].
+///
+/// Storing this inline avoids boxing a trait object on every admission wait.
+pub(crate) struct AdmitFuture {
+    pool: &'static BlockingPool,
+    state: AdmitState,
+}
+
+enum AdmitState {
+    Init,
+    Acquiring(SemaphoreAcquire<'static>),
+    Done,
+}
+
+impl Future for AdmitFuture {
+    type Output = io::Result<Admission>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        loop {
+            match &mut this.state {
+                AdmitState::Init => {
+                    if let Err(error) = this.pool.ensure_workers() {
+                        this.state = AdmitState::Done;
+                        return Poll::Ready(Err(error));
+                    }
+                    this.state = AdmitState::Acquiring(this.pool.admission.acquire());
+                }
+                AdmitState::Acquiring(acquire) => {
+                    let permit = ready!(Pin::new(acquire).poll(cx));
+                    this.state = AdmitState::Done;
+                    return Poll::Ready(Ok(Admission {
+                        pool: this.pool,
+                        permit,
+                    }));
+                }
+                AdmitState::Done => {
+                    panic!("AdmitFuture polled after completion");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AdmitFuture, BlockingPool};
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::LazyLock;
+    use std::sync::atomic::Ordering;
+    use std::task::{Context, Poll, Waker};
+
+    const fn assert_send_sync_unpin<T: Send + Sync + Unpin>() {}
+
+    #[test]
+    fn admit_future_is_send_sync_unpin() {
+        assert_send_sync_unpin::<AdmitFuture>();
+    }
+
+    #[test]
+    fn dropping_unpolled_admit_future_starts_no_workers_or_permits() {
+        static POOL: LazyLock<BlockingPool> =
+            LazyLock::new(|| BlockingPool::new("test-init", 1, 2));
+        let fut = POOL.admit();
+        drop(fut);
+        assert_eq!(POOL.workers(), 0);
+        assert!(!POOL.workers_ready.load(Ordering::Acquire));
+        assert_eq!(POOL.free_admissions(), POOL.admissions());
+    }
+
+    #[test]
+    fn admit_sets_ready_and_handles_pending_drop_and_resume() {
+        static POOL: LazyLock<BlockingPool> =
+            LazyLock::new(|| BlockingPool::new("test-zero", 0, 1));
+        assert!(!POOL.workers_ready.load(Ordering::Acquire));
+        let waker = Waker::noop().clone();
+        let mut cx = Context::from_waker(&waker);
+
+        let mut first = POOL.admit();
+        let Poll::Ready(Ok(admission1)) = Pin::new(&mut first).poll(&mut cx) else {
+            panic!("zero-worker pool with 1 queue slot must admit immediately");
+        };
+        assert!(POOL.workers_ready.load(Ordering::Acquire));
+        assert_eq!(POOL.workers(), 0);
+        assert_eq!(POOL.free_admissions(), 0);
+
+        let mut abandoned = POOL.admit();
+        assert!(Pin::new(&mut abandoned).poll(&mut cx).is_pending());
+        drop(abandoned);
+
+        let mut waiter = POOL.admit();
+        assert!(Pin::new(&mut waiter).poll(&mut cx).is_pending());
+        drop(admission1);
+        let Poll::Ready(Ok(admission2)) = Pin::new(&mut waiter).poll(&mut cx) else {
+            panic!("releasing the held slot must grant the waiting AdmitFuture");
+        };
+        assert_eq!(POOL.free_admissions(), 0);
+        drop(admission2);
+        assert_eq!(POOL.free_admissions(), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "AdmitFuture polled after completion")]
+    fn polling_admit_future_after_completion_panics() {
+        static POOL: LazyLock<BlockingPool> =
+            LazyLock::new(|| BlockingPool::new("test-done", 0, 1));
+        let waker = Waker::noop().clone();
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = POOL.admit();
+        let Poll::Ready(Ok(admission)) = Pin::new(&mut fut).poll(&mut cx) else {
+            panic!("zero-worker pool with 1 queue slot must admit immediately");
+        };
+        drop(admission);
+        let _ = Pin::new(&mut fut).poll(&mut cx);
     }
 }
