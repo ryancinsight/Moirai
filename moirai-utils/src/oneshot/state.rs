@@ -1,9 +1,9 @@
 //! Wait-free single-`AtomicU8` state machine backing `oneshot`.
 
-use std::cell::UnsafeCell;
-use std::mem::MaybeUninit;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::task::{Context, Poll, Waker};
+use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicU8, Ordering};
+use core::task::{Context, Poll, Waker};
 
 const RX_TASK: u8 = 1 << 0;
 const RX_LOCKED: u8 = 1 << 1;
@@ -22,6 +22,23 @@ impl Drop for WakeOnDrop {
     }
 }
 
+struct UnlockGuard<'a> {
+    state: &'a AtomicU8,
+    lock: u8,
+    armed: bool,
+}
+impl Drop for UnlockGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.state.fetch_and(!self.lock, Ordering::Release);
+        }
+    }
+}
+
+/// Shared state backing one `Sender`/`Receiver` pair.
+///
+/// Omits `Drop` intentionally: `value: MaybeUninit<T>` is initialized at most
+/// once and consumed/dropped by the owning half across `send`/`finish_closed`/`close`.
 pub(super) struct Channel<T> {
     state: AtomicU8,
     value: UnsafeCell<MaybeUninit<T>>,
@@ -29,10 +46,18 @@ pub(super) struct Channel<T> {
     tx_waker: UnsafeCell<Option<Waker>>,
 }
 
-// SAFETY: Transfers at most one `T` across Release/Acquire on `state` and
-// serializes `rx_waker`/`tx_waker` via lock and close bits.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(core::mem::size_of::<Channel<u32>>() == 40);
+    assert!(core::mem::size_of::<Channel<u64>>() <= 48);
+};
+
+// SAFETY: At most one `Sender` and one `Receiver` access the channel concurrently.
+// Transfers at most one `T` across Release/Acquire on `state` and serializes
+// `rx_waker`/`tx_waker` via lock and close bits.
 unsafe impl<T: Send> Send for Channel<T> {}
-// SAFETY: Shared references synchronize all cell accesses through `state`.
+// SAFETY: Shared references synchronize all cell accesses through `state` under
+// the unique-half serialization contract above.
 unsafe impl<T: Send> Sync for Channel<T> {}
 
 impl<T> Channel<T> {
@@ -73,16 +98,16 @@ impl<T> Channel<T> {
     }
 
     /// # Safety
-    /// Caller holds `lock` with exclusive access to `slot`.
+    /// Caller holds `lock` with exclusive access to `slot`; `s` has `lock` set.
     unsafe fn unlock(
         &self,
+        mut s: u8,
         slot: &UnsafeCell<Option<Waker>>,
         task: u8,
         lock: u8,
         closed: u8,
         set: u8,
     ) -> Result<u8, u8> {
-        let mut s = self.state.load(Ordering::Relaxed);
         loop {
             if (s & closed) != 0 {
                 // SAFETY: Peer set `closed` while `lock` was held; we reclaim `slot`.
@@ -94,7 +119,7 @@ impl<T> Channel<T> {
             let next = (s & !lock) | set;
             match self
                 .state
-                .compare_exchange_weak(s, next, Ordering::Release, Ordering::Acquire)
+                .compare_exchange_weak(s, next, Ordering::Release, Ordering::Relaxed)
             {
                 Ok(_) => return Ok(next),
                 Err(actual) => s = actual,
@@ -127,7 +152,7 @@ impl<T> Channel<T> {
         task: u8,
         lock: u8,
         closed: u8,
-    ) -> Option<Waker> {
+    ) -> (Option<Waker>, bool) {
         let mut cur = self.state.load(Ordering::Relaxed);
         while (cur & closed) == 0 && (cur & task) != 0 {
             match self.state.compare_exchange_weak(
@@ -140,12 +165,12 @@ impl<T> Channel<T> {
                     // SAFETY: `lock` is held while `closed` was observed clear.
                     let w = unsafe { (*slot.get()).take() };
                     self.state.fetch_and(!(lock | task), Ordering::Release);
-                    return w;
+                    return (w, false);
                 }
                 Err(actual) => cur = actual,
             }
         }
-        None
+        (None, (cur & closed) != 0)
     }
 
     /// # Safety
@@ -163,28 +188,37 @@ impl<T> Channel<T> {
             return Err(cur);
         }
         if (cur & task) != 0 {
-            let _ = self.cas_lock(cur, lock, closed)?;
-            // SAFETY: `lock` is held with `closed` clear; `will_wake` is pure.
+            let locked = self.cas_lock(cur, lock, closed)?;
+            let mut guard = UnlockGuard {
+                state: &self.state,
+                lock,
+                armed: true,
+            };
+            // SAFETY: `lock` is held with `closed` clear; `guard` clears `lock` on unwind.
             let same = unsafe {
                 (*slot.get())
                     .as_ref()
                     .is_some_and(|w| w.will_wake(cx_waker))
             };
+            guard.armed = false;
             // SAFETY: Caller acquired `lock` above.
-            cur = unsafe { self.unlock(slot, task, lock, closed, 0) }?;
+            cur = unsafe { self.unlock(locked | lock, slot, task, lock, closed, 0) }?;
             if same {
                 return Ok(());
             }
         }
         let new_waker = cx_waker.clone();
-        if let Err(s) = self.cas_lock(cur, lock, closed) {
-            drop(new_waker);
-            return Err(s);
-        }
+        let locked = match self.cas_lock(cur, lock, closed) {
+            Ok(s) => s,
+            Err(s) => {
+                drop(new_waker);
+                return Err(s);
+            }
+        };
         // SAFETY: `lock` is held with `closed` clear.
         let prev = unsafe { (*slot.get()).replace(new_waker) };
         // SAFETY: Caller acquired `lock` above; `prev` drops after release.
-        let res = unsafe { self.unlock(slot, task, lock, closed, task) };
+        let res = unsafe { self.unlock(locked | lock, slot, task, lock, closed, task) };
         drop(prev);
         res.map(|_| ())
     }
@@ -204,8 +238,9 @@ impl<T> Channel<T> {
     /// Called at most once by the unique sender before `drop_sender`.
     pub(super) unsafe fn send(&self, value: T) -> Result<(), T> {
         // SAFETY: Unique sender half.
-        let tx_reg = unsafe { self.clear_waker(&self.tx_waker, TX_TASK, TX_LOCKED, RX_CLOSED) };
-        if self.is_closed() {
+        let (tx_reg, closed) =
+            unsafe { self.clear_waker(&self.tx_waker, TX_TASK, TX_LOCKED, RX_CLOSED) };
+        if closed {
             drop(tx_reg);
             return Err(value);
         }
@@ -230,7 +265,8 @@ impl<T> Channel<T> {
     /// Called at most once by the unique sender if `send` was not called.
     pub(super) unsafe fn drop_sender(&self) {
         // SAFETY: Unique sender half.
-        let tx_reg = unsafe { self.clear_waker(&self.tx_waker, TX_TASK, TX_LOCKED, RX_CLOSED) };
+        let (tx_reg, _) =
+            unsafe { self.clear_waker(&self.tx_waker, TX_TASK, TX_LOCKED, RX_CLOSED) };
         let prev = self.state.fetch_or(TX_CLOSED, Ordering::AcqRel);
         let _wake = if (prev & RX_CLOSED) == 0 {
             // SAFETY: `TX_CLOSED` just published with `AcqRel`.
@@ -243,6 +279,7 @@ impl<T> Channel<T> {
 
     /// # Safety
     /// Serialized by `&mut Sender` before `send`/`drop_sender`.
+    #[inline]
     pub(super) unsafe fn poll_closed(&self, cx: &mut Context<'_>) -> Poll<()> {
         // SAFETY: Serialized sender access to `tx_waker`.
         match unsafe {
@@ -255,6 +292,7 @@ impl<T> Channel<T> {
 
     /// # Safety
     /// Serialized by `&mut Receiver` before `close` or another terminal read.
+    #[inline]
     pub(super) unsafe fn poll_recv(&self, cx: &mut Context<'_>) -> Poll<Result<T, ()>> {
         // SAFETY: Serialized receiver access to `rx_waker`.
         match unsafe {
@@ -268,6 +306,7 @@ impl<T> Channel<T> {
 
     /// # Safety
     /// Serialized by `&mut Receiver` before `close` or another terminal read.
+    #[inline]
     pub(super) unsafe fn try_recv(&self) -> Poll<Result<T, ()>> {
         let s = self.state.load(Ordering::Acquire);
         if (s & TX_CLOSED) == 0 {
@@ -281,7 +320,8 @@ impl<T> Channel<T> {
     /// Called at most once by the unique receiver if no terminal read consumed it.
     pub(super) unsafe fn close(&self) {
         // SAFETY: Unique receiver half.
-        let rx_reg = unsafe { self.clear_waker(&self.rx_waker, RX_TASK, RX_LOCKED, TX_CLOSED) };
+        let (rx_reg, _) =
+            unsafe { self.clear_waker(&self.rx_waker, RX_TASK, RX_LOCKED, TX_CLOSED) };
         let prev = self.state.fetch_or(RX_CLOSED, Ordering::AcqRel);
         // SAFETY: Sender saw `RX_CLOSED == 0` when publishing `VALUE_SENT`.
         let discarded =
@@ -293,9 +333,13 @@ impl<T> Channel<T> {
 
     /// # Safety
     /// Serialized by `&mut Receiver` before `close` or a terminal read.
+    #[inline]
     pub(super) unsafe fn clear_rx_waker(&self) {
         // SAFETY: Serialized receiver access to `rx_waker`.
-        drop(unsafe { self.clear_waker(&self.rx_waker, RX_TASK, RX_LOCKED, TX_CLOSED) });
+        drop(unsafe {
+            self.clear_waker(&self.rx_waker, RX_TASK, RX_LOCKED, TX_CLOSED)
+                .0
+        });
     }
 }
 
@@ -369,10 +413,15 @@ mod tests {
                 Arc::clone(&ch),
                 DropCnt(Arc::clone(&drops)),
             );
-            // SAFETY: Threads exclusively own sender and receiver halves respectively.
             std::thread::scope(|s| {
-                s.spawn(move || unsafe { drop(tx.send(p)) });
-                s.spawn(move || unsafe { rx.close() });
+                s.spawn(move || {
+                    // SAFETY: Thread exclusively owns the sender half.
+                    unsafe { drop(tx.send(p)) };
+                });
+                s.spawn(move || {
+                    // SAFETY: Thread exclusively owns the receiver half.
+                    unsafe { rx.close() };
+                });
             });
             assert_eq!(drops.load(Ordering::Relaxed), 1);
             assert!(!ch.has_locked_slot());
