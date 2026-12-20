@@ -15,27 +15,15 @@
 //! - "The Art of Computer Programming, Vol 3: Sorting and Searching" by Knuth
 //! - "Elements of Programming" by Stepanov & McJones (2009)
 
-use std::marker::PhantomData;
+use core::iter::FusedIterator;
 
 mod chunks;
 pub use chunks::{Chunks, ChunksExact, ChunksExactMut, ChunksMut};
 
-/// Iterator over overlapping windows of a slice
-///
-/// This struct is created by the `windows` method on slices.
-///
-/// # Examples
-/// ```
-/// let slice = &[1, 2, 3, 4, 5];
-/// let windows: Vec<_> = slice.windows(3).collect();
-/// assert_eq!(windows, vec![&[1, 2, 3][..], &[2, 3, 4][..], &[3, 4, 5][..]]);
-/// ```
-#[derive(Debug, Clone)]
-pub struct Windows<'a, T> {
-    slice: &'a [T],
-    size: usize,
-    pos: usize,
-}
+/// Iterator over overlapping windows of a slice, delegating to `core::slice::Windows`.
+#[derive(Debug)]
+#[repr(transparent)]
+pub struct Windows<'a, T>(core::slice::Windows<'a, T>);
 
 impl<'a, T> Windows<'a, T> {
     /// Creates a new `Windows` iterator.
@@ -44,111 +32,68 @@ impl<'a, T> Windows<'a, T> {
     /// Panics if `size` is 0.
     #[inline]
     pub fn new(slice: &'a [T], size: usize) -> Self {
-        assert!(size != 0, "window size must be non-zero");
-        Windows {
-            slice,
-            size,
-            pos: 0,
-        }
+        Self(slice.windows(size))
+    }
+}
+
+impl<T> Clone for Windows<'_, T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
     }
 }
 
 impl<'a, T> Iterator for Windows<'a, T> {
     type Item = &'a [T];
-
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.size > self.slice.len() - self.pos {
-            None
-        } else {
-            let window = &self.slice[self.pos..self.pos + self.size];
-            self.pos += 1;
-            Some(window)
-        }
+        self.0.next()
     }
-
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        if self.size > self.slice.len() || self.pos + self.size > self.slice.len() {
-            (0, Some(0))
-        } else {
-            let remaining = self.slice.len() - self.pos - self.size + 1;
-            (remaining, Some(remaining))
-        }
+        self.0.size_hint()
     }
-
     #[inline]
     fn count(self) -> usize {
-        self.size_hint().0
+        self.0.count()
     }
-
     #[inline]
     fn nth(&mut self, n: usize) -> Option<Self::Item> {
-        let new_pos = self.pos.saturating_add(n);
-        if new_pos + self.size > self.slice.len() {
-            self.pos = self.slice.len();
-            None
-        } else {
-            self.pos = new_pos + 1;
-            Some(&self.slice[new_pos..new_pos + self.size])
-        }
+        self.0.nth(n)
     }
-
     #[inline]
     fn last(self) -> Option<Self::Item> {
-        if self.size > self.slice.len() {
-            None
-        } else {
-            Some(&self.slice[self.slice.len() - self.size..])
-        }
+        self.0.last()
+    }
+    #[inline]
+    fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B {
+        self.0.fold(init, f)
     }
 }
 
 impl<'a, T> DoubleEndedIterator for Windows<'a, T> {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
-        if self.size > self.slice.len() - self.pos {
-            None
-        } else {
-            let end = self.slice.len() - self.size;
-            if self.pos <= end {
-                let window = &self.slice[end..end + self.size];
-                self.slice = &self.slice[..end];
-                Some(window)
-            } else {
-                None
-            }
-        }
+        self.0.next_back()
     }
-}
-
-impl<'a, T> ExactSizeIterator for Windows<'a, T> {}
-
-/// Mutable iterator over overlapping windows of a slice
-#[derive(Debug)]
-pub struct WindowsMut<'a, T> {
-    _slice: &'a mut [T],
-    _size: usize,
-    _pos: usize,
-    _phantom: PhantomData<&'a mut T>,
-}
-
-impl<'a, T> WindowsMut<'a, T> {
-    /// Creates a new `WindowsMut` iterator.
-    ///
-    /// # Safety
-    /// This is safe because we ensure windows don't overlap in mutable references
     #[inline]
-    pub fn new(slice: &'a mut [T], size: usize) -> Self {
-        assert!(size != 0, "window size must be non-zero");
-        WindowsMut {
-            _slice: slice,
-            _size: size,
-            _pos: 0,
-            _phantom: PhantomData,
-        }
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        self.0.nth_back(n)
+    }
+    #[inline]
+    fn rfold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, f: F) -> B {
+        self.0.rfold(init, f)
     }
 }
+
+impl<T> ExactSizeIterator for Windows<'_, T> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl<T> FusedIterator for Windows<'_, T> {}
 
 /// Extension trait for slice types to provide window iterators
 pub trait WindowExt<T> {
@@ -202,67 +147,118 @@ impl<T> WindowExtMut<T> for [T] {
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
-    use super::*;
+    use super::{Chunks, ChunksExact, ChunksExactMut, ChunksMut, WindowExt, WindowExtMut, Windows};
 
-    #[test]
-    fn test_windows() {
-        let data = [1, 2, 3, 4, 5];
-        let windows: Vec<_> = data.windows(3).collect();
+    fn assert_slice_parity<I, S>(mut ours: I, mut std_it: S)
+    where
+        I: DoubleEndedIterator + ExactSizeIterator + Clone,
+        S: DoubleEndedIterator<Item = I::Item> + ExactSizeIterator + Clone,
+        I::Item: PartialEq + core::fmt::Debug,
+    {
+        assert_eq!(ours.len(), std_it.len());
+        assert_eq!(ours.size_hint(), std_it.size_hint());
+        assert_eq!(ours.clone().count(), std_it.clone().count());
         assert_eq!(
-            windows,
-            vec![&[1, 2, 3][..], &[2, 3, 4][..], &[3, 4, 5][..]]
+            ours.clone().collect::<Vec<_>>(),
+            std_it.clone().collect::<Vec<_>>()
         );
-    }
-
-    #[test]
-    fn test_chunks() {
-        let data = [1, 2, 3, 4, 5, 6, 7];
-        let chunks: Vec<_> = data.chunks(3).collect();
-        assert_eq!(chunks, vec![&[1, 2, 3][..], &[4, 5, 6][..], &[7][..]]);
-    }
-
-    #[test]
-    fn test_chunks_exact() {
-        let data = [1, 2, 3, 4, 5, 6, 7];
-        let iter = data.chunks_exact(3);
-        let chunks: Vec<_> = iter.clone().collect();
-        assert_eq!(chunks, vec![&[1, 2, 3][..], &[4, 5, 6][..]]);
-        assert_eq!(iter.remainder(), &[7]);
-    }
-
-    #[test]
-    fn test_windows_size_hint() {
-        let data = [1, 2, 3, 4, 5];
-        let windows = data.windows(3);
-        assert_eq!(windows.size_hint(), (3, Some(3)));
-    }
-
-    #[test]
-    fn test_chunks_mut() {
-        let mut data = vec![1, 2, 3, 4, 5, 6];
-        for chunk in data.chunks_mut(2) {
-            chunk[0] *= 10;
+        assert_eq!(
+            ours.clone().rev().collect::<Vec<_>>(),
+            std_it.clone().rev().collect::<Vec<_>>()
+        );
+        assert_eq!(ours.clone().last(), std_it.clone().last());
+        let mut front = true;
+        while let Some(expected) = if front {
+            std_it.next()
+        } else {
+            std_it.next_back()
+        } {
+            let actual = if front { ours.next() } else { ours.next_back() };
+            assert_eq!(actual, Some(expected));
+            assert_eq!(ours.len(), std_it.len());
+            front = !front;
         }
-        assert_eq!(data, vec![10, 2, 30, 4, 50, 6]);
+        assert_eq!(ours.next(), None);
+        assert_eq!(ours.next_back(), None);
+        assert_eq!(ours.last(), None);
+    }
+
+    #[test]
+    fn exhaustive_std_parity_grid() {
+        for len in 0..=9 {
+            let mut data: Vec<usize> = (0..len).collect();
+            for size in 1..=5 {
+                assert_slice_parity(Windows::new(&data, size), data.windows(size));
+                assert_slice_parity(
+                    WindowExt::windows(data.as_slice(), size),
+                    data.windows(size),
+                );
+                assert_slice_parity(Chunks::new(&data, size), data.chunks(size));
+                assert_slice_parity(WindowExt::chunks(data.as_slice(), size), data.chunks(size));
+                let (mut ce, mut sce) = (ChunksExact::new(&data, size), data.chunks_exact(size));
+                assert_slice_parity(ce.clone(), sce.clone());
+                assert_eq!(ce.next_back(), sce.next_back());
+                assert_eq!(ce.remainder(), sce.remainder());
+                for step in [0, 1, 3, usize::MAX] {
+                    assert_eq!(
+                        Windows::new(&data, size).nth(step),
+                        data.windows(size).nth(step)
+                    );
+                    assert_eq!(
+                        Windows::new(&data, size).nth_back(step),
+                        data.windows(size).nth_back(step)
+                    );
+                    assert_eq!(
+                        Chunks::new(&data, size).nth(step),
+                        data.chunks(size).nth(step)
+                    );
+                    assert_eq!(
+                        Chunks::new(&data, size).nth_back(step),
+                        data.chunks(size).nth_back(step)
+                    );
+                    assert_eq!(
+                        ChunksExact::new(&data, size).nth(step),
+                        data.chunks_exact(size).nth(step)
+                    );
+                    assert_eq!(
+                        ChunksExact::new(&data, size).nth_back(step),
+                        data.chunks_exact(size).nth_back(step)
+                    );
+                }
+                let (mut a, mut b) = (data.clone(), data.clone());
+                let (mut cm, mut scm) = (ChunksMut::new(&mut a, size), b.chunks_mut(size));
+                assert_eq!(cm.next(), scm.next());
+                assert_eq!(cm.next_back(), scm.next_back());
+                let (mut c, mut d) = (data.clone(), data.clone());
+                let (mut cem, mut scem) =
+                    (ChunksExactMut::new(&mut c, size), d.chunks_exact_mut(size));
+                assert_eq!(cem.next_back(), scem.next_back());
+                assert_eq!(cem.into_remainder(), scem.into_remainder());
+                let mut e = data.clone();
+                assert_eq!(
+                    WindowExtMut::chunks_mut(e.as_mut_slice(), size).count(),
+                    data.chunks_mut(size).count()
+                );
+                assert_eq!(
+                    WindowExtMut::chunks_exact_mut(e.as_mut_slice(), size).count(),
+                    data.chunks_exact_mut(size).count()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clone_works_without_t_clone_bound() {
+        struct NonClone;
+        let items = [NonClone, NonClone, NonClone];
+        assert_eq!(Windows::new(&items, 2).clone().count(), 2);
+        assert_eq!(Chunks::new(&items, 2).clone().count(), 2);
+        assert_eq!(ChunksExact::new(&items, 2).clone().remainder().len(), 1);
     }
 
     #[test]
     #[should_panic(expected = "window size must be non-zero")]
     fn test_windows_zero_size() {
-        let data = [1, 2, 3];
-        let _ = data.windows(0);
-    }
-
-    #[test]
-    fn test_double_ended_iteration() {
-        let data = [1, 2, 3, 4, 5];
-        let mut windows = data.windows(2);
-        assert_eq!(windows.next(), Some(&[1, 2][..]));
-        assert_eq!(windows.next_back(), Some(&[4, 5][..]));
-        assert_eq!(windows.next(), Some(&[2, 3][..]));
-        assert_eq!(windows.next_back(), Some(&[3, 4][..]));
-        assert_eq!(windows.next(), None);
-        assert_eq!(windows.next_back(), None);
+        let _ = Windows::new(&[1, 2, 3], 0);
     }
 }

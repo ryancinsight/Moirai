@@ -333,7 +333,7 @@ impl PerformanceMetrics {
 }
 
 // Window and chunk iterators have been consolidated in `windows.rs` to enforce SSOT.
-// Refer to `moirai_iter::windows` for `Windows`, `WindowsMut`, `Chunks`, `ChunksMut`, and `ChunksExact`.
+// Refer to `moirai_iter::windows` for `Windows`, `Chunks`, `ChunksMut`, `ChunksExact`, and `ChunksExactMut`.
 
 #[cfg(test)]
 #[path = "base/tests.rs"]
