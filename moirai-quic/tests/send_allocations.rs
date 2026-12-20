@@ -131,7 +131,7 @@ const SEGMENT: usize = 4 * std::mem::size_of::<usize>();
 /// Whether `size` is a capacity of Quinn's unacknowledged-chunk queue: the
 /// `VecDeque` minimum of four segments, or one doubling of it.
 fn is_segment_queue(size: usize) -> bool {
-    size % SEGMENT == 0 && matches!(size / SEGMENT, 4 | 8)
+    size.is_multiple_of(SEGMENT) && matches!(size / SEGMENT, 4 | 8)
 }
 
 /// A send whose only Moirai allocation is one exact `frame`-byte buffer,
