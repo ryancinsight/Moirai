@@ -5,6 +5,47 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-rc.1] - Unreleased
+
+### Changed
+
+- Promoted the 15-crate core/runtime/network cohort (`moirai-core`,
+  `moirai-executor`, `moirai-scheduler`, `moirai-transport`, `moirai-sync`,
+  `moirai-async`, `moirai-pal`, `moirai-iter`, `moirai-parallel`,
+  `moirai-metrics`, `moirai-gpu`, `moirai-runtime`, `moirai-utils`,
+  `moirai-tls`, `moirai-http`) to `1.0.0-rc.1`.
+- **Wave R5 (Modularity & Test Hygiene, `#879`–`#882`)**:
+  - Guarded live warmup calls behind `--list` in
+    `benchmarks/benches/process_server_routed_execution.rs` (`#879`).
+  - Extracted inline test modules from `moirai-async/src/executor/core.rs`,
+    `moirai-async/src/sync/mpsc.rs`, and `moirai-iter/src/parallel/sorting.rs`
+    into sibling `tests.rs` files (`#880`).
+  - Vertically split `moirai-parallel/src/ops.rs` (`ops/scope.rs`),
+    `moirai-executor/src/registry/state.rs` (`registry/waker_slot.rs`), and
+    `moirai-iter/src/windows.rs` (`windows/chunks.rs`) (`#881`).
+  - Vertically split `moirai-iter/src/parallel/sources.rs`
+    (`sources/borrowed.rs`) and `moirai-iter/src/parallel/consumers.rs`
+    (`consumers/terminals.rs`), bringing every splittable production file in
+    the workspace to `<= 500` LOC (`#882`).
+- Updated `benchmarks/tests/benchmark_contracts/artifact_contracts.rs` with
+  prerelease-aware SemVer 2.0.0 comparison (`semver_triple` / `semver_accepts`).
+
+### Deferred / Pre-1.0.0 Notes
+
+- Pre-existing open PRs remain untouched for independent review/rebase:
+  `#868`, `#833`, `#831` (QUIC), `#812`, `#813` (ECDSA crypto), `#789` (PAL
+  shared reactor readiness), and `#760`, `#758` (HTTP perf).
+- `moirai-quic` (`0.12.0`), `moirai-crypto` (`0.12.2`), `moirai-webview`
+  (`0.12.0`), `moirai-stream` (`0.12.0`), and `moirai-async-macros` (`0.12.0`)
+  remain on `0.12.x` pending those PRs and native hardware qualification.
+- External blockers for final `1.0.0`:
+  - `themis` (`0.11.x`), `melinoe` (`0.10.x`), and `mnemosyne` (`1.0.0`)
+    crates.io publication (`mnemosyne-core = "0.4.0"` and
+    `mnemosyne = "0.12.0"` stay pinned until published).
+  - Native Windows WebView2 and Apple WKWebView hardware sign-off receipts.
+  - `.github/workflows/rust-release.yml` keeps `cohort-json: '{}'` at rest
+    until release publication is authorized.
+
 ## [0.15.0] - Unreleased
 
 ### Breaking

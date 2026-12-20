@@ -1226,7 +1226,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "aequitas",
  "criterion",
@@ -1284,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -1321,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "loom",
@@ -1337,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-gpu"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "mnemosyne-memory-core",
@@ -1346,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "http",
  "httparse",
@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-iter"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "futures",
@@ -1381,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-metrics"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "proptest",
@@ -1389,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-pal"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-parallel"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "melinoe",
@@ -1457,7 +1457,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-runtime"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "fastrand",
@@ -1485,7 +1485,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "loom",
@@ -1508,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-sync"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "libc",
@@ -1532,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-tls"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "futures-rustls",
  "moirai-async",
@@ -1544,7 +1544,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-transport"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-utils"
-version = "0.13.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "criterion",
  "proptest",
