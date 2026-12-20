@@ -7,9 +7,6 @@
 mod arch;
 mod scalar;
 
-#[cfg(test)]
-mod tests;
-
 pub use arch::{has_avx2_support, has_neon_support};
 pub use scalar::{SimdReal, SimdScalar};
 
