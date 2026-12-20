@@ -6,6 +6,14 @@
 //! that poll, so the calling thread's count is exactly the send path's cost.
 //! Packetisation, acknowledgement and retransmission run in the connection
 //! driver on executor threads and are excluded.
+//!
+//! One transport cost does land on the calling thread and depends on timing:
+//! Quinn keeps each stream's unacknowledged chunks in a queue that it shrinks
+//! to nothing once acknowledgements drain it, so the next write reallocates
+//! the queue only if the driver has already processed the peer's ACKs, and an
+//! owned send's two chunks can also grow the queue from four segments to
+//! eight. The contracts below therefore pin Moirai's own allocation exactly
+//! and allow at most one such queue allocation, never a payload-sized one.
 #![cfg(any(unix, windows))]
 
 use moirai_executor::HybridExecutor;
@@ -18,10 +26,14 @@ use std::time::Duration;
 
 struct Counting;
 
+/// Sizes recorded per thread, enough for every measured send.
+const SLOTS: usize = 16;
+
 thread_local! {
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
     static BYTES: Cell<usize> = const { Cell::new(0) };
     static LARGE: Cell<usize> = const { Cell::new(0) };
+    static SIZES: [Cell<usize>; SLOTS] = const { [const { Cell::new(0) }; SLOTS] };
 }
 
 /// Allocations at least this size hold payload bytes; smaller ones are
@@ -30,7 +42,15 @@ const LARGE_BYTES: usize = 4096;
 
 fn record(bytes: usize) {
     // `try_with` tolerates allocation during thread-local teardown.
-    let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
+    let _ = ALLOCATIONS.try_with(|count| {
+        let index = count.get();
+        let _ = SIZES.try_with(|sizes| {
+            if let Some(slot) = sizes.get(index % SLOTS) {
+                slot.set(bytes);
+            }
+        });
+        count.set(index + 1);
+    });
     let _ = BYTES.try_with(|total| total.set(total.get() + bytes));
     if bytes >= LARGE_BYTES {
         let _ = LARGE.try_with(|count| count.set(count.get() + 1));
@@ -68,11 +88,13 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Delta {
     allocations: usize,
     bytes: usize,
     payload_allocations: usize,
+    /// Each allocation's size, in order, when `allocations <= SLOTS`.
+    sizes: Vec<usize>,
 }
 
 fn measure<T>(operation: impl FnOnce() -> T) -> (T, Delta) {
@@ -80,12 +102,65 @@ fn measure<T>(operation: impl FnOnce() -> T) -> (T, Delta) {
     let bytes = BYTES.with(Cell::get);
     let large = LARGE.with(Cell::get);
     let output = operation();
+    let end = ALLOCATIONS.with(Cell::get);
+    let count = end - allocations;
+    let bytes = BYTES.with(Cell::get) - bytes;
+    let payload_allocations = LARGE.with(Cell::get) - large;
+    // Collected after the window closes, so the Vec is not counted. Strictly
+    // fewer than `SLOTS`, so the Vec's own allocation cannot overwrite a slot
+    // before it is read.
+    let sizes = if count < SLOTS {
+        SIZES.with(|sizes| {
+            (allocations..end)
+                .map(|index| sizes[index % SLOTS].get())
+                .collect()
+        })
+    } else {
+        Vec::new()
+    };
     let delta = Delta {
-        allocations: ALLOCATIONS.with(Cell::get) - allocations,
-        bytes: BYTES.with(Cell::get) - bytes,
-        payload_allocations: LARGE.with(Cell::get) - large,
+        allocations: count,
+        bytes,
+        payload_allocations,
+        sizes,
     };
     (output, delta)
+}
+
+/// One queued chunk handle in Quinn's send buffer: a `bytes::Bytes`, four
+/// machine words.
+const SEGMENT: usize = 4 * std::mem::size_of::<usize>();
+
+/// Quinn's unacknowledged-chunk queue at the `VecDeque` minimum of four
+/// segments. Single-chunk sends can only ever reallocate to this.
+const QUEUE_MINIMUM: &[usize] = &[4 * SEGMENT];
+
+/// The minimum or one doubling of it: an owned send queues two chunks, so
+/// its write can also grow a four-segment queue to eight.
+const QUEUE_GROWTH: &[usize] = &[4 * SEGMENT, 8 * SEGMENT];
+
+/// A send whose only Moirai allocation is one exact `frame`-byte buffer,
+/// with at most one reallocation of the transport's segment queue to one of
+/// `queue` sizes.
+fn assert_frame_cost(delta: &Delta, frame: usize, queue: &[usize]) {
+    assert!(delta.allocations <= 2, "{delta:?}");
+    assert_eq!(delta.sizes.len(), delta.allocations, "{delta:?}");
+    assert_eq!(delta.sizes.iter().sum::<usize>(), delta.bytes, "{delta:?}");
+    let frames = delta.sizes.iter().filter(|&&size| size == frame).count();
+    assert_eq!(frames, 1, "exactly one frame allocation: {delta:?}");
+    assert!(
+        delta
+            .sizes
+            .iter()
+            .filter(|&&size| size != frame)
+            .all(|size| queue.contains(size)),
+        "only the transport's segment queue may also allocate: {delta:?}"
+    );
+    assert_eq!(
+        delta.payload_allocations,
+        usize::from(frame >= LARGE_BYTES),
+        "{delta:?}"
+    );
 }
 
 const FRAME: u32 = 65_536;
@@ -199,29 +274,14 @@ fn payload(length: usize) -> Vec<u8> {
 fn borrowed_send_copies_each_payload_byte_once_into_one_allocation() {
     let payload = payload(PAYLOAD);
     let delta = measure_steady_send(&payload, async |stream| stream.send_message(&payload).await);
-    // One exact frame: prefix and payload, with no separate prefix chunk and
-    // no growth of the transport's segment queue.
-    assert_eq!(
-        delta,
-        Delta {
-            allocations: 1,
-            bytes: PAYLOAD + 4,
-            payload_allocations: 1,
-        }
-    );
+    // One exact frame: prefix and payload, with no separate prefix chunk.
+    assert_frame_cost(&delta, PAYLOAD + 4, QUEUE_MINIMUM);
 }
 
 #[test]
 fn empty_send_allocates_only_its_prefix_frame() {
     let delta = measure_steady_send(&[], async |stream| stream.send_message(&[]).await);
-    assert_eq!(
-        delta,
-        Delta {
-            allocations: 1,
-            bytes: 4,
-            payload_allocations: 0,
-        }
-    );
+    assert_frame_cost(&delta, 4, QUEUE_MINIMUM);
 }
 
 #[test]
@@ -233,12 +293,8 @@ fn owned_send_copies_no_payload_byte() {
         let bytes = owned.pop().expect("one owned buffer per message");
         stream.send_message_owned(bytes).await
     });
-    // The four-byte prefix, plus at most one amortised doubling of the
-    // transport's segment queue; never a payload-sized buffer.
-    assert!(
-        delta.allocations <= 2 && delta.bytes <= 4 + 512 && delta.payload_allocations == 0,
-        "owned send allocated {delta:?}"
-    );
+    // Only the four-byte prefix; the payload buffer moves in uncopied.
+    assert_frame_cost(&delta, 4, QUEUE_GROWTH);
 }
 
 /// Frame-sized messages on a one-frame stream window: every send after the
