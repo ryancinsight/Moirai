@@ -74,7 +74,6 @@
 //! touch of the future happens under `future_lock`, and every poll is gated by a
 //! `completed` check taken in the same critical section.
 
-use moirai_core::{Priority, TaskId};
 use moirai_pal::reactor::IoReactor;
 use moirai_utils::queue::LockFreeQueue;
 use std::future::Future;
@@ -83,13 +82,8 @@ use std::ptr::NonNull;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
-use std::time::Instant;
 
 pub(super) struct AsyncTask {
-    /// Task identifier assigned at spawn. `AsyncHandle` carries its own copy;
-    /// no executor path reads this field back yet (introspection-only).
-    #[allow(dead_code)] // stored for parity with AsyncHandle; no read path wired yet
-    pub(super) task_id: TaskId,
     /// Type-erased future slot (`future: ErasedTaskFuture` behind an
     /// `UnsafeCell`); mutation is serialized by `future_lock`.
     pub(super) future: std::cell::UnsafeCell<ErasedTaskFuture>,
@@ -108,17 +102,13 @@ pub(super) struct AsyncTask {
     /// timer while the socket's registered read-waker is still live) must not
     /// re-enqueue or re-poll the future.
     pub(super) completed: AtomicBool,
-    /// Scheduling priority recorded at spawn. The run queue in
-    /// `executor/core.rs` is FIFO and does not consult this field, so
-    /// `spawn_with_priority` currently has no scheduling effect; a
-    /// priority-aware run queue is pending in the executor core.
-    #[allow(dead_code)] // pending priority-aware run queue in executor/core.rs
-    pub(super) priority: Priority,
-    /// Spawn timestamp; not read by any executor path yet (latency accounting
-    /// pending alongside the stats wiring in `executor/core.rs`).
-    #[allow(dead_code)] // pending queue-latency accounting in executor/core.rs
-    pub(super) created_at: Instant,
 }
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+const _: () = assert!(
+    std::mem::size_of::<AsyncTask>() + 2 * std::mem::size_of::<usize>() <= 64,
+    "Arc<AsyncTask> (payload + strong/weak counts) must fit in one 64-byte cache line on 64-bit Linux"
+);
 
 // SAFETY: the only non-Sync field is the `UnsafeCell<ErasedTaskFuture>`;
 // mutable access to it is serialized by `future_lock`, whose guard is held
