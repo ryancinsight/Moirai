@@ -7,9 +7,18 @@ Quinn uses Tokio synchronization primitives internally; its Tokio runtime and
 socket features remain disabled. Moirai owns all task, timer and socket driving.
 
 `QuicConfig::with_congestion_policy` selects the pinned Quinn stock controller
-once at endpoint construction: CUBIC (the unchanged default), NewReno, or
-`ExperimentalBbr`. Upstream BBR remains experimental. Selection changes no
-TLS, framing, flow-control, native buffer or deadline contract.
+once at endpoint construction: `Bbr` (the default), `Cubic` or `NewReno`.
+Selection changes no TLS, framing, flow-control, native buffer or deadline
+contract. [ADR 0095](../docs/adr/0095-bbr-default-loss-limited-deadlines.md)
+makes BBR the default: under 1% random loss it is the only stock controller
+that meets the recovery workload's 60 s deadline. Loss-based CUBIC and NewReno
+settle near 12-15 datagrams of window there, about 0.85 MB/s per direction
+against the 2.238 MB/s needed ([bound study](measurements/recovery/2026-12-19/README.md)).
+Quinn still labels its BBR experimental, and BBR can take more than its share
+against loss-based flows on a shared bottleneck. The recovery comparison holds
+BBR to 60 s everywhere. It holds CUBIC to 110 s (140 s competing) and NewReno to
+175 s (185 s competing) in that one loss case, derived from the archived runs;
+every other case stays at 60 s. The history below records the earlier decisions.
 [ADR 0079](../docs/adr/0079-congestion-policy-measurements.md) requires matched
 full-matrix and shared-queue evidence before a default change. The
 [complete comparison][recovery-comparison] retains both

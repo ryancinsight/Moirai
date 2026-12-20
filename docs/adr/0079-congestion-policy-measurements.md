@@ -1,7 +1,9 @@
 # ADR 0079: Congestion policy measurement boundary
 
 Date: 2026-10-13
-Status: Accepted
+Status: Accepted. The acceptance clause below is superseded by
+[ADR 0095](0095-bbr-default-loss-limited-deadlines.md): BBR is the default, and
+CUBIC/NewReno are held to their measured limit in the 1% loss case.
 
 Change class: [minor]. Target: unreleased workspace 0.10.0 / moirai-quic 0.1.0.
 This decision authorizes policy evaluation, not a production default change.
