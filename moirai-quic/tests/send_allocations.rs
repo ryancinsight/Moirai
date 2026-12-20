@@ -10,9 +10,10 @@
 //! One transport cost does land on the calling thread and depends on timing:
 //! Quinn keeps each stream's unacknowledged chunks in a queue that it shrinks
 //! to nothing once acknowledgements drain it, so the next write reallocates
-//! the queue only if the driver has already processed the peer's ACKs. The
-//! contracts below therefore pin Moirai's own allocation exactly and allow at
-//! most one such queue allocation, never a payload-sized one.
+//! the queue only if the driver has already processed the peer's ACKs, and an
+//! owned send's two chunks can also grow the queue from four segments to
+//! eight. The contracts below therefore pin Moirai's own allocation exactly
+//! and allow at most one such queue allocation, never a payload-sized one.
 #![cfg(any(unix, windows))]
 
 use moirai_executor::HybridExecutor;
@@ -105,8 +106,10 @@ fn measure<T>(operation: impl FnOnce() -> T) -> (T, Delta) {
     let count = end - allocations;
     let bytes = BYTES.with(Cell::get) - bytes;
     let payload_allocations = LARGE.with(Cell::get) - large;
-    // Collected after the window closes, so the Vec is not counted.
-    let sizes = if count <= SLOTS {
+    // Collected after the window closes, so the Vec is not counted. Strictly
+    // fewer than `SLOTS`, so the Vec's own allocation cannot overwrite a slot
+    // before it is read.
+    let sizes = if count < SLOTS {
         SIZES.with(|sizes| {
             (allocations..end)
                 .map(|index| sizes[index % SLOTS].get())
@@ -128,15 +131,18 @@ fn measure<T>(operation: impl FnOnce() -> T) -> (T, Delta) {
 /// machine words.
 const SEGMENT: usize = 4 * std::mem::size_of::<usize>();
 
-/// Whether `size` is a capacity of Quinn's unacknowledged-chunk queue: the
-/// `VecDeque` minimum of four segments, or one doubling of it.
-fn is_segment_queue(size: usize) -> bool {
-    size.is_multiple_of(SEGMENT) && matches!(size / SEGMENT, 4 | 8)
-}
+/// Quinn's unacknowledged-chunk queue at the `VecDeque` minimum of four
+/// segments. Single-chunk sends can only ever reallocate to this.
+const QUEUE_MINIMUM: &[usize] = &[4 * SEGMENT];
+
+/// The minimum or one doubling of it: an owned send queues two chunks, so
+/// its write can also grow a four-segment queue to eight.
+const QUEUE_GROWTH: &[usize] = &[4 * SEGMENT, 8 * SEGMENT];
 
 /// A send whose only Moirai allocation is one exact `frame`-byte buffer,
-/// with at most one reallocation of the transport's segment queue.
-fn assert_frame_cost(delta: &Delta, frame: usize) {
+/// with at most one reallocation of the transport's segment queue to one of
+/// `queue` sizes.
+fn assert_frame_cost(delta: &Delta, frame: usize, queue: &[usize]) {
     assert!(delta.allocations <= 2, "{delta:?}");
     assert_eq!(delta.sizes.len(), delta.allocations, "{delta:?}");
     assert_eq!(delta.sizes.iter().sum::<usize>(), delta.bytes, "{delta:?}");
@@ -147,7 +153,7 @@ fn assert_frame_cost(delta: &Delta, frame: usize) {
             .sizes
             .iter()
             .filter(|&&size| size != frame)
-            .all(|&size| is_segment_queue(size)),
+            .all(|size| queue.contains(size)),
         "only the transport's segment queue may also allocate: {delta:?}"
     );
     assert_eq!(
@@ -269,13 +275,13 @@ fn borrowed_send_copies_each_payload_byte_once_into_one_allocation() {
     let payload = payload(PAYLOAD);
     let delta = measure_steady_send(&payload, async |stream| stream.send_message(&payload).await);
     // One exact frame: prefix and payload, with no separate prefix chunk.
-    assert_frame_cost(&delta, PAYLOAD + 4);
+    assert_frame_cost(&delta, PAYLOAD + 4, QUEUE_MINIMUM);
 }
 
 #[test]
 fn empty_send_allocates_only_its_prefix_frame() {
     let delta = measure_steady_send(&[], async |stream| stream.send_message(&[]).await);
-    assert_frame_cost(&delta, 4);
+    assert_frame_cost(&delta, 4, QUEUE_MINIMUM);
 }
 
 #[test]
@@ -288,7 +294,7 @@ fn owned_send_copies_no_payload_byte() {
         stream.send_message_owned(bytes).await
     });
     // Only the four-byte prefix; the payload buffer moves in uncopied.
-    assert_frame_cost(&delta, 4);
+    assert_frame_cost(&delta, 4, QUEUE_GROWTH);
 }
 
 /// Frame-sized messages on a one-frame stream window: every send after the
