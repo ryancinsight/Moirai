@@ -433,8 +433,4 @@ const SPLIT_MODULE_ALIASES: &[(&str, &[&str])] = &[
             "../moirai-transport/src/route/process_client.rs",
         ],
     ),
-    (
-        "benches/simd_benchmarks.rs",
-        &["benches/simd_benchmarks.rs"],
-    ),
 ];
