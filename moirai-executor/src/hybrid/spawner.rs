@@ -42,14 +42,31 @@ impl<S: WorkScheduler> HybridExecutor<S> {
     {
         let (task_id, lifecycle) = self.register_scheduled_task(Priority::Normal)?;
         let (handle, result_sender) = result(task_id);
-        AsyncFutureState::new(
-            self.scheduler.clone(),
-            future,
-            lifecycle,
-            result_sender,
-            Arc::clone(&self.metrics),
-        )
-        .schedule()?;
+        let state = if result_sender.is_some() {
+            let state = AsyncFutureState::new_cancellable(
+                self.scheduler.clone(),
+                future,
+                lifecycle,
+                result_sender,
+                Arc::clone(&self.metrics),
+                (task_id.0, Arc::clone(&self.async_cancel_wakers)),
+            );
+            let weak = Arc::downgrade(&state);
+            let erased: std::sync::Weak<dyn super::async_state::CancelWake> = weak;
+            self.async_cancel_wakers.insert(task_id.0, erased);
+            state
+        } else {
+            AsyncFutureState::new(
+                self.scheduler.clone(),
+                future,
+                lifecycle,
+                result_sender,
+                Arc::clone(&self.metrics),
+            )
+        };
+        // On `Err`, `schedule` drops `state` (removing `task_id` in `Drop`)
+        // unless a concurrent `cancel_task` already upgraded and removed it.
+        state.schedule()?;
 
         self.metrics.record_task_spawned();
         Ok(handle)

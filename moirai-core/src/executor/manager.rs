@@ -53,8 +53,11 @@ pub trait TaskManager: Send + Sync + 'static {
 
     /// Wait for a task to complete.
     ///
-    /// Returns a future that resolves when the task completes or the timeout expires.
-    /// This enables async/await patterns for task coordination.
+    /// Returns a future that resolves when the task completes, or returns
+    /// `Err(TaskError::Timeout)` when polled after `timeout` expires.
+    /// Completion waking is event-driven with no busy polling; implementations
+    /// without an in-scope timer observe timeout expiry only when the caller
+    /// re-polls after the deadline (for example under a timeout-aware runtime).
     ///
     /// # Arguments
     /// - `id`: The task ID to wait for
@@ -63,8 +66,8 @@ pub trait TaskManager: Send + Sync + 'static {
     /// # Returns
     /// A future that resolves to:
     /// - `Ok(())` when the task completes successfully
-    /// - `Err(TaskError::Timeout)` if the timeout expires
-    /// - `Err(TaskError::NotFound)` if the task doesn't exist
+    /// - `Err(TaskError::Timeout)` if polled after the timeout expires
+    /// - `Err(TaskError::InvalidOperation)` if the task doesn't exist
     ///
     /// # Performance
     /// - Immediate return: < 10ns if already complete

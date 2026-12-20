@@ -61,6 +61,10 @@ where
         let mut inline_repolls = 0usize;
 
         loop {
+            if self.cancel_pending() {
+                self.complete_cancelled();
+                return;
+            }
             let poll_result = {
                 // SAFETY: `state` grants this worker the only polling
                 // permission, and the `Arc` allocation keeps the address
@@ -92,12 +96,17 @@ where
         }
     }
 
-    /// Whether the task was cancelled while still queued (never polled).
+    /// Whether cooperative cancellation has been requested for this task
+    /// (queued or already started).
     fn cancel_pending(&self) -> bool {
         // SAFETY: only the poll owner selected by the async state machine calls
         // this method, so the lifecycle cell access is single-threaded.
         let lifecycle = unsafe { &*self.lifecycle.get() };
-        matches!(lifecycle, AsyncLifecycle::Registered(token) if token.cancel_requested())
+        match lifecycle {
+            AsyncLifecycle::Registered(token) => token.cancel_requested(),
+            AsyncLifecycle::Running(token) => token.cancel_requested(),
+            AsyncLifecycle::Completed => false,
+        }
     }
 
     fn mark_running(&self, worker_id: usize) {

@@ -74,6 +74,7 @@ pub struct HybridExecutor<S: WorkScheduler = ThreadScheduler> {
     config: ExecutorConfig,
     scheduler: S,
     task_registry: Arc<TaskRegistry>,
+    async_cancel_wakers: Arc<async_state::AsyncCancelWakers>,
     metrics: Arc<ExecutorMetrics>,
     shutdown_signal: Arc<AtomicBool>,
 }
@@ -104,6 +105,7 @@ impl HybridExecutor<ThreadScheduler> {
             config,
             scheduler,
             task_registry,
+            async_cancel_wakers: Arc::new(async_state::AsyncCancelWakers::new()),
             metrics,
             shutdown_signal: Arc::new(AtomicBool::new(false)),
         })

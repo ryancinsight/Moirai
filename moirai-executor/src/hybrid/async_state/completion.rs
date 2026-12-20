@@ -77,6 +77,9 @@ where
 
     #[inline]
     fn store_completed(&self) {
+        if let Some((task_id, registry)) = self.cancel_registration.as_ref() {
+            registry.remove(*task_id);
+        }
         self.drop_future();
         self.state.store(ASYNC_COMPLETED, Ordering::Release);
     }

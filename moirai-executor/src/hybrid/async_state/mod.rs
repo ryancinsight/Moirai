@@ -66,6 +66,7 @@
 //! which is race-free there because wakers are minted only inside `poll`.
 
 mod admission;
+mod cancel;
 mod completion;
 mod future_state;
 mod inline_poll;
@@ -76,4 +77,5 @@ mod polling;
 mod tests;
 mod waker;
 
+pub(crate) use cancel::{AsyncCancelWakers, CancelWake};
 pub(crate) use future_state::AsyncFutureState;
