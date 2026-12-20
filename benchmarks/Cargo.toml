@@ -176,13 +176,11 @@ name = "metrics_collector_comparison"
 harness = false
 
 [features]
-default = ["async", "iter", "parallel", "local", "mnemosyne-memory"]
+default = ["async", "iter", "parallel", "mnemosyne"]
 async = ["moirai/async"]
 iter = ["moirai/iter"]
 parallel = ["moirai/parallel"]
-local = ["moirai/local"]
 mnemosyne = ["moirai/mnemosyne"]
-mnemosyne-memory = ["mnemosyne"]
 full = ["moirai/full"]
 tokio-comparison = ["dep:tokio", "moirai-async/tokio-compat"]
 registry-diagnostics = ["moirai-executor/registry-diagnostics"]

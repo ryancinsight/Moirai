@@ -13,10 +13,8 @@ description = "Minimal async HTTP/1.1 client and bounded server over Moirai sock
 keywords = ["http", "client", "async", "moirai", "network"]
 categories = ["network-programming", "web-programming::http-client", "web-programming::http-server"]
 
-[features]
-default = ["parallel", "mnemosyne-memory"]
-parallel = []
-mnemosyne-memory = []
+# No cargo features: prior phantom features (`parallel`, `mnemosyne-memory`)
+# gated zero cfg sites and were removed.
 
 [dependencies]
 moirai-async = { workspace = true }

@@ -18,10 +18,8 @@ moirai-core = { workspace = true }
 moirai-executor = { workspace = true }
 melinoe = { workspace = true }
 
-[features]
-default = ["parallel", "mnemosyne-memory"]
-parallel = []
-mnemosyne-memory = []
+# No cargo features: prior phantom features (`parallel`, `mnemosyne-memory`)
+# gated zero cfg sites and were removed.
 
 [dev-dependencies]
 criterion = { workspace = true }

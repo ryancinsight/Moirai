@@ -43,9 +43,7 @@ tempfile = "3.0"
 loom = { workspace = true }
 
 [features]
-default = ["parallel", "mnemosyne-memory", "tracing-compat"]
-parallel = []
-mnemosyne-memory = []
+default = ["tracing-compat"]
 io = []
 timers = []
 metrics = ["moirai-core/metrics"]

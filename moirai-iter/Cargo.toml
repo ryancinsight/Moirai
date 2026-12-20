@@ -38,9 +38,7 @@ moirai-async.workspace = true
 loom = { workspace = true }
 
 [features]
-default = ["parallel", "mnemosyne-memory"]
-parallel = []
-mnemosyne-memory = []
+default = []
 async = ["moirai-async"]
 metrics = ["moirai-core/metrics"]
 

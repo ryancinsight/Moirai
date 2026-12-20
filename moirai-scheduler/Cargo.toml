@@ -30,11 +30,9 @@ loom = { workspace = true }
 # Register the `loom` cfg so the gate stays warning-clean (it is set via
 # `RUSTFLAGS="--cfg loom"`, not a Cargo feature).
 [features]
-default = ["parallel", "mnemosyne-memory"]
-parallel = []
+default = ["mnemosyne"]
 metrics = ["moirai-core/metrics"]
 mnemosyne = ["dep:mnemosyne", "moirai-core/mnemosyne"]
-mnemosyne-memory = ["mnemosyne"]
 
 [lints]
 workspace = true

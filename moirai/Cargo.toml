@@ -149,24 +149,20 @@ name = "book_parallel_reduce"
 path = "examples/book_parallel_reduce.rs"
 
 [features]
-default = ["async", "iter", "parallel", "local", "mnemosyne-memory", "melinoe"]
-full = ["async", "iter", "parallel", "distributed", "metrics", "encryption", "gpu"]
+default = ["async", "iter", "parallel", "mnemosyne", "melinoe"]
+full = ["async", "iter", "parallel", "distributed", "metrics", "gpu"]
 mnemosyne = ["dep:mnemosyne", "moirai-core/mnemosyne", "moirai-executor/mnemosyne"]
-mnemosyne-memory = ["mnemosyne"]
 melinoe = ["dep:melinoe"]
 async = ["moirai-async"]
 iter = ["moirai-iter"]
 parallel = ["moirai-parallel"]
 gpu = ["moirai-gpu"]
-local = ["moirai-transport/local"]
 network = ["moirai-transport/network"]
 distributed = [
     "moirai-transport/distributed",
     "moirai-transport/scheduler-routes",
     "network",
 ]
-encryption = ["moirai-transport/encryption"]
-compression = ["moirai-transport/compression"]
 metrics = ["moirai-metrics", "moirai-core/metrics", "moirai-transport/metrics"]
 tokio-compat = ["moirai-async/tokio-compat"]
 tokio-comparison = ["dep:tokio"]
