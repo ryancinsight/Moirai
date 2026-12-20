@@ -16,6 +16,7 @@ pub(crate) mod token;
 mod token_tests;
 #[cfg(test)]
 mod waiter_tests;
+mod waker_slot;
 
 pub(crate) use registry::CancelOutcome;
 pub use registry::TaskRegistry;
