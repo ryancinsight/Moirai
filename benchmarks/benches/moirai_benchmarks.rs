@@ -13,7 +13,6 @@ mod time_model;
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use moirai::*;
 use moirai_core::{Priority, TaskBuilder};
-use moirai_utils::simd;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -172,51 +171,6 @@ fn bench_priority_scheduling(c: &mut Criterion) {
     group.finish();
 }
 
-/// Benchmark SIMD operations.
-fn bench_simd_operations(c: &mut Criterion) {
-    let mut group = c.benchmark_group("simd_operations");
-
-    for &size in &[64, 512, 4096] {
-        let a: Vec<f32> = (0..size).map(|i| i as f32).collect();
-        let b: Vec<f32> = (0..size).map(|i| (size - i) as f32).collect();
-        let mut result = vec![0.0; size];
-
-        // Benchmark scalar addition
-        group.bench_with_input(BenchmarkId::new("scalar_add", size), &size, |bench, _| {
-            bench.iter(|| {
-                for i in 0..size {
-                    result[i] = a[i] + b[i];
-                }
-                black_box(&result);
-            });
-        });
-
-        // Benchmark native generic addition (if available)
-        if simd::has_native_vector_path::<f32>() && size % 8 == 0 {
-            group.bench_with_input(BenchmarkId::new("simd_add", size), &size, |bench, _| {
-                bench.iter(|| {
-                    simd::add(&a, &b, &mut result);
-                    black_box(&result);
-                });
-            });
-        }
-
-        // Benchmark safe vectorized addition
-        group.bench_with_input(
-            BenchmarkId::new("safe_simd_add", size),
-            &size,
-            |bench, _| {
-                bench.iter(|| {
-                    simd::add(&a, &b, &mut result);
-                    black_box(&result);
-                });
-            },
-        );
-    }
-
-    group.finish();
-}
-
 /// Benchmark memory allocation patterns.
 fn bench_memory_allocation(c: &mut Criterion) {
     let mut group = c.benchmark_group("memory_allocation");
@@ -367,7 +321,6 @@ criterion_group! {
         bench_async_tasks,
         bench_work_stealing,
         bench_priority_scheduling,
-        bench_simd_operations,
         bench_memory_allocation,
         bench_synchronization,
         bench_performance_regression,

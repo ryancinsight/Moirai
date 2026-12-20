@@ -434,18 +434,7 @@ const SPLIT_MODULE_ALIASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "../moirai-utils/src/simd/scalar.rs",
-        &[
-            "../moirai-utils/src/simd/scalar.rs",
-            "../moirai-utils/src/simd/scalar/capability.rs",
-            "../moirai-utils/src/simd/scalar/validation.rs",
-        ],
-    ),
-    (
         "benches/simd_benchmarks.rs",
-        &[
-            "benches/simd_benchmarks.rs",
-            "benches/simd_benchmarks/wide.rs",
-        ],
+        &["benches/simd_benchmarks.rs"],
     ),
 ];
