@@ -10,9 +10,6 @@ use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criteri
 use moirai_utils::global_simd_counter;
 use moirai_utils::simd::*;
 
-#[path = "simd_benchmarks/wide.rs"]
-mod wide;
-
 /// Generate test data for benchmarks.
 fn generate_test_data(size: usize) -> (Vec<f32>, Vec<f32>) {
     let a: Vec<f32> = (0..size).map(|i| i as f32 * 0.1).collect();
@@ -229,85 +226,6 @@ fn bench_matrix_multiplication(c: &mut Criterion) {
     group.finish();
 }
 
-/// Benchmark statistical operations.
-fn bench_statistical_operations(c: &mut Criterion) {
-    let mut group = c.benchmark_group("statistical_operations");
-
-    for size in [64, 256, 1024, 4096, 16384].iter() {
-        let (data, _) = generate_test_data(*size);
-
-        group.throughput(Throughput::Elements(*size as u64));
-
-        // Sum benchmarks
-        group.bench_with_input(
-            BenchmarkId::new("sum_vectorized", size),
-            size,
-            |bench, _| {
-                bench.iter(|| {
-                    black_box(sum(black_box(&data)));
-                });
-            },
-        );
-
-        group.bench_with_input(BenchmarkId::new("sum_scalar", size), size, |bench, _| {
-            bench.iter(|| {
-                let result: f32 = black_box(&data).iter().sum();
-                black_box(result);
-            });
-        });
-
-        // Mean benchmarks
-        group.bench_with_input(
-            BenchmarkId::new("mean_vectorized", size),
-            size,
-            |bench, _| {
-                bench.iter(|| {
-                    black_box(mean(black_box(&data)));
-                });
-            },
-        );
-
-        group.bench_with_input(BenchmarkId::new("mean_scalar", size), size, |bench, _| {
-            bench.iter(|| {
-                let sum: f32 = black_box(&data).iter().sum();
-                let result = sum / data.len() as f32;
-                black_box(result);
-            });
-        });
-
-        // Variance benchmarks (only for sizes that work well with SIMD)
-        if *size >= 64 {
-            group.bench_with_input(
-                BenchmarkId::new("variance_vectorized", size),
-                size,
-                |bench, _| {
-                    bench.iter(|| {
-                        black_box(variance(black_box(&data)));
-                    });
-                },
-            );
-
-            group.bench_with_input(
-                BenchmarkId::new("variance_scalar", size),
-                size,
-                |bench, _| {
-                    bench.iter(|| {
-                        let mean: f32 = black_box(&data).iter().sum::<f32>() / data.len() as f32;
-                        let result: f32 = black_box(&data)
-                            .iter()
-                            .map(|x| (x - mean).powi(2))
-                            .sum::<f32>()
-                            / data.len() as f32;
-                        black_box(result);
-                    });
-                },
-            );
-        }
-    }
-
-    group.finish();
-}
-
 /// Benchmark SIMD capability detection.
 fn bench_capability_detection(c: &mut Criterion) {
     let mut group = c.benchmark_group("capability_detection");
@@ -424,11 +342,9 @@ criterion_group! {
     config = time_model::criterion();
     targets = bench_vector_addition,
     bench_vector_prefix_tail_addition,
-    wide::bench_vector_addition_wide,
     bench_vector_multiplication,
     bench_dot_product,
     bench_matrix_multiplication,
-    bench_statistical_operations,
     bench_capability_detection,
     bench_performance_counters,
     bench_comprehensive_comparison

@@ -1,6 +1,5 @@
 use moirai::Moirai;
 use moirai_core::TaskBuilder;
-use moirai_utils::simd;
 use rayon::prelude::*;
 use std::{
     path::{Path, PathBuf},
