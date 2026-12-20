@@ -5,6 +5,33 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - Unreleased
+
+### Changed
+
+- **Wave R1 (Safety & Dependency Hygiene, `#836`–`#850`)**: restored
+  `moirai-core` `no_std` compilation, pruned 13 dead non-optional workspace
+  dependencies, hardened `SlabAllocator`, `LockFreeStack`, and `broadcast`,
+  cleared all production `MOIRAI-UNWRAP-1` and crate-level `#![allow]`
+  suppressions, and reached `scripts/safety_ratchet.py` baseline `0/0`.
+- **Wave R2 (Compiler Gates, Loom & PR Miri, `#851`–`#853`)**: enabled
+  `unsafe_op_in_unsafe_fn = "deny"` and CI `clippy::undocumented_unsafe_blocks`,
+  fixed `StackNode<T: Send>` and `LockFreeQueue::drop` wraparound +
+  `needs_drop::<T>()`, added `loom_async_future_state` CI coverage, and added
+  the PR-gated `miri-pr` (`stacked-borrows`) job to `verdict.needs`.
+- **Wave R3 (Zero-Alloc & Cache-Line Compaction, `#854`–`#863`)**: consolidated
+  `BroadcastChannel` to a single `Arc`, added 3-state atomic `Mutex` fast path
+  with `WaitQueue::pending` drain fix and Loom model, eliminated boxed futures
+  in `File::poll_admission` (`BlockingPool::workers_ready`), switched
+  `moirai-metrics` to `RwLock` with zero-alloc `get_or_create` hits, isolated
+  `MpmcChannel` waiter atomics across 4 sectors, compacted `ScheduledJob` to a
+  single `&'static JobVTable` with `120B` SBO, replaced `BTreeMap` `WaitQueue`
+  with a generational O(1) slot slab, shrunk `ErasedTaskFuture` to `16B` with
+  eager drop on `Ready`, and compacted `Arc<AsyncTask>` into one `64B` cache
+  line while dropping spawn `Arc` clone and `Instant::now()`.
+- `moirai-utils` `0.12.2` patch bump paired with the 12-crate `0.14.0`
+  workspace cohort.
+
 ## moirai-quic — Unreleased
 
 ### Added

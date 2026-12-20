@@ -1226,7 +1226,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aequitas",
  "criterion",
@@ -1284,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -1321,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "criterion",
  "loom",
@@ -1337,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-gpu"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "criterion",
  "mnemosyne-memory-core",
@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-iter"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "criterion",
  "futures",
@@ -1381,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-metrics"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -1389,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-pal"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-parallel"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "criterion",
  "melinoe",
@@ -1457,7 +1457,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-runtime"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "criterion",
  "fastrand",
@@ -1485,7 +1485,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "criterion",
  "loom",
@@ -1508,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-sync"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "criterion",
  "libc",
@@ -1544,7 +1544,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-transport"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-utils"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "criterion",
  "proptest",
