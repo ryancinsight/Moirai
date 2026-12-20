@@ -118,9 +118,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 success, `Some(Err(_))` when the task failed, and `None` when the task was
 detached.
 
-Default features: `async`, `iter`, `parallel`, `local`, `mnemosyne-memory`,
-`melinoe`. Optional: `distributed`, `network`, `metrics`, `gpu`,
-`encryption`, `compression`, `tokio-compat`, `no-std`, and `full`.
+Default features: `async`, `iter`, `parallel`, `mnemosyne`, `melinoe`.
+Optional: `distributed`, `network`, `metrics`, `gpu`, `tokio-compat`, `no-std`,
+and `full`.
 
 When an application calls Melinoe's partition functions directly, initialize
 the shared provider before the first call:

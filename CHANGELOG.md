@@ -5,6 +5,15 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - Unreleased
+
+### Breaking
+
+- Removed phantom no-op Cargo features (`mnemosyne-memory`, `encryption`,
+  `compression`, `local`, and subcrate `parallel = []`) that gated zero `cfg`
+  sites across workspace crates; use `mnemosyne` directly where optional
+  Mnemosyne integration exists.
+
 ## [0.14.0] - Unreleased
 
 ### Changed

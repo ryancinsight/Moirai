@@ -38,15 +38,13 @@ proptest = { workspace = true }
 loom = { workspace = true }
 
 [features]
-default = ["std", "parallel", "mnemosyne-memory"]
+default = ["std", "mnemosyne"]
 no-std = []
 std = ["dep:themis", "moirai-utils/std"]
-parallel = []
 metrics = []
 coroutine = ["std"]
 result-diagnostics = ["std"]
 mnemosyne = ["dep:mnemosyne"]
-mnemosyne-memory = ["mnemosyne"]
 
 # Register the `loom` cfg so the -D warnings gate stays clean (it is set via
 # `RUSTFLAGS="--cfg loom"`, not a Cargo feature).

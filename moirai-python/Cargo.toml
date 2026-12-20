@@ -18,9 +18,9 @@ name = "_native"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["parallel", "mnemosyne-memory"]
+default = ["parallel", "mnemosyne"]
 parallel = ["moirai/parallel"]
-mnemosyne-memory = ["moirai/mnemosyne-memory"]
+mnemosyne = ["moirai/mnemosyne"]
 
 [dependencies]
 moirai = { package = "moirai-runtime", path = "../moirai", version = "0.14.0" }
