@@ -1,8 +1,10 @@
 //! Private native ISA backends for the generic SIMD surface.
 
 #[cfg(target_arch = "aarch64")]
+#[expect(dead_code, reason = "arch SIMD kernels removed in R4-3d")]
 mod aarch64;
 #[cfg(target_arch = "x86_64")]
+#[expect(dead_code, reason = "arch SIMD kernels removed in R4-3c")]
 mod x86;
 
 /// Returns true when the current x86 CPU supports AVX2.
@@ -32,12 +34,3 @@ pub fn has_neon_support() -> bool {
         false
     }
 }
-
-#[cfg(target_arch = "x86_64")]
-pub(crate) use x86::{
-    LANES, add, add_wide, dot, dot_wide, matrix_mul_square, mul, mul_wide, squared_diff_sum,
-    squared_diff_sum_wide, sum, sum_wide,
-};
-
-#[cfg(target_arch = "aarch64")]
-pub(crate) use aarch64::{LANES, add, dot, matrix_mul_square, mul, squared_diff_sum, sum};
