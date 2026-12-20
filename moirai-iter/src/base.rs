@@ -114,13 +114,15 @@ where
 
 /// Batch processing for improved cache locality.
 /// This is used across different execution contexts for better performance.
+///
+/// A `batch_size` of `0` is normalized to `1`, matching [`BatchAdapter::new`].
 pub fn process_in_batches<T, R, F>(items: Vec<T>, batch_size: usize, func: F) -> Vec<R>
 where
     T: Send + Clone,
     R: Send,
     F: Fn(&[T]) -> Vec<R> + Send + Sync,
 {
-    items.chunks(batch_size).flat_map(func).collect()
+    items.chunks(batch_size.max(1)).flat_map(func).collect()
 }
 
 /// Base iterator wrapper that provides common functionality.

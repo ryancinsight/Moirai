@@ -36,7 +36,12 @@ where
         if self.n > 0 {
             let to_skip = self.n;
             self.n = 0;
-            self.iter.nth(to_skip.saturating_add(n))
+            if let Some(total) = to_skip.checked_add(n) {
+                self.iter.nth(total)
+            } else {
+                self.iter.nth(to_skip - 1)?;
+                self.iter.nth(n)
+            }
         } else {
             self.iter.nth(n)
         }
@@ -44,15 +49,10 @@ where
 
     #[inline]
     fn count(mut self) -> usize {
-        if self.n > 0 {
-            if self.iter.nth(self.n - 1).is_some() {
-                1 + self.iter.count()
-            } else {
-                0
-            }
-        } else {
-            self.iter.count()
+        if self.n > 0 && self.iter.nth(self.n - 1).is_none() {
+            return 0;
         }
+        self.iter.count()
     }
 
     #[inline]
