@@ -35,11 +35,7 @@ pub(crate) fn report(responder: bool, plan: Plan, mut result: Exchange) -> Probe
     Ok(Report {
         schema: 1,
         responder,
-        congestion_policy: match plan.policy {
-            moirai_quic::CongestionPolicy::Cubic => "cubic",
-            moirai_quic::CongestionPolicy::NewReno => "newreno",
-            moirai_quic::CongestionPolicy::ExperimentalBbr => "bbr-experimental",
-        },
+        congestion_policy: super::policy_label(plan.policy),
         streams: plan.streams,
         messages_per_stream: plan.messages,
         frame_bytes: plan.bytes,
@@ -113,5 +109,68 @@ mod tests {
                 std::io::ErrorKind::InvalidData
             );
         }
+    }
+
+    #[test]
+    fn options_select_the_default_policy_labels_and_bounded_pair_deadline() {
+        use moirai_quic::CongestionPolicy;
+        use std::time::Duration;
+        let subscriber = tracing_subscriber::fmt()
+            .with_test_writer()
+            .with_span_events(tracing_subscriber::fmt::format::FmtSpan::FULL)
+            .finish();
+        let _trace = tracing::subscriber::set_default(subscriber);
+        let arrange = tracing::info_span!("arrange").entered();
+        let plan = Plan::new(16, 128, 65_560).expect("recovery workload");
+        drop(arrange);
+        let act = tracing::info_span!("act").entered();
+        let defaulted = plan.with_options(None, None).expect("defaults");
+        let selected: Vec<_> = ["bbr", "bbr-experimental", "cubic", "newreno"]
+            .into_iter()
+            .map(|label| {
+                plan.with_options(Some(label), Some("110"))
+                    .expect("known label")
+            })
+            .collect();
+        drop(act);
+        let _assert = tracing::info_span!("assert").entered();
+        assert_eq!(defaulted.policy, CongestionPolicy::Bbr);
+        assert_eq!(defaulted.pair_deadline, super::super::PAIR_DEADLINE);
+        assert_eq!(super::super::PAIR_DEADLINE, Duration::from_secs(60));
+        assert_eq!(
+            selected
+                .iter()
+                .map(|plan| super::super::policy_label(plan.policy))
+                .collect::<Vec<_>>(),
+            ["bbr", "bbr", "cubic", "newreno"]
+        );
+        assert!(
+            selected
+                .iter()
+                .all(|plan| plan.pair_deadline == Duration::from_secs(110))
+        );
+        for (policy, deadline) in [
+            (Some("bbr-unknown"), None),
+            (Some("bbr"), Some("0")),
+            (Some("bbr"), Some("3601")),
+            (Some("bbr"), Some("60.5")),
+            (Some("bbr"), Some("-1")),
+        ] {
+            assert_eq!(
+                plan.with_options(policy, deadline)
+                    .err()
+                    .expect("rejected option")
+                    .downcast_ref::<std::io::Error>()
+                    .expect("option error")
+                    .kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+        }
+        assert_eq!(
+            plan.with_options(None, Some("3600"))
+                .expect("upper bound")
+                .pair_deadline,
+            Duration::from_secs(3_600)
+        );
     }
 }

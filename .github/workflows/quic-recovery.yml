@@ -76,7 +76,7 @@ jobs:
           cargo --config "$RUNNER_TEMP/quic-observation/config.toml" build --locked --release --manifest-path "$RUNNER_TEMP/quic-observation/workspace/Cargo.toml" -p moirai-quic --example quic_load
       - name: Verify aggregation of actual recovery trace events
         run: cargo test --locked -p moirai-quic --example quic_load recovery::tests
-      - name: Compare all stock policies with unchanged deadlines and workloads
+      - name: Compare all stock policies under ADR 0095 pair deadlines and unchanged workloads
         env:
           SUITE: ${{ matrix.suite }}
           REPETITION: ${{ matrix.repetition }}

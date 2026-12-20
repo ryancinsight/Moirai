@@ -9,6 +9,7 @@ are controlled profiles; no TCP comparison or wide-area equivalence is implied.
 import argparse
 import contextlib
 import dataclasses
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -38,38 +39,69 @@ MESSAGES = 128
 REPETITIONS = 3
 SEED = 20261013
 
-# Recorded stock-engine deadline limits (ADR 0079/0080, MOI-QUIC-RECOVERY-001):
-# at 1% seeded loss, stock CUBIC and NewReno sustain ~1.5 MB/s on this case
-# (window 20-75 KB at ~21 ms RTT) against the ~2.24 MB/s the 60 s pair
-# deadline requires for 16 streams x 128 messages x 65,560 bytes, while BBR
-# passes. Two full matched Linux studies and independent pristine CI record
-# exactly these three repetitions failing by deadline with steady verified
-# progress (105/108). Only a TimeoutExpired failure of exactly this
-# configuration is tolerated, and only in the full matrix: any other case,
-# any other error kind, or an explicitly selected diagnostic case still
-# fails the gate. Removing an entry requires the recovery evidence that
-# closes MOI-QUIC-RECOVERY-001.
-KNOWN_DEADLINE_LIMITS = {("delay-10ms-loss-1pct", 16, 65560)}
+# Congestion policies the probe accepts, as its reports label them. BBR is the
+# default (ADR 0095): the only stock controller that meets the 60 s pair
+# deadline under 1% random loss.
+POLICIES = ("cubic", "newreno", "bbr")
+DEFAULT_POLICY = "bbr"
+
+# ADR 0075's whole-pair deadline. Every policy keeps it in every case except
+# the one loss-limited case below, and the default policy keeps it everywhere.
+PAIR_DEADLINE_SECONDS = 60
+
+# MOI-QUIC-RECOVERY-001 (ADR 0095): at 1% netem loss, 16 streams x 128 echoes
+# x 65,560 bytes need 2.238 MB/s per direction for 60 s. Loss-based CUBIC and
+# NewReno settle near 12-15 datagrams of window there; the analytic and relay
+# bound is in moirai-quic/measurements/recovery/2026-12-19/README.md. They are
+# held to their measured limit instead of to 60 s, never beyond it:
+#
+#   deadline = ceil5(1.15 * slowest projected completion)
+#
+# A projection extends one recorded flow's verified progress at its 60 s
+# deadline to all 2048 echoes, by its average rate and by its last-30 s rate,
+# and keeps the slower (quic_recovery_audit.projected_completion_seconds).
+# "Slowest" is over every loss-based flow of this case in the archived Linux
+# comparisons (2026-10-13 and 2026-10-14, six sources). The 15% margin is
+# about twice the slowest solo flow's excess over the solo mean (6.5% CUBIC,
+# 7.2% NewReno). A competing pair shares the kernel queues with a second flow,
+# which slows the loss-based flow further, so it has its own bound:
+#
+#   policy   setting    flows  slowest   mean   deadline
+#   cubic    solo          15   95.1 s   89.3 s   110 s
+#   cubic    competing     61  121.3 s   96.9 s   140 s   (slowest beside BBR)
+#   newreno  solo          15  148.5 s  138.5 s   175 s
+#   newreno  competing     41  160.7 s  137.8 s   185 s
+#
+# test_quic_recovery re-derives this table from the archives. The relay's
+# GSO-burst echo runs (98 s CUBIC, 145 s NewReno) fall inside it; per-datagram
+# loss (about 223 s / 336 s) does not, so a change in loss granularity, such as
+# disabling UDP GSO, requires a new derivation rather than a larger deadline.
+LOSS_LIMITED_CASE = ("delay-10ms-loss-1pct", 16, 65560)
+LOSS_LIMITED_DEADLINE_SECONDS = {
+    "cubic": {"solo": 110, "competing": 140},
+    "newreno": {"solo": 175, "competing": 185},
+}
+DEADLINE_MARGIN = Fraction(115, 100)
+DEADLINE_STEP_SECONDS = 5
 
 
-def classify_failures(runs, *, diagnostic):
-    """Split failed records into (blocking, known-limit) lists.
+def pair_deadline(profile, streams, size, policy, *, competing=False):
+    """Whole-pair deadline in seconds for one flow of one case."""
+    if policy not in POLICIES:
+        raise ValueError(f"unknown congestion policy {policy!r}")
+    if (profile, streams, size) == LOSS_LIMITED_CASE and policy in LOSS_LIMITED_DEADLINE_SECONDS:
+        return LOSS_LIMITED_DEADLINE_SECONDS[policy]["competing" if competing else "solo"]
+    return PAIR_DEADLINE_SECONDS
 
-    A known-limit failure is a full-matrix TimeoutExpired record of exactly
-    a KNOWN_DEADLINE_LIMITS configuration. Diagnostic single-case runs
-    never tolerate a failure: selecting the case asks to see it fail.
-    """
-    blocking, known = [], []
-    for record in runs:
-        error = record.get("error")
-        if error is None:
-            continue
-        key = (record["profile"]["name"], record["streams"], record["bytes"])
-        if not diagnostic and key in KNOWN_DEADLINE_LIMITS and error.startswith("TimeoutExpired:"):
-            known.append(record)
-        else:
-            blocking.append(record)
-    return blocking, known
+
+def deadline_inventory():
+    """The deadline table as recorded in, and audited from, every report."""
+    profile, streams, size = LOSS_LIMITED_CASE
+    return {"default_seconds": PAIR_DEADLINE_SECONDS,
+            "loss_limited": [{"profile": profile, "streams": streams, "bytes": size,
+                              "policy": policy, "setting": setting, "seconds": seconds}
+                             for policy, settings in sorted(LOSS_LIMITED_DEADLINE_SECONDS.items())
+                             for setting, seconds in sorted(settings.items())]}
 
 
 def execute(arguments, **options):
@@ -182,13 +214,18 @@ def verify(report, responder, streams, size):
         assert report[f"p{percent}_ns"] == samples[(percent * len(samples) + 99) // 100 - 1]
 
 
-def pair(binary, network, streams, size, *, policy="cubic", address=None, barrier=None,
+def pair(binary, network, streams, size, *, policy=DEFAULT_POLICY,
+         deadline_seconds=PAIR_DEADLINE_SECONDS, address=None, barrier=None,
          cleanup_namespace=True):
     trace = os.environ.get("MOIRAI_QUIC_RECOVERY_TRACE")
     if trace not in (None, "1"):
         raise ValueError("MOIRAI_QUIC_RECOVERY_TRACE must be absent or 1")
-    deadline = time.monotonic() + 60
-    command = [str(binary), "server", address or network.address, str(streams), str(MESSAGES), str(size), policy]
+    if type(deadline_seconds) is not int or deadline_seconds < PAIR_DEADLINE_SECONDS:
+        raise ValueError("a pair deadline is whole seconds and never below the original 60 s")
+    deadline = time.monotonic() + deadline_seconds
+    # Both probes enforce the same whole-pair deadline the controller does.
+    options = [policy, str(deadline_seconds)]
+    command = [str(binary), "server", address or network.address, str(streams), str(MESSAGES), str(size), *options]
     server = subprocess.Popen([*network.probe_prefix(1, trace == "1"), *command], text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     ready = queue.Queue()
@@ -211,12 +248,12 @@ def pair(binary, network, streams, size, *, policy="cubic", address=None, barrie
         if barrier is not None:
             barrier.wait(timeout=min(5, deadline - time.monotonic()))
         client = subprocess.run([*network.probe_prefix(0, trace == "1"), str(binary), "client", address,
-                                 str(streams), str(MESSAGES), str(size), policy], text=True,
+                                 str(streams), str(MESSAGES), str(size), *options], text=True,
                                 capture_output=True, timeout=deadline - time.monotonic())
         client.check_returncode()
         reader.join(timeout=max(0, deadline - time.monotonic()))
         if reader.is_alive():
-            raise subprocess.TimeoutExpired(command, 60)
+            raise subprocess.TimeoutExpired(command, deadline_seconds)
         if "error" in collected:
             raise collected["error"]
         stdout, stderr = collected["stdout"], collected["stderr"]
@@ -264,7 +301,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--network", choices=["loopback", "netem"], default="loopback")
     parser.add_argument("--tc", default="tc", help="Exact seeded-netem tool selected by the caller")
-    parser.add_argument("--policy", choices=["cubic", "newreno", "bbr-experimental"], default="cubic")
+    parser.add_argument("--policy", choices=POLICIES, default=DEFAULT_POLICY)
     parser.add_argument("--case", default="", help="Diagnostic PROFILE:STREAMS:FRAME_BYTES; default verifies the full matrix")
     arguments = parser.parse_args()
     cases = [(profile, streams, size) for profile in PROFILES if arguments.network == "netem" or profile == PROFILES[0]
@@ -279,7 +316,8 @@ def main():
               "revision": execute(["git", "rev-parse", "HEAD"]).strip(),
               "dirty": bool(execute(["git", "status", "--porcelain"])),
               "rustc": execute(["rustc", "-Vv"]), "seed": SEED, "selected_case": arguments.case,
-              "expected_pairs": len(cases) * REPETITIONS, "congestion_policy": arguments.policy, "runs": []}
+              "expected_pairs": len(cases) * REPETITIONS, "congestion_policy": arguments.policy,
+              "pair_deadlines": deadline_inventory(), "runs": []}
     if network.shaped:
         report["iproute2"] = execute([network.tc, "-V"])
     arguments.output.parent.mkdir(parents=True, exist_ok=True)
@@ -291,10 +329,13 @@ def main():
             for profile, streams, size in cases:
                 for repetition in range(REPETITIONS):
                     network.shape(profile)
+                    deadline = pair_deadline(profile.name, streams, size, arguments.policy)
                     record = {"profile": dataclasses.asdict(profile), "repetition": repetition,
-                              "streams": streams, "bytes": size, "before": network.counters()}
+                              "streams": streams, "bytes": size, "pair_deadline_seconds": deadline,
+                              "before": network.counters()}
                     try:
-                        record["reports"] = pair(arguments.binary.resolve(strict=True), network, streams, size, policy=arguments.policy)
+                        record["reports"] = pair(arguments.binary.resolve(strict=True), network, streams, size,
+                                                 policy=arguments.policy, deadline_seconds=deadline)
                     except Exception as error:
                         record["error"] = f"{type(error).__name__}: {error}"
                         record["server_stdout"] = getattr(error, "server_stdout", None)
@@ -308,15 +349,11 @@ def main():
                         report["runs"].append(record)
                         arguments.output.write_text(json.dumps(report, indent=2) + "\n")
                     print(profile.name, streams, size, repetition, "failed" if "error" in record else "verified", flush=True)
-            blocking, known = classify_failures(report["runs"], diagnostic=bool(arguments.case))
-            if known:
-                report["known_limits"] = [
-                    f"{record['profile']['name']}:{record['streams']}:{record['bytes']}"
-                    f" repetition {record['repetition']}" for record in known]
-                for description in report["known_limits"]:
-                    print(f"known deadline limit (MOI-QUIC-RECOVERY-001): {description}", flush=True)
-            if blocking:
-                raise RuntimeError(f"{len(blocking)} of {report['expected_pairs']} process pairs fail; complete failure evidence is preserved")
+            # Every failure blocks: the default policy keeps 60 s everywhere and
+            # the loss-limited bounds already are the measured limit (ADR 0095).
+            failures = sum("error" in record for record in report["runs"])
+            if failures:
+                raise RuntimeError(f"{failures} of {report['expected_pairs']} process pairs fail; complete failure evidence is preserved")
     except Exception as error:
         report["status"] = "failed"
         report["error"] = f"{type(error).__name__}: {error}"
@@ -325,7 +362,7 @@ def main():
             report["error_stderr"] = error.stderr
         raise
     else:
-        report["status"] = "passed_with_known_limits" if report.get("known_limits") else "passed"
+        report["status"] = "passed"
     finally:
         arguments.output.write_text(json.dumps(report, indent=2) + "\n")
 

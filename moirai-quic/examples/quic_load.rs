@@ -6,35 +6,29 @@ mod load;
 use load::{Plan, ProbeResult, endpoint, report, run};
 use std::io::{self, Write};
 use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn main() -> ProbeResult<()> {
     let recovery = load::recovery::Recovery::install()?;
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    if !(5..=6).contains(&arguments.len()) || !matches!(arguments[0].as_str(), "server" | "client")
+    if !(5..=7).contains(&arguments.len()) || !matches!(arguments[0].as_str(), "server" | "client")
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "quic_load server|client ADDR STREAMS MESSAGES FRAME_BYTES [cubic|newreno|bbr-experimental]",
+            "quic_load server|client ADDR STREAMS MESSAGES FRAME_BYTES [bbr|cubic|newreno] [PAIR_DEADLINE_SECONDS]",
         )
         .into());
     }
     let peer: SocketAddr = arguments[1].parse()?;
-    let mut plan = Plan::new(
+    let plan = Plan::new(
         arguments[2].parse()?,
         arguments[3].parse()?,
         arguments[4].parse()?,
+    )?
+    .with_options(
+        arguments.get(5).map(String::as_str),
+        arguments.get(6).map(String::as_str),
     )?;
-    plan.policy = match arguments.get(5).map(String::as_str).unwrap_or("cubic") {
-        "cubic" => moirai_quic::CongestionPolicy::Cubic,
-        "newreno" => moirai_quic::CongestionPolicy::NewReno,
-        "bbr-experimental" => moirai_quic::CongestionPolicy::ExperimentalBbr,
-        _ => {
-            return Err(
-                io::Error::new(io::ErrorKind::InvalidInput, "unknown congestion policy").into(),
-            );
-        }
-    };
     probe(arguments[0] == "server", peer, plan, &recovery)
 }
 
@@ -54,9 +48,8 @@ fn probe(
         io::stdout().flush()?;
     }
     let started = Instant::now();
-    let outcome = moirai_executor::block_on(moirai_async::timer::timeout(
-        Duration::from_secs(60),
-        async {
+    let outcome =
+        moirai_executor::block_on(moirai_async::timer::timeout(plan.pair_deadline, async {
             let exchange = run(responder, &endpoint, address, plan, started);
             let observe = recovery.observe();
             futures::pin_mut!(exchange, observe);
@@ -64,8 +57,7 @@ fn probe(
                 futures::future::Either::Left((result, _)) => result,
                 futures::future::Either::Right((never, _)) => match never {},
             }
-        },
-    ));
+        }));
     // Preserve the originating error before a peer observes connection close
     // and its controller terminates this process during endpoint drain.
     match &outcome {
