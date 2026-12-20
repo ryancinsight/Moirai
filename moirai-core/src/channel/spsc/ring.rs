@@ -216,3 +216,39 @@ impl<T: Send> Channel<T> for SpscChannel<T> {
         Some(self.ring.capacity())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn len_and_is_full_never_wrap_under_concurrent_churn() {
+        let ch = Arc::new(SpscChannel::<u64>::new(8));
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let ch = Arc::clone(&ch);
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if ch.try_send(1).is_ok() {
+                        while ch.try_recv().is_err() {
+                            std::thread::yield_now();
+                        }
+                    }
+                }
+            })
+        };
+
+        let polls = if cfg!(miri) { 2_000 } else { 200_000 };
+        for _ in 0..polls {
+            let len = ch.ring.len();
+            assert!(len <= 1, "ring held at most 1 item, observed len={len}");
+            assert!(!ch.is_full(), "8-slot ring with <=1 item reported full");
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        worker.join().expect("worker thread must complete");
+        assert!(ch.is_empty());
+    }
+}

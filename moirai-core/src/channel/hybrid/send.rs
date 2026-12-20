@@ -92,7 +92,7 @@ impl<T: Send> HybridSender<T> {
         if self.closed.load(Ordering::Acquire) {
             0
         } else {
-            self.ring.capacity() - self.ring.len()
+            self.ring.capacity().saturating_sub(self.ring.len())
         }
     }
 
