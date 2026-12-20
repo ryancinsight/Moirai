@@ -45,6 +45,13 @@ impl RwLockState {
         self.writer = true;
         Some(waker)
     }
+
+    /// Batch-grant all pending readers and return their wakers to wake outside the lock.
+    fn grant_all_readers(&mut self) -> Vec<Waker> {
+        let wakers = self.read_waiters.grant_all(());
+        self.readers += wakers.len();
+        wakers
+    }
 }
 
 impl<T> RwLock<T> {
@@ -129,10 +136,9 @@ impl<T> RwLock<T> {
 
         // Prefer waking every pending reader (reader batch); only if there are
         // none, hand the lock to the oldest waiting writer.
-        let reader_wakers = state.read_waiters.grant_all(());
+        let reader_wakers = state.grant_all_readers();
 
         if !reader_wakers.is_empty() {
-            state.readers += reader_wakers.len();
             drop(state);
             for waker in reader_wakers {
                 waker.wake();
@@ -171,8 +177,7 @@ impl<'a, T> Future for RwLockReadFuture<'a, T> {
                     return Poll::Ready(RwLockReadGuard { lock: self.lock });
                 }
                 WaiterPoll::Pending => return Poll::Pending,
-                // registration lost; fall through
-                WaiterPoll::NotRegistered => {}
+                WaiterPoll::NotRegistered => self.id = None,
             }
         }
 
@@ -230,8 +235,7 @@ impl<'a, T> Future for RwLockWriteFuture<'a, T> {
                     return Poll::Ready(RwLockWriteGuard { lock: self.lock });
                 }
                 WaiterPoll::Pending => return Poll::Pending,
-                // registration lost; fall through
-                WaiterPoll::NotRegistered => {}
+                WaiterPoll::NotRegistered => self.id = None,
             }
         }
 
@@ -257,10 +261,18 @@ impl<'a, T> Drop for RwLockWriteFuture<'a, T> {
     fn drop(&mut self) {
         if let Some(id) = self.id
             && let Ok(mut state) = self.lock.state.lock()
-            && state.write_waiters.deregister(id).is_some()
         {
-            drop(state);
-            self.lock.release_write();
+            if state.write_waiters.deregister(id).is_some() {
+                drop(state);
+                self.lock.release_write();
+            } else if !state.writer && state.write_waiters.is_empty() {
+                // Cancelling the last pending writer unblocks readers queued behind it.
+                let reader_wakers = state.grant_all_readers();
+                drop(state);
+                for waker in reader_wakers {
+                    waker.wake();
+                }
+            }
         }
     }
 }
@@ -391,5 +403,27 @@ mod tests {
             .try_read()
             .expect("read lock must be acquired after writer release");
         assert_eq!(*reader, 19);
+    }
+
+    #[test]
+    fn cancelling_pending_writer_wakes_and_admits_queued_readers() {
+        let lock = RwLock::new(0_u32);
+        let (wakes, r2_waker) = crate::sync::wait_queue::counting_waker();
+        let mut r2_cx = Context::from_waker(&r2_waker);
+        let r1 = lock.try_read().expect("R1 reads");
+        let (mut w1, mut w2, mut r2) = (lock.write(), lock.write(), lock.read());
+        assert!(poll_future(&mut w1).is_pending());
+        assert!(poll_future(&mut w2).is_pending());
+        assert!(Pin::new(&mut r2).poll(&mut r2_cx).is_pending());
+        drop(w1); // W2 still queued -> writer preference holds.
+        assert_eq!(wakes.load(std::sync::atomic::Ordering::Acquire), 0);
+        drop(w2); // Last pending writer cancelled -> R2 wakes and is admitted.
+        assert_eq!(wakes.load(std::sync::atomic::Ordering::Acquire), 1);
+        let g2 = match Pin::new(&mut r2).poll(&mut r2_cx) {
+            Poll::Ready(g) => g,
+            Poll::Pending => panic!("R2 must be admitted once pending writers cancel"),
+        };
+        drop((r1, g2));
+        assert!(lock.try_write().is_some());
     }
 }

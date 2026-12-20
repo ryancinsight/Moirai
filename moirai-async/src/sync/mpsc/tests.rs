@@ -165,3 +165,36 @@ fn oldest_pending_sender_is_woken_first() {
     ));
     assert_eq!(rx.try_recv(), Some(3));
 }
+
+#[test]
+fn dropping_granted_send_future_forwards_wakeup_to_next_sender() {
+    let (tx, mut rx) = channel::<u32>(1);
+    tx.try_send(0).expect("fill buffer");
+    let b_wakes = Arc::new(AtomicUsize::new(0));
+    let b_waker = Waker::from(Arc::new(CountingWake(Arc::clone(&b_wakes))));
+    let mut a = tx.send(1);
+    let mut b = tx.send(2);
+    assert!(poll_future(&mut a).is_pending());
+    assert!(poll_future_with_waker(&mut b, &b_waker).is_pending());
+    assert_eq!(rx.try_recv(), Some(0)); // grants A
+    drop(a); // must forward grant to B
+    assert_eq!(b_wakes.load(Ordering::Acquire), 1);
+    assert!(matches!(
+        poll_future_with_waker(&mut b, &b_waker),
+        Poll::Ready(Ok(()))
+    ));
+    assert_eq!(rx.try_recv(), Some(2));
+}
+
+#[test]
+#[should_panic(expected = "capacity > 0")]
+fn zero_capacity_channel_panics() {
+    let _ = channel::<u32>(0);
+}
+
+#[test]
+fn max_capacity_channel_does_not_panic() {
+    let (tx, mut rx) = channel::<u32>(usize::MAX);
+    tx.try_send(7).expect("send succeeds");
+    assert_eq!(rx.try_recv(), Some(7));
+}

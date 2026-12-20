@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll};
 
-use crate::sync::wait_queue::{WaitQueue, WaiterPoll};
+use crate::sync::wait_queue::{DeregisterOutcome, WaitQueue, WaiterPoll};
 
 /// Async-aware semaphore for resource limiting
 pub struct Semaphore {
@@ -114,8 +114,7 @@ impl<'a> Future for SemaphoreAcquire<'a> {
                     });
                 }
                 WaiterPoll::Pending => return Poll::Pending,
-                // registration lost; fall through to re-acquire/register
-                WaiterPoll::NotRegistered => {}
+                WaiterPoll::NotRegistered => self.id = None,
             }
         }
 
@@ -141,15 +140,24 @@ impl<'a> Future for SemaphoreAcquire<'a> {
 
 impl<'a> Drop for SemaphoreAcquire<'a> {
     fn drop(&mut self) {
-        if let Some(id) = self.id
+        let waker = if let Some(id) = self.id
             && let Ok(mut state) = self.semaphore.state.lock()
         {
-            // If we were granted a permit we never consumed, hand it back so
-            // it reaches another waiter (or the available count).
-            if state.waiters.deregister(id).is_some() {
-                drop(state);
-                self.semaphore.release();
+            // Forward an unconsumed permit directly under one lock acquisition,
+            // waking outside the lock; restore to `available` if nobody waits.
+            match state.waiters.deregister_and_forward(id) {
+                DeregisterOutcome::Forwarded(waker) => Some(waker),
+                DeregisterOutcome::Unforwarded(()) => {
+                    state.available += 1;
+                    None
+                }
+                DeregisterOutcome::NoGrant => None,
             }
+        } else {
+            None
+        };
+        if let Some(waker) = waker {
+            waker.wake();
         }
     }
 }
