@@ -195,3 +195,121 @@ fn concurrent_lookup_and_collect_share_metric_instances() {
     assert_eq!(snapshot.gauges["shared_gauge"], 7);
     assert_eq!(snapshot.histograms["shared_hist"].count, expected);
 }
+
+fn assert_valid_prometheus_exposition(text: &str) {
+    use std::collections::HashSet;
+    let (mut families, mut series, mut active) = (HashSet::new(), HashSet::new(), None);
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(rest) = line.strip_prefix("# TYPE ") {
+            let p: Vec<_> = rest.split_whitespace().collect();
+            let [name, kind] = p.as_slice() else {
+                panic!("bad TYPE: {line}")
+            };
+            assert!(matches!(*kind, "counter" | "gauge"), "bad type: {kind}");
+            let mut ch = name.chars();
+            assert!(
+                ch.next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == ':')
+            );
+            assert!(ch.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':'));
+            assert!(families.insert(*name), "duplicate # TYPE: {name}");
+            active = Some(*name);
+        } else {
+            assert!(!line.starts_with('#'), "unexpected metadata: {line}");
+            let p: Vec<_> = line.split_whitespace().collect();
+            let [name, val] = p.as_slice() else {
+                panic!("bad sample: {line}")
+            };
+            assert_eq!(active, Some(*name), "sample outside TYPE group: {line}");
+            assert!(series.insert(*name), "duplicate series: {name}");
+            assert!(val.parse::<f64>().expect("numeric value").is_finite());
+        }
+    }
+    assert!(!families.is_empty(), "empty exposition");
+}
+
+#[test]
+fn try_export_rejects_sanitization_kind_suffix_and_reserved_collisions() {
+    use super::{HistogramStats, MetricKind, MetricNameError};
+    use std::collections::HashMap;
+    let exp = PrometheusExporter::new();
+    let stats = HistogramStats {
+        count: 1,
+        sum: 0.5,
+        min: 0.5,
+        max: 0.5,
+        mean: 0.5,
+        stddev: 0.0,
+    };
+    let snap = |counters, gauges, histograms| MetricsSnapshot {
+        timestamp: UNIX_EPOCH,
+        counters,
+        gauges,
+        histograms,
+    };
+    assert!(matches!(
+        exp.try_export(&snap(
+            HashMap::from([
+                ("http.requests".to_owned(), 1),
+                ("http_requests".to_owned(), 2),
+            ]),
+            HashMap::new(),
+            HashMap::new(),
+        )),
+        Err(MetricNameError::Collision { exported_name, existing_name, .. })
+            if exported_name == "http_requests" && existing_name == "http.requests"
+    ));
+    assert!(matches!(
+        exp.try_export(&snap(
+            HashMap::from([("queue_depth".to_owned(), 1)]),
+            HashMap::from([("queue_depth".to_owned(), 2)]),
+            HashMap::new(),
+        )),
+        Err(MetricNameError::Collision {
+            kind: MetricKind::Gauge,
+            existing_kind: MetricKind::Counter,
+            ..
+        })
+    ));
+    assert!(
+        exp.try_export(&snap(
+            HashMap::from([("latency_count".to_owned(), 1)]),
+            HashMap::new(),
+            HashMap::from([("latency".to_owned(), stats.clone())]),
+        ))
+        .is_err()
+    );
+    let hist_collision = snap(
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::from([
+            ("lat.s".to_owned(), stats.clone()),
+            ("lat_s".to_owned(), stats.clone()),
+        ]),
+    );
+    assert!(matches!(
+        exp.try_export(&hist_collision),
+        Err(MetricNameError::Collision {
+            kind: MetricKind::Histogram,
+            existing_kind: MetricKind::Histogram,
+            ..
+        })
+    ));
+    assert!(std::panic::catch_unwind(|| exp.export(&hist_collision)).is_err());
+    assert!(matches!(
+        exp.try_export(&snap(
+            HashMap::from([("moirai.snapshot.timestamp.seconds".to_owned(), 1)]),
+            HashMap::new(),
+            HashMap::new(),
+        )),
+        Err(MetricNameError::ReservedName { .. })
+    ));
+    let ok = exp
+        .try_export(&snap(
+            HashMap::from([("http.requests".to_owned(), 3)]),
+            HashMap::from([("workers:active".to_owned(), 2)]),
+            HashMap::from([("latency".to_owned(), stats)]),
+        ))
+        .expect("distinct metrics must export");
+    assert_valid_prometheus_exposition(&ok);
+}
