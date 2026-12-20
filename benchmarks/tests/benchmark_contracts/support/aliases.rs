@@ -40,6 +40,20 @@ const SPLIT_MODULE_ALIASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "../moirai-iter/src/parallel/sources.rs",
+        &[
+            "../moirai-iter/src/parallel/sources.rs",
+            "../moirai-iter/src/parallel/sources/borrowed.rs",
+        ],
+    ),
+    (
+        "../moirai-iter/src/parallel/consumers.rs",
+        &[
+            "../moirai-iter/src/parallel/consumers.rs",
+            "../moirai-iter/src/parallel/consumers/terminals.rs",
+        ],
+    ),
+    (
         "../moirai-executor/src/schedule/queue/mod.rs",
         &[
             "../moirai-executor/src/schedule/queue/mod.rs",
