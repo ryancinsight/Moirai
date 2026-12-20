@@ -353,6 +353,7 @@ const SPLIT_MODULE_ALIASES: &[(&str, &[&str])] = &[
         &[
             "../moirai-async/src/executor/mod.rs",
             "../moirai-async/src/executor/core.rs",
+            "../moirai-async/src/executor/core/tests.rs",
             "../moirai-async/src/executor/task.rs",
             "../moirai-async/src/executor/stats.rs",
             "../moirai-async/src/executor/waker.rs",
