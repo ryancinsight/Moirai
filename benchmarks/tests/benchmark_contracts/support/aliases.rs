@@ -178,6 +178,7 @@ const SPLIT_MODULE_ALIASES: &[(&str, &[&str])] = &[
             "../moirai-executor/src/registry/registry.rs",
             "../moirai-executor/src/registry/diagnostics.rs",
             "../moirai-executor/src/registry/tests.rs",
+            "../moirai-executor/src/registry/waker_slot.rs",
         ],
     ),
     (

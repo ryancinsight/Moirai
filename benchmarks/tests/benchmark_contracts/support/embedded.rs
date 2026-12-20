@@ -158,6 +158,7 @@ embedded_sources![
     "../moirai-executor/src/registry/state.rs",
     "../moirai-executor/src/registry/tests.rs",
     "../moirai-executor/src/registry/token.rs",
+    "../moirai-executor/src/registry/waker_slot.rs",
     "../moirai-executor/src/schedule/class/mod.rs",
     "../moirai-executor/src/schedule/job/mod.rs",
     "../moirai-executor/src/schedule/mod.rs",
