@@ -48,6 +48,7 @@ impl<T> MpmcSender<T> {
     pub fn is_closed(&self) -> bool {
         self.channel
             .closed
+            .0
             .load(std::sync::atomic::Ordering::Acquire)
     }
 }
@@ -76,6 +77,7 @@ impl<T> Drop for MpmcSender<T> {
             guard.closed = true;
             self.channel
                 .closed
+                .0
                 .store(true, std::sync::atomic::Ordering::Release);
             not_empty.notify_all();
         }

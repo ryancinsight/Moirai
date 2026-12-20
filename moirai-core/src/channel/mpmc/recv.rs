@@ -60,6 +60,7 @@ impl<T> Drop for MpmcReceiver<T> {
             guard.closed = true;
             self.channel
                 .closed
+                .0
                 .store(true, std::sync::atomic::Ordering::Release);
             not_full.notify_all();
         }
