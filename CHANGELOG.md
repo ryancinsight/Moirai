@@ -19,9 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/` path, dot segments, unescaped `'` in queries, percent-encoded hosts, and
   non-canonical IPv4/IPv6 literals) instead of admitting entries that can never
   byte-match WebKit's `absoluteString`.
+- **#796**: Removed unused placeholder `moirai_iter::windows::WindowsMut`
+  (overlapping mutable slices cannot soundly implement `Iterator`).
 
 ### Fixed
 
+- **#796**: Delegated
+  `moirai_iter::windows::{Windows, Chunks, ChunksMut, ChunksExact, ChunksExactMut}`
+  to `core::slice` via `#[repr(transparent)]` wrappers (fixing `next_back`,
+  exhausted `last()`, drifting `remainder()`, and `nth(usize::MAX)` overflow;
+  adding `FusedIterator` and removing spurious `T: Clone` bounds).
 - **#773**: `moirai-metrics` now validates Prometheus exported-name uniqueness
   (sanitized keys, cross-kind names, synthetic histogram suffixes, and
   `moirai_snapshot_timestamp_seconds`) under a single registry lock, adds
