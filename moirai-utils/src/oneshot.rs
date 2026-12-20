@@ -311,5 +311,10 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
     )
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into oneshot handles in R4-4b-1b")
+)]
+mod state;
 #[cfg(test)]
 mod tests;
