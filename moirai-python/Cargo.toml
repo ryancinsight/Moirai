@@ -23,7 +23,7 @@ parallel = ["moirai/parallel"]
 mnemosyne = ["moirai/mnemosyne"]
 
 [dependencies]
-moirai = { package = "moirai-runtime", path = "../moirai", version = "0.14.0" }
+moirai = { package = "moirai-runtime", path = "../moirai", version = "0.15.0" }
 pyo3.workspace = true
 
 [lints]

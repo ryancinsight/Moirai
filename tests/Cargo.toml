@@ -11,8 +11,8 @@ publish = false
 description = "Integration tests for Moirai concurrency library"
 
 [dependencies]
-moirai = { package = "moirai-runtime", path = "../moirai", version = "0.14.0", features = ["full"] }
-moirai-utils = { path = "../moirai-utils", version = "0.12.2", features = ["std"] }
+moirai = { package = "moirai-runtime", path = "../moirai", version = "0.15.0", features = ["full"] }
+moirai-utils = { path = "../moirai-utils", version = "0.13.0", features = ["std"] }
 tokio = { version = "1.0", default-features = false, features = ["io-util", "macros", "rt"], optional = true }
 tempfile = "3.0"
 futures = "0.3"
