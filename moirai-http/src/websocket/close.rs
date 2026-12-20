@@ -61,8 +61,7 @@ pub(super) fn parse_close_payload(payload: &[u8]) -> io::Result<ClosePayload<'_>
         [_] => Err(protocol_error("WebSocket close payload has one byte")),
         [high, low, reason @ ..] => {
             let code = u16::from_be_bytes([*high, *low]);
-            let valid_range = (1000..=2999).contains(&code) || (3000..=4999).contains(&code);
-            if !valid_range || matches!(code, 1004 | 1005 | 1006 | 1015) {
+            if !matches!(code, 1000..=1003 | 1007..=1014 | 3000..=4999) {
                 return Err(protocol_error("WebSocket close code is reserved"));
             }
             let reason = std::str::from_utf8(reason)
@@ -77,4 +76,32 @@ pub(super) fn parse_close_payload(payload: &[u8]) -> io::Result<ClosePayload<'_>
 
 pub(super) fn protocol_error(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_code_validation_uses_rfc6455_allow_list() {
+        for valid in [
+            1000u16, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 3000, 4999,
+        ] {
+            let bytes = valid.to_be_bytes();
+            let parsed =
+                parse_close_payload(&bytes).expect("assigned/private close code must be accepted");
+            assert_eq!(parsed.code, Some(valid));
+        }
+        for invalid in [
+            0u16, 999, 1004, 1005, 1006, 1015, 1016, 1100, 2000, 2032, 2999, 5000,
+        ] {
+            let err = parse_close_payload(&invalid.to_be_bytes())
+                .err()
+                .expect("reserved/unassigned close code must be rejected");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "code={invalid}");
+        }
+        assert!(parse_close_payload(&[]).is_ok());
+        assert!(parse_close_payload(&[0x03]).is_err());
+        assert!(parse_close_payload(&[0x03, 0xe8, 0xff]).is_err());
+    }
 }
