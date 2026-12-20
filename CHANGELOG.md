@@ -20,6 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   non-canonical IPv4/IPv6 literals) instead of admitting entries that can never
   byte-match WebKit's `absoluteString`.
 
+### Fixed
+
+- **#773**: `moirai-metrics` now validates Prometheus exported-name uniqueness
+  (sanitized keys, cross-kind names, synthetic histogram suffixes, and
+  `moirai_snapshot_timestamp_seconds`) under a single registry lock, adds
+  fallible `try_counter`/`try_gauge`/`try_histogram` and
+  `PrometheusExporter::try_export`, tightens `PrometheusExporter::export` and
+  `counter`/`gauge`/`histogram` to panic on colliding/reserved names instead of
+  emitting duplicate families, and preserves zero-allocation lookup hits.
+
 ## [1.0.0-rc.1] - Unreleased
 
 ### Changed

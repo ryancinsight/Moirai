@@ -46,25 +46,31 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 #[test]
 fn repeated_metric_lookups_allocate_nothing() {
     let metrics = Metrics::new();
-    let base_counter = metrics.counter("hit");
-    let base_gauge = metrics.gauge("hit");
-    let base_histogram = metrics.histogram("hit");
+    let base_counter = metrics.counter("hit_counter");
+    let base_gauge = metrics.gauge("hit_gauge");
+    let base_histogram = metrics.histogram("hit_histogram");
 
     base_counter.increment();
     base_gauge.set(42);
     base_histogram.record(2.5);
 
     ALLOCATIONS.store(0, Ordering::Relaxed);
-    let c = metrics.counter("hit");
-    let g = metrics.gauge("hit");
-    let h = metrics.histogram("hit");
+    let c = metrics.counter("hit_counter");
+    let g = metrics.gauge("hit_gauge");
+    let h = metrics.histogram("hit_histogram");
+    let tc = metrics.try_counter("hit_counter").expect("hit");
+    let tg = metrics.try_gauge("hit_gauge").expect("hit");
+    let th = metrics.try_histogram("hit_histogram").expect("hit");
     c.increment();
+    tc.increment();
     g.set(99);
+    tg.increment();
     h.record(3.5);
+    th.record(4.5);
     let allocations = ALLOCATIONS.load(Ordering::Relaxed);
 
     assert_eq!(allocations, 0);
-    assert_eq!(base_counter.get(), 2);
-    assert_eq!(base_gauge.get(), 99);
-    assert_eq!(base_histogram.stats().count, 2);
+    assert_eq!(base_counter.get(), 3);
+    assert_eq!(base_gauge.get(), 100);
+    assert_eq!(base_histogram.stats().count, 3);
 }
