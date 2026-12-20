@@ -313,3 +313,72 @@ fn try_export_rejects_sanitization_kind_suffix_and_reserved_collisions() {
         .expect("distinct metrics must export");
     assert_valid_prometheus_exposition(&ok);
 }
+
+#[test]
+fn metric_registration_rejects_collisions_atomically() {
+    use super::{MetricKind, MetricNameError};
+    let m = Metrics::new();
+    m.counter("http.requests").add(3);
+    assert!(matches!(
+        m.try_counter("http_requests"),
+        Err(MetricNameError::Collision { exported_name, existing_name, .. })
+            if exported_name == "http_requests" && existing_name == "http.requests"
+    ));
+    m.counter("a-b").increment();
+    assert!(m.try_counter("a b").is_err());
+    m.counter("1abc").increment();
+    assert!(m.try_counter("_1abc").is_err());
+    m.gauge("queue_depth").set(7);
+    assert!(matches!(
+        m.try_counter("queue_depth"),
+        Err(MetricNameError::Collision {
+            kind: MetricKind::Counter,
+            existing_kind: MetricKind::Gauge,
+            ..
+        })
+    ));
+    m.histogram("latency").record(0.25);
+    assert!(m.try_counter("latency_count").is_err() && m.try_gauge("latency_stddev").is_err());
+    m.gauge("req_stddev").set(1);
+    assert!(m.try_histogram("req").is_err() && m.try_counter("req_count").is_ok());
+    assert!(matches!(
+        m.try_counter("moirai_snapshot_timestamp_seconds"),
+        Err(MetricNameError::ReservedName { .. })
+    ));
+    assert!(matches!(
+        m.try_gauge("moirai.snapshot.timestamp.seconds"),
+        Err(MetricNameError::ReservedName { .. })
+    ));
+    assert_valid_prometheus_exposition(&PrometheusExporter::new().export(&m.collect()));
+}
+
+#[test]
+fn concurrent_colliding_registration_admits_exactly_one() {
+    use super::MetricNameError;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let m = Arc::new(Metrics::new());
+    let barrier = Arc::new(Barrier::new(2));
+    let handles: Vec<_> = ["race.a", "race_a"]
+        .into_iter()
+        .map(|name| {
+            let (m, barrier) = (Arc::clone(&m), Arc::clone(&barrier));
+            thread::spawn(move || {
+                barrier.wait();
+                m.try_counter(name)
+            })
+        })
+        .collect();
+    let results: Vec<_> = handles
+        .into_iter()
+        .map(|h| h.join().expect("thread panicked"))
+        .collect();
+    let oks = results.iter().filter(|r| r.is_ok()).count();
+    let collisions = results
+        .iter()
+        .filter(|r| matches!(r, Err(MetricNameError::Collision { .. })))
+        .count();
+    assert_eq!((oks, collisions), (1, 1));
+    assert_valid_prometheus_exposition(&PrometheusExporter::new().export(&m.collect()));
+}
