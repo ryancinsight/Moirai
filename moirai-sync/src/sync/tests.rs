@@ -353,6 +353,41 @@ fn test_spinlock_send_sync() {
     assert_eq!(handle.join().unwrap(), 42);
 }
 
+#[test]
+fn test_spinlock_spin_only_backoff_and_zst_size() {
+    use super::spin_lock::{AdaptiveBackoff, SpinOnlyBackoff};
+    use std::mem::size_of;
+
+    assert_eq!(size_of::<AdaptiveBackoff>(), 0);
+    assert_eq!(size_of::<SpinOnlyBackoff>(), 0);
+    assert_eq!(
+        size_of::<SpinLock<u64, AdaptiveBackoff>>(),
+        size_of::<SpinLock<u64, SpinOnlyBackoff>>()
+    );
+
+    let lock = Arc::new(SpinLock::<usize, SpinOnlyBackoff>::with_backoff(0));
+    {
+        let mut guard = lock.lock();
+        *guard = 1;
+    }
+    assert_eq!(*lock.lock(), 1);
+
+    let mut handles = Vec::new();
+    for _ in 0..TEST_THREAD_COUNT {
+        let lock = lock.clone();
+        handles.push(thread::spawn(move || {
+            for _ in 0..OPERATIONS_PER_THREAD {
+                let mut guard = lock.lock();
+                *guard += 1;
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    assert_eq!(*lock.lock(), 1 + TEST_THREAD_COUNT * OPERATIONS_PER_THREAD);
+}
+
 use super::resource_pool::{ShardedResourcePool, SizeBounded};
 
 struct TestResource {

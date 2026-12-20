@@ -16,5 +16,7 @@ mod tests;
 pub use self::concurrent_hash_map::{ConcurrentHashMap, SegmentPoisoned};
 pub use self::futex_mutex::{FutexMutex, FutexMutexGuard};
 pub use self::resource_pool::{ShardedResourcePool, SizeBounded};
-pub use self::spin_lock::{SpinLock, SpinLockGuard};
+pub use self::spin_lock::{
+    AdaptiveBackoff, AdaptiveBackoffState, BackoffPolicy, SpinLock, SpinLockGuard, SpinOnlyBackoff,
+};
 pub use self::wait_group::WaitGroup;

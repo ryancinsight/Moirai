@@ -98,7 +98,7 @@ mod tests {
 
     #[test]
     fn test_prefetch_slice() {
-        let data = vec![1, 2, 3, 4, 5];
+        let data = [1, 2, 3, 4, 5];
         // This should not panic
         prefetch_slice_read(&data);
 
