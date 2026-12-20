@@ -5,6 +5,21 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-rc.2] - Unreleased
+
+### Breaking
+
+- **#780**: Removed unused placeholder executor config surface (`PreemptionConfig`,
+  `MemoryConfig`, `SMALL_POOL_SIZE`, `MEDIUM_POOL_SIZE`, `LARGE_POOL_SIZE`,
+  `ExecutorConfig::{preemption, memory}`, and
+  `ExecutorBuilder::{preemption_config, memory_config}`), which defaulted to
+  enabled without being read anywhere in the workspace.
+- **#777**: `ExternalLinks::new` now rejects non-canonical WHATWG HTTPS URLs
+  (uppercase scheme/host, default `:443`, zero, or leading-zero ports, missing
+  `/` path, dot segments, unescaped `'` in queries, percent-encoded hosts, and
+  non-canonical IPv4/IPv6 literals) instead of admitting entries that can never
+  byte-match WebKit's `absoluteString`.
+
 ## [1.0.0-rc.1] - Unreleased
 
 ### Changed

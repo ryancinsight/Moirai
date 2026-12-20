@@ -12,7 +12,7 @@ pub mod placement;
 pub mod spawner;
 
 pub use builder::ExecutorBuilder;
-pub use config::{CleanupConfig, ExecutorConfig, MemoryConfig, PreemptionConfig};
+pub use config::{CleanupConfig, ExecutorConfig};
 pub use control::ExecutorControl;
 pub use manager::{TaskManager, TaskStats, TaskStatus};
 pub use parallelism::logical_parallelism;
