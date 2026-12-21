@@ -8,7 +8,7 @@ use super::*;
 use moirai_core::error::ExecutorError;
 use moirai_core::error::ExecutorResult;
 
-/// The fallible form of [`for_each_chunk_mut_with`](super::for_each_chunk_mut_with).
+/// The fallible form of [`for_each_chunk_mut_with`].
 ///
 /// # Errors
 ///
@@ -33,7 +33,7 @@ where
     )
 }
 
-/// The fallible form of [`for_each_chunk_mut_with_state`](super::for_each_chunk_mut_with_state).
+/// The fallible form of [`for_each_chunk_mut_with_state`].
 ///
 /// # Errors
 ///
@@ -94,7 +94,7 @@ where
     })
 }
 
-/// The fallible form of [`for_each_chunk_pair_mut_enumerated_with`](super::for_each_chunk_pair_mut_enumerated_with).
+/// The fallible form of [`for_each_chunk_pair_mut_enumerated_with`].
 ///
 /// # Errors
 ///
@@ -121,7 +121,7 @@ where
     )
 }
 
-/// The fallible form of [`for_each_chunk_quad_mut_enumerated_with`](super::for_each_chunk_quad_mut_enumerated_with).
+/// The fallible form of [`for_each_chunk_quad_mut_enumerated_with`].
 ///
 /// # Errors
 ///
@@ -152,7 +152,7 @@ where
     )
 }
 
-/// The fallible form of [`for_each_chunk_triple_mut_enumerated_with`](super::for_each_chunk_triple_mut_enumerated_with).
+/// The fallible form of [`for_each_chunk_triple_mut_enumerated_with`].
 ///
 /// # Errors
 ///
@@ -181,7 +181,7 @@ where
     )
 }
 
-/// The fallible form of [`for_each_chunk_mut_enumerated_with`](super::for_each_chunk_mut_enumerated_with).
+/// The fallible form of [`for_each_chunk_mut_enumerated_with`].
 ///
 /// # Errors
 ///
@@ -207,7 +207,7 @@ where
 }
 
 /// The fallible form of
-/// [`for_each_chunk_buffers_mut_enumerated_with`](super::for_each_chunk_buffers_mut_enumerated_with).
+/// [`for_each_chunk_buffers_mut_enumerated_with`].
 ///
 /// # Errors
 ///

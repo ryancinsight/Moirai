@@ -8,7 +8,7 @@ use super::*;
 use moirai_core::error::ExecutorError;
 use moirai_core::error::ExecutorResult;
 
-/// The fallible form of [`par_partition_for_each`](super::par_partition_for_each).
+/// The fallible form of [`par_partition_for_each`].
 ///
 /// # Errors
 ///
@@ -27,7 +27,7 @@ where
     try_par_partition_for_each_with_policy::<Parallel, T, F>(cells, chunk_size, f)
 }
 
-/// The fallible form of [`par_partition_for_each_with_policy`](super::par_partition_for_each_with_policy).
+/// The fallible form of [`par_partition_for_each_with_policy`].
 ///
 /// # Errors
 ///
@@ -81,7 +81,7 @@ where
     })
 }
 
-/// The fallible form of [`par_partition_map`](super::par_partition_map).
+/// The fallible form of [`par_partition_map`].
 ///
 /// # Errors
 ///
@@ -101,7 +101,7 @@ where
     try_par_partition_map_with_policy::<Parallel, T, R, F>(cells, chunk_size, f)
 }
 
-/// The fallible form of [`par_partition_map_with_policy`](super::par_partition_map_with_policy).
+/// The fallible form of [`par_partition_map_with_policy`].
 ///
 /// # Errors
 ///
