@@ -1,7 +1,9 @@
 //! Borrowed-slice and reference-vector parallel iterator sources.
 
 use super::super::{Consumer, IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
-use super::{PARALLEL_DRIVE_THRESHOLD, VecParIter, drive_split, move_vec_items_into};
+use super::{
+    PARALLEL_DRIVE_THRESHOLD, VecParIter, drive_split, move_vec_items_into, split_vec_halves,
+};
 use std::ops::ControlFlow;
 
 impl<'data, T: Send + Sync + 'data> IntoParallelRefIterator<'data> for Vec<T> {
@@ -220,11 +222,7 @@ impl<'a, T: Send + Sync> ParallelIterator for RefVecParIter<'a, T> {
             return consumer.consume(self);
         }
 
-        let mut data = self.data;
-        let mid = data.len() / 2;
-        let right_data = data.split_off(mid);
-        let left_data = std::mem::take(&mut data);
-
+        let (left_data, right_data) = split_vec_halves(self.data);
         let (left_consumer, right_consumer) = consumer.split_at(left_data.len());
 
         drive_split(

@@ -2,9 +2,9 @@
 
 use super::base::ExecutionBase;
 use super::error::ExecutionError;
-use super::hybrid::owned_chunks;
-use super::{concat_chunks, filter_owned, map_owned, reduce_owned};
-use crate::base::SendPtr;
+use super::{
+    ChunkLanes, concat_chunks, filled, filter_owned, map_owned, map_owned_chunks, reduce_owned,
+};
 use std::fmt::Debug;
 
 /// Parallel execution context for CPU-bound work
@@ -45,43 +45,23 @@ impl ParallelContext {
 
 impl ParallelContext {
     /// Split `items` into owned chunks, run `op` once per chunk on the global
-    /// executor, and return the chunk results in chunk order.
+    /// executor's compute lanes, and return one filled slot per chunk in chunk
+    /// order.
     ///
-    /// Generic only over the item and result types. The caller's closure
-    /// arrives as one `dyn` call per chunk, so a new closure costs its own
-    /// per-item loop and not another copy of this slot bookkeeping.
-    fn map_owned_chunks<T, U>(&self, items: Vec<T>, op: &(dyn Fn(Vec<T>) -> U + Sync)) -> Vec<U>
+    /// Each chunk is taken out of one input slot and its result written to the
+    /// matching output slot, so ordering falls out of the index domain rather
+    /// than a post-hoc sort of whatever arrived, and a panicking chunk reaches
+    /// the caller instead of shortening the result.
+    fn map_owned_chunks<T, U>(
+        &self,
+        items: Vec<T>,
+        op: &(dyn Fn(Vec<T>) -> U + Sync),
+    ) -> Vec<Option<U>>
     where
         T: Send,
         U: Send,
     {
-        let chunk_size = self.chunk_size.max(1);
-        let mut chunks = owned_chunks(items, chunk_size);
-        let num_chunks = chunks.len();
-
-        // One owned input slot and one owned output slot per chunk. The chunk
-        // is taken out and the result written back through the same index, so
-        // ordering falls out of the index domain rather than a post-hoc sort of
-        // whatever arrived — the previous channel collect ended as soon as the
-        // senders dropped, so a panicking chunk silently returned a short `Vec`.
-        let mut chunk_results: Vec<Option<U>> = Vec::with_capacity(num_chunks);
-        for _ in 0..num_chunks {
-            chunk_results.push(None);
-        }
-        let chunks_ptr = SendPtr(chunks.as_mut_ptr());
-        let results_ptr = SendPtr(chunk_results.as_mut_ptr());
-
-        // SAFETY: the fan-out visits each index in `0..num_chunks` exactly once,
-        // so no two lanes touch the same input or output slot, and both vectors
-        // outlive the joined call. Taking a chunk leaves an empty `Vec` behind.
-        let run_chunk = |idx: usize| unsafe {
-            let chunk = std::mem::take(&mut *chunks_ptr.as_ptr().add(idx));
-            *results_ptr.as_ptr().add(idx) = Some(op(chunk));
-        };
-
-        crate::base::fan_out_chunks(num_chunks, &run_chunk);
-
-        filled_slots(chunk_results)
+        map_owned_chunks(items, self.chunk_size, ChunkLanes::Compute, op)
     }
 
     /// Execute an iterator operation with parallel processing
@@ -131,7 +111,10 @@ impl ParallelContext {
         }
 
         let chunk_results = self.map_owned_chunks(items, &filter_chunk);
-        let total_len = chunk_results.iter().map(Vec::len).sum();
+        let total_len = chunk_results
+            .iter()
+            .map(|chunk| chunk.as_ref().map_or(0, Vec::len))
+            .sum();
         Ok(concat_chunks(chunk_results, total_len))
     }
 
@@ -153,7 +136,7 @@ impl ParallelContext {
         }
 
         let partials = self.map_owned_chunks(items, &reduce_chunk);
-        Ok(partials.into_iter().flatten().reduce(&func))
+        Ok(partials.into_iter().filter_map(filled).reduce(&func))
     }
 
     /// Execute a closure with the context
@@ -171,17 +154,6 @@ impl ExecutionBase for ParallelContext {
     fn context_type(&self) -> &'static str {
         "Parallel"
     }
-}
-
-/// Unwrap one filled slot per chunk, reusing the slot vector's allocation.
-///
-/// Generic over the result type only, so the in-place collect is generated
-/// once per result type rather than once per item and result pair.
-fn filled_slots<U>(slots: Vec<Option<U>>) -> Vec<U> {
-    slots
-        .into_iter()
-        .map(|slot| slot.expect("invariant: every chunk index produced a result"))
-        .collect()
 }
 
 #[cfg(test)]
