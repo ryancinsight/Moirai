@@ -64,7 +64,7 @@ impl<'a, T: Sync> ZeroCopyParallelIter<'a, T> {
                 let chunk = *chunks.get_unchecked(index);
                 let chunk_slice = std::slice::from_raw_parts(chunk.as_ptr(), chunk.len());
                 let func_ref = &*(func_ptr.as_ptr() as *const F);
-                let cache_line_elements = (CACHE_LINE_SIZE / mem::size_of::<T>().max(1)).max(1);
+                let cache_line_elements = super::elements_per_bytes::<T>(CACHE_LINE_SIZE);
                 for (offset, item) in chunk_slice.iter().enumerate() {
                     if offset % cache_line_elements == 0
                         && offset + cache_line_elements < chunk_slice.len()

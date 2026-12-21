@@ -24,6 +24,15 @@ pub use moirai_utils::CACHE_LINE_SIZE;
 /// Chunk size for cache-friendly iteration.
 pub const CACHE_CHUNK_SIZE: usize = 16_384;
 
+/// Number of `T` elements fitting in `bytes`, ZST-safe and clamped to at least `1`.
+pub(crate) const fn elements_per_bytes<T>(bytes: usize) -> usize {
+    let per = match bytes.checked_div(core::mem::size_of::<T>()) {
+        Some(n) => n,
+        None => bytes,
+    };
+    if per == 0 { 1 } else { per }
+}
+
 /// Extension methods for cache-aware borrowed-slice iteration.
 pub trait CacheIterExt<T> {
     /// Iterate windows of window_size elements.

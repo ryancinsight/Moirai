@@ -1,8 +1,6 @@
 //! Sequential cache-sized window and chunk iterators.
 
-use std::mem;
-
-use super::{CACHE_CHUNK_SIZE, prefetch_read_data};
+use super::{CACHE_CHUNK_SIZE, elements_per_bytes, prefetch_read_data};
 
 /// Iterator over borrowed windows.
 pub struct WindowIterator<'a, T> {
@@ -28,7 +26,7 @@ impl<'a, T> WindowIterator<'a, T> {
 
     /// Create non-overlapping cache-sized windows.
     pub fn for_cache(data: &'a [T]) -> Self {
-        let window = CACHE_CHUNK_SIZE / mem::size_of::<T>().max(1);
+        let window = elements_per_bytes::<T>(CACHE_CHUNK_SIZE);
         Self::new(data, window, window)
     }
 }
@@ -68,7 +66,7 @@ pub struct CacheAlignedChunks<'a, T> {
 impl<'a, T> CacheAlignedChunks<'a, T> {
     /// Create cache-sized chunks over data.
     pub fn new(data: &'a [T]) -> Self {
-        let chunk_size = (CACHE_CHUNK_SIZE / mem::size_of::<T>().max(1)).max(1);
+        let chunk_size = elements_per_bytes::<T>(CACHE_CHUNK_SIZE);
         Self {
             data,
             chunk_size,

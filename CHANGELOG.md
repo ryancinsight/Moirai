@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **#800**: Added `UnifiedSender::close` and last-sender close-on-drop on
+  `UnifiedChannel`, extracted shared ZST-safe `cache::elements_per_bytes` (fixing
+  `CacheAwareIterator` `T > 64 B` and `WindowIterator::for_cache`
+  `T > CACHE_CHUNK_SIZE` panics), added `StreamingIterator::try_next`, post-close
+  drain, backoff waiting, and `FusedIterator`, removed dead `current_chunk` from
+  `CacheAwareIterator`, and wired real `prefetch_read_data` hints in
+  `CacheAwareIterator::{map_with_prefetch, next}`.
 - **#799**: Made `ChannelMerger` honor `FusableChannel::is_closed` with a
   post-close drain pass, added non-blocking `ChannelMerger::try_next -> TryNext`,
   implemented `FusedIterator`, separated `MergeStrategy::Priority` (always

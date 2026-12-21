@@ -130,3 +130,18 @@ fn try_send_returns_value_on_full_send_consumes() {
     assert_eq!(receiver.recv().unwrap(), 1);
     assert!(receiver.recv().is_err());
 }
+
+#[test]
+fn dropping_last_sender_closes_channel_while_keeping_buffered_items() {
+    let (sender, receiver) = unified_channel::<i32>(8).unwrap();
+    let clone = sender.clone();
+    sender.send(10).unwrap();
+    drop(sender);
+    assert!(!receiver.is_closed());
+    clone.send(20).unwrap();
+    drop(clone);
+    assert!(receiver.is_closed());
+    assert_eq!(receiver.recv(), Ok(10));
+    assert_eq!(receiver.recv(), Ok(20));
+    assert_eq!(receiver.recv(), Err(ChannelError::Closed));
+}
