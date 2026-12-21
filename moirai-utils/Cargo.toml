@@ -19,6 +19,11 @@ description = "Utility functions and data structures for Moirai concurrency libr
 criterion = { workspace = true }
 proptest = { workspace = true }
 
+# loom model checker — only compiled under `--cfg loom` (see the MPMC ring
+# model in `tests/loom_mpmc_queue.rs`).
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
+
 [features]
 default = ["std"]
 std = []

@@ -13,9 +13,6 @@
 pub mod interleaved_execution_tests;
 
 #[cfg(test)]
-pub mod memory_ordering_edge_tests;
-
-#[cfg(test)]
 pub mod io_compat_tests;
 
 /// Integration tests for the complete Moirai system.
