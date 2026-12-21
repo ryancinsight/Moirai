@@ -4,16 +4,17 @@ use std::io;
 
 use moirai_async::io::AsyncReadExt;
 
-use crate::wire::{is_token, valid_field_value};
+use crate::wire::{is_token, read_window, valid_field_value};
 
 pub(crate) const MAX_HEADER_SLOTS: usize = 128;
+const REQUEST_READ_BYTES: usize = 1024;
 
 /// A validated HTTP request line and header block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpRequestHead {
     method: String,
     target: String,
-    version: String,
+    version: &'static str,
     headers: Vec<(String, String)>,
 }
 
@@ -33,7 +34,7 @@ impl HttpRequestHead {
     /// Returns the HTTP version token.
     #[must_use]
     pub fn version(&self) -> &str {
-        &self.version
+        self.version
     }
 
     /// Returns the first header value matching `name` case-insensitively.
@@ -71,63 +72,46 @@ pub(crate) async fn read_request_head<S: AsyncReadExt + Unpin>(
         ));
     }
 
-    let mut bytes = Vec::with_capacity(max_header_bytes.min(4096));
+    let mut bytes = Vec::with_capacity(max_header_bytes.min(REQUEST_READ_BYTES));
+    let mut filled = 0;
     let mut scanned = 0;
     loop {
-        if let Some(consumed) =
-            header_end(bytes.split_at(scanned).1).and_then(|consumed| scanned.checked_add(consumed))
+        let buffered = bytes.split_at(filled).0;
+        if let Some(consumed) = header_end(buffered.split_at(scanned).1)
+            .and_then(|consumed| scanned.checked_add(consumed))
         {
-            let head = bytes
-                .get(..consumed)
-                .ok_or_else(|| io::Error::other("request delimiter exceeded buffered bytes"))?;
-            let remainder = bytes
-                .get(consumed..)
-                .ok_or_else(|| io::Error::other("request remainder exceeded buffered bytes"))?
-                .to_vec();
-            return parse_request_head(head, remainder, max_header_count);
+            let (head, remainder) = buffered.split_at(consumed);
+            let request = parse_request_head(head, max_header_count)?;
+            let remaining = remainder.len();
+            if remaining >= bytes.capacity() / 2 {
+                bytes.copy_within(consumed..filled, 0);
+                bytes.truncate(remaining);
+                return Ok((request, bytes));
+            }
+            return Ok((request, remainder.to_vec()));
         }
         // A partial delimiter can begin in the last three scanned bytes.
-        scanned = bytes.len().saturating_sub(3);
-        if bytes.len() >= max_header_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
+        scanned = filled.saturating_sub(3);
+        let budget = max_header_bytes.saturating_sub(filled);
+        if budget == 0 {
+            return Err(invalid_request(
                 "HTTP request headers exceed configured byte bound",
             ));
         }
 
-        let available = max_header_bytes
-            .checked_sub(bytes.len())
-            .ok_or_else(|| io::Error::other("HTTP request buffer exceeded its configured bound"))?;
-        let mut chunk = [0u8; 1024];
-        let read_len = chunk.len().min(available);
-        let target = chunk
-            .get_mut(..read_len)
-            .ok_or_else(|| io::Error::other("HTTP read slice exceeded its buffer"))?;
-        let count = stream.read(target).await?;
+        let count =
+            read_window::<_, REQUEST_READ_BYTES>(stream, &mut bytes, filled, budget).await?;
         if count == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "connection closed before HTTP request headers completed",
             ));
         }
-        if count > available {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "HTTP request headers exceed configured byte bound",
-            ));
-        }
-        let chunk = chunk
-            .get(..count)
-            .ok_or_else(|| io::Error::other("HTTP read count exceeded buffer"))?;
-        bytes.extend_from_slice(chunk);
+        filled = filled.saturating_add(count);
     }
 }
 
-fn parse_request_head(
-    bytes: &[u8],
-    remainder: Vec<u8>,
-    max_header_count: usize,
-) -> io::Result<(HttpRequestHead, Vec<u8>)> {
+fn parse_request_head(bytes: &[u8], max_header_count: usize) -> io::Result<HttpRequestHead> {
     let mut storage = [httparse::EMPTY_HEADER; MAX_HEADER_SLOTS];
     let mut request = httparse::Request::new(&mut storage);
     let parsed = request.parse(bytes).map_err(|error| {
@@ -164,10 +148,11 @@ fn parse_request_head(
     let target = request
         .path
         .ok_or_else(|| invalid_request("HTTP request has no target"))?;
-    let version = request
-        .version
-        .ok_or_else(|| invalid_request("HTTP request has no version"))?;
-    let version = format!("HTTP/1.{version}");
+    let version = match request.version {
+        Some(0) => "HTTP/1.0",
+        Some(1) => "HTTP/1.1",
+        _ => return Err(invalid_request("HTTP request has no version")),
+    };
     if !target.starts_with('/') {
         return Err(invalid_request("HTTP request target must be origin-form"));
     }
@@ -189,15 +174,12 @@ fn parse_request_head(
         headers.push((name, value.trim().to_owned()));
     }
 
-    Ok((
-        HttpRequestHead {
-            method: method.to_owned(),
-            target: target.to_owned(),
-            version,
-            headers,
-        },
-        remainder,
-    ))
+    Ok(HttpRequestHead {
+        method: method.to_owned(),
+        target: target.to_owned(),
+        version,
+        headers,
+    })
 }
 
 fn validate_token(value: &str, what: &str) -> io::Result<()> {
@@ -243,12 +225,14 @@ mod tests {
 
     struct Input {
         bytes: VecDeque<u8>,
+        max_read: usize,
     }
 
     impl Input {
         fn new(bytes: &[u8]) -> Self {
             Self {
                 bytes: bytes.iter().copied().collect(),
+                max_read: 3,
             }
         }
     }
@@ -259,7 +243,7 @@ mod tests {
             _cx: &mut Context<'_>,
             output: &mut [u8],
         ) -> Poll<io::Result<usize>> {
-            let count = output.len().min(self.bytes.len()).min(3);
+            let count = output.len().min(self.bytes.len()).min(self.max_read);
             for slot in output.iter_mut().take(count) {
                 let Some(byte) = self.bytes.pop_front() else {
                     return Poll::Ready(Ok(0));
@@ -280,6 +264,22 @@ mod tests {
         assert_eq!(head.version(), "HTTP/1.1");
         assert_eq!(head.header("upgrade"), Some("websocket"));
         assert_eq!(remainder, b"f");
+    }
+
+    #[test]
+    fn parser_returns_prefetched_body_from_one_read() {
+        let mut wire = b"POST /upload HTTP/1.0\r\nContent-Length: 900\r\n\r\n".to_vec();
+        let body: Vec<_> = (0..900_u16).map(|i| i.to_le_bytes()[0]).collect();
+        wire.extend_from_slice(&body);
+        let mut input = Input {
+            max_read: 1024,
+            ..Input::new(&wire)
+        };
+        let (head, remainder) = moirai::block_on(read_request_head(&mut input, 4096, 8))
+            .expect("request head and body prefix");
+        assert_eq!(head.version(), "HTTP/1.0");
+        assert_eq!(remainder, body);
+        assert!(input.bytes.is_empty());
     }
 
     #[test]
