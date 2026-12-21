@@ -50,31 +50,34 @@ impl ReadyBits {
                 if forward == 0 { bits } else { forward }
             })
         } else {
-            self.take_from_range(start, self.slots)
-                .or_else(|| self.take_from_range(0, start))
+            self.take_wrapping(start)
         }?;
         let next = index + 1;
         *cursor = if next == self.slots { 0 } else { next };
         Some(index)
     }
 
-    fn take_from_range(&self, start: usize, end: usize) -> Option<usize> {
-        if start == end {
-            return None;
-        }
-
+    /// Claim the first ready bit at or after `start`, wrapping to the front.
+    ///
+    /// Bits past the last slot are never set, so no word needs a tail mask.
+    /// The wrap pass rescans the cursor's own word whole: its bits from
+    /// `start` up were just seen clear, so it still yields the lowest bit
+    /// below `start` first, and a bit set since then is a valid claim too.
+    fn take_wrapping(&self, start: usize) -> Option<usize> {
+        let words = self.overflow.len() + 1;
         let first = start / WORD_BITS;
-        let last = (end - 1) / WORD_BITS;
-        for index in first..=last {
-            let lower = if index == first { start % WORD_BITS } else { 0 };
-            let upper = if index == last {
-                (end - 1) % WORD_BITS + 1
-            } else {
-                WORD_BITS
-            };
-            let mask = (usize::MAX << lower) & (usize::MAX >> (WORD_BITS - upper));
-            if let Some(bit) = claim(self.word(index), |bits| bits & mask) {
-                return Some(index * WORD_BITS + bit);
+        let mut mask = usize::MAX << (start % WORD_BITS);
+        let mut word = first;
+        while word < words {
+            if let Some(bit) = claim(self.word(word), |bits| bits & mask) {
+                return Some(word * WORD_BITS + bit);
+            }
+            mask = usize::MAX;
+            word += 1;
+        }
+        for word in 0..first + 1 {
+            if let Some(bit) = claim(self.word(word), |bits| bits) {
+                return Some(word * WORD_BITS + bit);
             }
         }
         None

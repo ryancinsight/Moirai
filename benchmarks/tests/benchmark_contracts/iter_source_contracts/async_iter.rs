@@ -23,7 +23,9 @@ fn async_iterator_terminal_futures_are_value_semantic_and_benchmarked() {
         "pub struct AsyncCollect<I, C>",
         "fn fill_spare<I: AsyncIterator>(",
         "buffer.into_iter().collect()",
-        "pub struct AsyncVecIter<T> {\n    items: std::vec::IntoIter<T>,\n}",
+        // The vector source owns the allocation and a read cursor, nothing
+        // more, so an in-place `collect` can write over the slots already read.
+        "pub struct AsyncVecIter<T> {\n    buf: NonNull<T>,\n    cap: usize,\n    read: usize,\n    len: usize,\n    _owns: PhantomData<T>,\n}",
         "pub struct AsyncRangeIter {\n    start: usize,\n    end: usize,\n}",
         "async_source_iterators_store_only_their_cursor",
         "nothing_runs_before_the_terminal_is_polled",

@@ -86,6 +86,10 @@ where
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         Pin::new(&mut self.get_mut().inner).poll_next(cx)
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
 }
 
 pin_project! {
@@ -197,6 +201,11 @@ where
                 None => return Poll::Ready(None),
             }
         }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        // Each admitted item may be rejected, so only the upper bound holds.
+        (0, self.inner.size_hint().1)
     }
 }
 

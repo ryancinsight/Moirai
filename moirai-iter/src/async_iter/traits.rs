@@ -2,12 +2,14 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 
 use super::adapters::{
     AsyncEnumerate, AsyncFilter, AsyncMap, AsyncParallelAdapter, AsyncSkip, AsyncTake, AsyncZip,
 };
 use super::consumers::{AsyncCollect, AsyncFold, AsyncForEach, AsyncNext, AsyncReduce};
+use super::drain::{DrainSink, Drained};
+use super::in_place::{InPlaceBuffer, InPlaceOp, InPlaceProof};
 use super::parallel::{self, ParAsyncFilter, ParAsyncMap};
 
 /// A lazily evaluated, poll-driven sequence of values (ADR 0018).
@@ -35,6 +37,46 @@ pub trait AsyncIterator: Send {
     /// Bounds on the number of items left, as for [`Iterator::size_hint`].
     fn size_hint(&self) -> (usize, Option<usize>) {
         (0, None)
+    }
+
+    /// Crate-internal fast path: push every item that is ready now into `sink`.
+    ///
+    /// Returns `Pending` exactly where [`poll_next`](Self::poll_next) would,
+    /// `Ready(Exhausted)` once the sequence ends and `Ready(Stopped)` when the
+    /// sink breaks. The default loops over `poll_next`; this crate's sources
+    /// and adapters override it with a local loop (see the `drain` module).
+    #[doc(hidden)]
+    #[inline]
+    fn poll_drain<S>(mut self: Pin<&mut Self>, cx: &mut Context<'_>, sink: &mut S) -> Poll<Drained>
+    where
+        Self: Sized,
+        S: DrainSink<Self::Item>,
+    {
+        loop {
+            let Some(item) = ready!(self.as_mut().poll_next(cx)) else {
+                return Poll::Ready(Drained::Exhausted);
+            };
+            if sink.push(item, cx).is_break() {
+                return Poll::Ready(Drained::Stopped);
+            }
+        }
+    }
+
+    /// Crate-internal hook for collecting into the source vector in place.
+    ///
+    /// Only this crate's vector source and its one-in, at-most-one-out
+    /// adapters return `Some`; the proof type cannot be constructed elsewhere,
+    /// so other implementations keep this default.
+    #[doc(hidden)]
+    fn in_place_source(
+        self: Pin<&mut Self>,
+        op: InPlaceOp,
+    ) -> Option<(InPlaceProof<Self>, InPlaceBuffer)>
+    where
+        Self: Sized,
+    {
+        let _ = op;
+        None
     }
 
     /// Future resolving to the next item, for `while let Some(x) = it.next().await`.

@@ -196,4 +196,9 @@ where
             Poll::Pending
         }
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        // Every admitted future yields exactly one output, in order.
+        self.buffer.size_hint()
+    }
 }

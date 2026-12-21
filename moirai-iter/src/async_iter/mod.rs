@@ -2,7 +2,10 @@
 
 mod adapters;
 mod consumers;
+mod drain;
+mod in_place;
 mod parallel;
+mod slot;
 mod sources;
 mod traits;
 
@@ -17,3 +20,7 @@ pub use traits::{AsyncIterator, AsyncParallelIterator, IntoAsyncIterator};
 #[cfg(test)]
 #[path = "../async_iter_tests.rs"]
 mod async_iter_tests;
+
+#[cfg(test)]
+#[path = "../async_iter_fast_path_tests.rs"]
+mod fast_path_tests;
