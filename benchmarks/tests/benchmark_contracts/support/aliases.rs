@@ -381,8 +381,6 @@ const SPLIT_MODULE_ALIASES: &[(&str, &[&str])] = &[
         &[
             "../moirai-async/src/timer/mod.rs",
             "../moirai-async/src/timer/delay.rs",
-            "../moirai-async/src/timer/registration.rs",
-            "../moirai-async/src/timer/driver.rs",
             "../moirai-async/src/timer/timeout.rs",
             "../moirai-async/src/timer/interval.rs",
             "../moirai-async/src/timer/limiter.rs",

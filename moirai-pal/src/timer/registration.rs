@@ -1,7 +1,10 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+//! One timer's waker slot and lifecycle flags, shared between its future and
+//! the driver heap.
+
+use std::sync::{Arc, PoisonError};
 use std::task::Waker;
+
+use super::sync::{AtomicBool, Mutex, MutexGuard, Ordering};
 
 pub(super) struct TimerRegistration {
     waker: Mutex<Option<Waker>>,
@@ -14,8 +17,13 @@ pub(super) struct TimerRegistration {
     in_heap: AtomicBool,
 }
 
+/// Outcome of offering a task waker to a registration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum WakerSlot {
+    /// The registration holds a waker that wakes the offered task.
     Registered,
+    /// The driver fired (or the owner cancelled) and took the waker; the
+    /// deadline has passed.
     Consumed,
 }
 
@@ -118,9 +126,34 @@ impl TimerRegistration {
             waker.wake();
         }
     }
+
+    /// Whether the waker slot is unlocked; waker callbacks assert this to
+    /// prove they run outside the registration lock.
+    #[cfg(test)]
+    pub(super) fn waker_slot_is_unlocked(&self) -> bool {
+        self.waker.try_lock().is_ok()
+    }
+
+    /// Whether the slot holds a waker that wakes the same task as `expected`.
+    #[cfg(all(test, not(loom)))]
+    pub(super) fn holds_waker_for(&self, expected: &Waker) -> bool {
+        self.lock_waker()
+            .as_ref()
+            .is_some_and(|stored| stored.will_wake(expected))
+    }
+
+    #[cfg(test)]
+    pub(super) fn holds_waker(&self) -> bool {
+        self.lock_waker().is_some()
+    }
+
+    #[cfg(all(test, not(loom)))]
+    pub(super) fn waker_slot_is_poisoned(&self) -> bool {
+        self.waker.is_poisoned()
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(loom)))]
 mod tests {
     use super::{TimerRegistration, WakerSlot};
     use std::sync::atomic::{AtomicBool, Ordering};

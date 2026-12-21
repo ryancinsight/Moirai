@@ -5,13 +5,14 @@
 /// One-shot delay futures.
 pub mod delay;
 /// Typed events emitted by the shared timer driver.
-pub mod diagnostics;
-pub(super) mod driver;
+///
+/// The driver is the native timer service in `moirai-pal`, shared by every
+/// PAL and async timer; this re-exports its observation channel.
+pub use moirai_pal::timer::diagnostics;
 /// Repeating interval ticks.
 pub mod interval;
 /// Time-based rate limiting.
 pub mod limiter;
-pub(super) mod registration;
 /// Deadline wrappers over futures.
 pub mod timeout;
 /// Hierarchical timing-wheel implementation.
@@ -29,21 +30,9 @@ use std::time::{Duration, Instant};
 /// Largest admitted timer duration before overflow protection clamps it.
 ///
 /// Network protocols requiring an exact deadline reject larger durations.
-pub const MAX_TIMER_DURATION: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+pub use moirai_pal::timer::MAX_TIMER_DURATION;
 
-/// Compute `base + duration` without panicking on absurd durations.
-///
-/// `Instant + Duration` panics on overflow, so a near-`Duration::MAX` input
-/// (e.g. a caller using `Duration::MAX` as "never") would abort. Clamp the
-/// duration to ~100 years — effectively "never" — which `checked_add` then
-/// resolves without overflowing `Instant`. Mirrors the round-16 hardening of
-/// `moirai_pal::timer::Timer::new`. `unwrap_or(base)` is a safe
-/// (non-panicking) degenerate fallback; it is unreachable on any real
-/// platform, where `Instant` has decades of headroom.
-pub(crate) fn clamped_deadline(base: Instant, duration: Duration) -> Instant {
-    base.checked_add(duration.min(MAX_TIMER_DURATION))
-        .unwrap_or(base)
-}
+pub(crate) use moirai_pal::timer::clamped_deadline;
 
 /// Create a delay future that completes after the specified duration
 pub fn sleep(duration: Duration) -> Delay {

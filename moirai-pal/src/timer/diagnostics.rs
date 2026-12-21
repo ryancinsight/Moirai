@@ -72,7 +72,7 @@ impl Drop for TimerEvents {
 ///
 /// ```
 /// use std::num::NonZeroUsize;
-/// use moirai_async::timer::diagnostics::subscribe;
+/// use moirai_pal::timer::diagnostics::subscribe;
 ///
 /// let events = subscribe(NonZeroUsize::MIN).expect("first subscription");
 /// assert_eq!(events.dropped_events(), 0);
@@ -154,9 +154,8 @@ pub(super) fn wake(deadline: Instant) {
                 .as_nanos()
         })
     };
-    #[cfg(feature = "tracing-compat")]
     tracing::trace!(
-        target: "moirai_async::timer::driver",
+        target: "moirai_pal::timer::driver",
         lateness_ns = lateness_ns(),
         "timer driver wakes registration"
     );
@@ -166,9 +165,8 @@ pub(super) fn wake(deadline: Instant) {
 }
 
 pub(super) fn waker_panicked(payload_drop_panicked: bool) {
-    #[cfg(feature = "tracing-compat")]
     tracing::error!(
-        target: "moirai_async::timer::driver",
+        target: "moirai_pal::timer::driver",
         payload_drop_panicked,
         "timer waker panicked; process-wide timer driver continues"
     );
@@ -177,7 +175,7 @@ pub(super) fn waker_panicked(payload_drop_panicked: bool) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(loom)))]
 mod tests {
     use super::{EventChannel, TimerEvent};
     use std::num::NonZeroUsize;
@@ -216,7 +214,6 @@ mod tests {
         );
         assert_eq!(events.dropped_events(), 0);
     }
-    #[cfg(feature = "tracing-compat")]
     #[test]
     fn bridge_keeps_the_timer_target_and_fields() {
         use super::{wake, waker_panicked};
@@ -254,7 +251,7 @@ mod tests {
         let log = core::str::from_utf8(&bytes).expect("test trace must be UTF-8");
         assert!(
             log.lines().any(|line| {
-                line.contains("moirai_async::timer::driver")
+                line.contains("moirai_pal::timer::driver")
                     && line.contains("timer driver wakes registration")
                     && line.contains("lateness_ns=")
             }),
@@ -262,7 +259,7 @@ mod tests {
         );
         assert!(
             log.lines().any(|line| {
-                line.contains("moirai_async::timer::driver")
+                line.contains("moirai_pal::timer::driver")
                     && line.contains("timer waker panicked; process-wide timer driver continues")
                     && line.contains("payload_drop_panicked=true")
             }),

@@ -112,15 +112,15 @@ belong in [gap_audit.md](gap_audit.md).
 
 <a id="MOI-PAL-TIMER-FANOUT-001"></a>
 ## MOI-PAL-TIMER-FANOUT-001 — Share native timer workers
-- status: todo
+- status: done
 - priority: tightening
 - milestone: M-async-io-transport
 - needs: none
 - outcome: Native PAL timers share bounded worker resources across deadline fanout.
 - acceptance: Concurrent pending timers use a constant worker count and preserve the existing deadline, cancellation and waker replacement outcomes under native runtime tests.
-- evidence: `TimerState::spawn_sleeper` in `moirai-pal/src/timer.rs` spawns a detached thread per pending timer. The async layer already owns a shared native heap driver in `moirai-async/src/timer/driver.rs`.
+- evidence: The shared heap driver moved from `moirai-async/src/timer/` into `moirai-pal/src/timer/driver.rs` as the native timer service: one worker thread, started on first pending poll, whose spawn failure is the `io::Error` `Timer::poll` returns. `moirai-async`'s `Delay` wraps `moirai_pal::timer::Timer`, so one driver serves both layers. `moirai-pal/tests/timer_fanout.rs` counts `/proc/self/task`: 256 pending timers added 256 threads before and 1 after. `pal_timer_pending_fanout_starts_one_driver_worker` races 8 threads x 32 first polls to one worker start. Loom models `loom_timer_*` cover cancellation against firing, scheduling against an idle worker, and waker replacement against firing; each fails when its protection is removed.
 - scope: PAL native timer driver, async timer ownership and existing PAL timer contracts.
-- next step: Measure worker and retained registration counts over pending fanout, then determine a shared owner without a PAL-to-async dependency.
+- next step: None.
 - basis: `b0e0dd95daf8f6982dea3f60b6ef3c6016bc6e0c`
 
 <a id="MOI-NATIVE-REACTOR-001"></a>

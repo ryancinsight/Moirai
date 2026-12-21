@@ -103,6 +103,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `moirai-pal`: pending native `Timer`s share one process-wide deadline heap
+  served by a single worker thread, started on the first pending poll,
+  instead of spawning one detached thread per timer (256 pending timers held
+  256 threads, now 1). A worker spawn failure is the `io::Error` that
+  `Timer::poll` returns, and the next poll retries. Dropping a pending timer
+  releases its waker before `drop` returns, and cancelled entries are
+  compacted before their deadlines. `Timer::until`, `Timer::reset`,
+  `Timer::reset_at`, `MAX_TIMER_DURATION`, `clamped_deadline` and the
+  `timer::diagnostics` subscription are new public items
+  (MOI-PAL-TIMER-FANOUT-001).
+- `moirai-async`: `Delay` (and so `Timeout`, `Interval` and `RateLimiter`)
+  is built on `moirai_pal::timer::Timer`; the async crate no longer owns a
+  second timer driver. `timer::diagnostics` and `timer::MAX_TIMER_DURATION`
+  are re-exports from `moirai-pal`. The driver's tracing events now use the
+  target `moirai_pal::timer::driver` instead of `moirai_async::timer::driver`,
+  and are emitted whether or not `moirai-async`'s `tracing-compat` feature
+  is enabled, since `moirai-pal` always depends on `tracing`.
 - `moirai-parallel`: `scope` and `try_scope` keep only a small adapter per
   body. Lane selection, the shutdown fallback and the caller-lane drain take
   the body as one `dyn` call and are generated once, so each distinct body

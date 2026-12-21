@@ -1,13 +1,23 @@
+//! The process-wide native timer service.
+//!
+//! Every pending native timer — [`super::Timer`], and through it the async
+//! layer's `Delay`, `Timeout` and `Interval` — is one entry in a single
+//! deadline heap, served by one lazily started worker thread. The worker
+//! count is therefore constant in the number of pending timers.
+
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError};
+use std::task::Waker;
 use std::time::Instant;
 
-use crate::timer::diagnostics;
-use crate::timer::registration::TimerRegistration;
+use super::diagnostics;
+use super::registration::{TimerRegistration, WakerSlot};
+use super::sync::{AtomicBool, Condvar, Mutex, MutexGuard, Ordering as SyncOrdering};
 
 pub(super) struct ScheduledTimer {
     pub(super) deadline: Instant,
@@ -41,6 +51,10 @@ impl Ord for ScheduledTimer {
 pub(super) struct TimerDriver {
     state: Mutex<TimerDriverState>,
     available: Condvar,
+    /// Set once a worker thread serves this driver. Written only while the
+    /// state mutex is held, so at most one worker is ever started; read
+    /// without the mutex on the scheduling fast path.
+    worker_started: AtomicBool,
     #[cfg(test)]
     notifications: AtomicUsize,
 }
@@ -55,6 +69,10 @@ struct TimerDriverState {
     /// an in-heap registration; entry removal (head drain, compaction)
     /// decrements or resets.
     dead: usize,
+    /// Asks a test-owned worker to return. The process-wide driver is never
+    /// closed.
+    #[cfg(test)]
+    closing: bool,
 }
 
 impl TimerDriverState {
@@ -77,36 +95,54 @@ impl TimerDriverState {
 }
 
 impl TimerDriver {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             state: Mutex::new(TimerDriverState {
                 timers: BinaryHeap::new(),
                 next_sequence: 0,
                 dead: 0,
+                #[cfg(test)]
+                closing: false,
             }),
             available: Condvar::new(),
+            worker_started: AtomicBool::new(false),
             #[cfg(test)]
             notifications: AtomicUsize::new(0),
         }
     }
 
-    fn start() -> Arc<Self> {
-        let driver = Arc::new(Self::new());
+    fn lock_state(&self) -> MutexGuard<'_, TimerDriverState> {
+        // No user code runs while this guard is held (wakers run after it is
+        // released), so a poisoned state is still internally consistent.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
-        let worker = Arc::clone(&driver);
-        std::thread::Builder::new()
-            .name("moirai-timer-driver".to_string())
-            .spawn(move || worker.run())
-            .expect("failed to start Moirai timer driver");
-
-        driver
+    /// Start this driver's single worker with `spawn` unless one already
+    /// serves it.
+    ///
+    /// The state mutex serializes concurrent first uses, so exactly one
+    /// worker is started however many timers race to schedule. A spawn
+    /// failure is returned unchanged and leaves the driver unstarted, so a
+    /// later timer retries; nothing was scheduled.
+    pub(super) fn ensure_worker(
+        &'static self,
+        spawn: impl FnOnce(&'static Self) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if self.worker_started.load(SyncOrdering::Acquire) {
+            return Ok(());
+        }
+        let state = self.lock_state();
+        if !self.worker_started.load(SyncOrdering::Acquire) {
+            // The new worker blocks on the state mutex until this returns.
+            spawn(self)?;
+            self.worker_started.store(true, SyncOrdering::Release);
+        }
+        drop(state);
+        Ok(())
     }
 
     pub(super) fn schedule(&self, deadline: Instant, registration: Arc<TimerRegistration>) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.lock_state();
         let sequence = state.next_sequence;
         state.next_sequence = state.next_sequence.wrapping_add(1);
         registration.mark_in_heap();
@@ -129,11 +165,8 @@ impl TimerDriver {
     /// rebuild therefore amortizes to O(1) per cancellation, while retained
     /// heap size stays bounded below 2x the live timer count instead of
     /// growing with the cancel-rate x timeout-horizon product.
-    pub(super) fn cancel(&self, registration: &TimerRegistration) -> Option<std::task::Waker> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pub(super) fn cancel(&self, registration: &TimerRegistration) -> Option<Waker> {
+        let mut state = self.lock_state();
         let mut wake_driver = false;
         // First cancellation of a still-resident entry: count it dead. Both
         // checks happen under the state mutex, so they cannot race the driver
@@ -165,9 +198,16 @@ impl TimerDriver {
         waker
     }
 
-    fn notify_driver(&self) {
+    pub(super) fn notify_driver(&self) {
         #[cfg(test)]
         self.notifications.fetch_add(1, AtomicOrdering::Relaxed);
+        self.available.notify_one();
+    }
+
+    /// Ask a test-owned worker to return at its next loop turn.
+    #[cfg(test)]
+    pub(super) fn close(&self) {
+        self.lock_state().closing = true;
         self.available.notify_one();
     }
 
@@ -175,24 +215,35 @@ impl TimerDriver {
     /// Test-only observability for the compaction invariant.
     #[cfg(test)]
     pub(super) fn scheduled_len(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .timers
-            .len()
+        self.lock_state().timers.len()
     }
 
+    /// Heap entries counted dead and not yet reclaimed.
     #[cfg(test)]
+    pub(super) fn dead_len(&self) -> usize {
+        self.lock_state().dead
+    }
+
+    /// Whether the state mutex is free; waker callbacks assert this to prove
+    /// they run outside the driver lock.
+    #[cfg(test)]
+    pub(super) fn state_is_unlocked(&self) -> bool {
+        self.state.try_lock().is_ok()
+    }
+
+    #[cfg(all(test, not(loom)))]
     fn notification_count(&self) -> usize {
         self.notifications.load(AtomicOrdering::Relaxed)
     }
 
-    fn run(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pub(super) fn run(&self) {
+        let mut state = self.lock_state();
         loop {
+            #[cfg(test)]
+            if state.closing {
+                return;
+            }
+
             while state
                 .timers
                 .peek()
@@ -209,7 +260,7 @@ impl TimerDriver {
                 state = self
                     .available
                     .wait(state)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    .unwrap_or_else(PoisonError::into_inner);
                 continue;
             };
 
@@ -222,18 +273,17 @@ impl TimerDriver {
                     diagnostics::wake(timer.deadline);
                     wake_registration(&timer.registration);
                 }
-                state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state = self.lock_state();
                 continue;
             }
 
+            // Loom models time-free interleavings; its `wait_timeout` waits
+            // for a notification, as `park_timeout` did for per-timer workers.
             let timeout = next_deadline - now;
             let (guard, _) = self
                 .available
                 .wait_timeout(state, timeout)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(PoisonError::into_inner);
             state = guard;
         }
     }
@@ -258,28 +308,92 @@ fn wake_registration(registration: &TimerRegistration) {
     diagnostics::waker_panicked(payload_drop_panicked);
 }
 
-/// The process-wide timer driver, started on first use.
+/// A timer scheduled on a driver: the owner's handle to its heap entry.
 ///
-/// The driver thread is detached and runs for the rest of the process: the
-/// handle lives in a `static`, which is never dropped, so no owner exists whose
-/// drop could stop and join it, and it parks on `available` while no timer is
-/// scheduled. Under Miri it fails a test run with "the main thread terminated
-/// without waiting for all remaining threads"; `-Zmiri-ignore-leaks` disables
-/// that check. Drivers built with `TimerDriver::new` in tests own no thread.
-pub(super) fn timer_driver() -> &'static Arc<TimerDriver> {
-    static DRIVER: OnceLock<Arc<TimerDriver>> = OnceLock::new();
-    DRIVER.get_or_init(TimerDriver::start)
+/// The owning future cancels it when it completes early, resets or drops;
+/// cancellation hands the waker back so the owner drops or wakes it outside
+/// every driver lock.
+pub(super) struct TimerEntry {
+    driver: &'static TimerDriver,
+    registration: Arc<TimerRegistration>,
+}
+
+impl TimerEntry {
+    pub(super) fn schedule(driver: &'static TimerDriver, deadline: Instant, waker: &Waker) -> Self {
+        // Clone the task waker (user code) before any driver lock is taken.
+        let registration = TimerRegistration::new(waker.clone());
+        driver.schedule(deadline, Arc::clone(&registration));
+        Self {
+            driver,
+            registration,
+        }
+    }
+
+    /// Offer the current task waker; [`WakerSlot::Consumed`] means the driver
+    /// already fired this timer.
+    pub(super) fn replace_waker(&self, waker: &Waker) -> WakerSlot {
+        self.registration.replace_waker(waker)
+    }
+
+    /// Remove the timer from its driver and return the waker it still held.
+    pub(super) fn cancel(self) -> Option<Waker> {
+        self.driver.cancel(&self.registration)
+    }
+
+    #[cfg(all(test, not(loom)))]
+    pub(super) fn registration_arc(&self) -> &Arc<TimerRegistration> {
+        &self.registration
+    }
 }
 
 #[cfg(test)]
+static WORKERS_STARTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Worker threads ever started for the process-wide driver.
+#[cfg(all(test, not(loom)))]
+pub(super) fn workers_started() -> usize {
+    WORKERS_STARTED.load(AtomicOrdering::Acquire)
+}
+
+/// Start the detached worker that serves `driver` for the rest of the process.
+pub(super) fn spawn_worker(driver: &'static TimerDriver) -> io::Result<()> {
+    std::thread::Builder::new()
+        .name("moirai-timer-driver".to_owned())
+        .spawn(move || driver.run())?;
+    #[cfg(test)]
+    WORKERS_STARTED.fetch_add(1, AtomicOrdering::AcqRel);
+    Ok(())
+}
+
+/// The process-wide timer driver, its worker started on first use.
+///
+/// The worker thread is detached and runs for the rest of the process: the
+/// driver lives in a `static`, which is never dropped, so no owner exists whose
+/// drop could stop and join it, and it waits on `available` while no timer is
+/// scheduled. Under Miri it fails a test run with "the main thread terminated
+/// without waiting for all remaining threads"; `-Zmiri-ignore-leaks` disables
+/// that check. Drivers built with `TimerDriver::new` in tests own no thread
+/// until a test starts one.
+///
+/// # Errors
+///
+/// Returns the operating system's thread-spawn error when the worker cannot
+/// be started (for example on `wasm32-unknown-unknown`, which has no
+/// threads). The next call retries.
+pub(super) fn global() -> io::Result<&'static TimerDriver> {
+    static DRIVER: OnceLock<TimerDriver> = OnceLock::new();
+    let driver = DRIVER.get_or_init(TimerDriver::new);
+    driver.ensure_worker(spawn_worker)?;
+    Ok(driver)
+}
+
+#[cfg(all(test, not(loom)))]
 mod tests {
-    use super::{TimerDriver, timer_driver};
-    use crate::timer::Delay;
+    use super::{TimerDriver, TimerEntry, global};
     use crate::timer::registration::TimerRegistration;
-    use std::future::Future;
-    use std::pin::Pin;
+    use crate::timer::registration::WakerSlot;
     use std::sync::{Arc, mpsc::SyncSender, mpsc::sync_channel};
-    use std::task::{Context, Wake, Waker};
+    use std::task::{Wake, Waker};
     use std::time::{Duration, Instant};
 
     const TIMER_WORKER_TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -393,8 +507,9 @@ mod tests {
             woke: later_woke_tx,
         })));
 
-        timer_driver().schedule(now, panicking);
-        timer_driver().schedule(now + Duration::from_millis(1), later);
+        let driver = global().expect("the timer worker starts on a threaded host");
+        driver.schedule(now, panicking);
+        driver.schedule(now + Duration::from_millis(1), later);
 
         panic_started_rx
             .recv_timeout(TIMER_WORKER_TEST_TIMEOUT)
@@ -417,40 +532,31 @@ mod tests {
         // Bound derivation: compaction fires whenever `2 * dead > len` and
         // resets `dead` to 0, so at rest `2 * dead <= len` always holds. With
         // `live = 1` timer remaining, `len = live + dead = 1 + dead` gives
-        // `dead <= 1`, hence `len <= 2`.
-        //
-        // Pre-existing timer registrations are permitted, so the bound tracks
-        // the measured initial heap size instead of assuming process-global
-        // isolation from other timer coverage.
-        let mut cx = Context::from_waker(Waker::noop());
+        // `dead <= 1`, hence `len <= 2`. A test-owned driver keeps the bound
+        // exact: no other test schedules on it.
+        const SCHEDULED: usize = 100;
+        let driver: &'static TimerDriver = Box::leak(Box::new(TimerDriver::new()));
+        let far = Instant::now() + Duration::from_secs(3600);
+        let mut entries: Vec<TimerEntry> = (0..SCHEDULED)
+            .map(|_| TimerEntry::schedule(driver, far, Waker::noop()))
+            .collect();
+        assert_eq!(driver.scheduled_len(), SCHEDULED);
 
-        // Measure the driver's initial state; other tests may have left timers
-        // in the process-global driver, so all assertions are relative.
-        let initial_len = timer_driver().scheduled_len();
-        let far = Duration::from_secs(3600);
-
-        // Add enough timers that cancelling all but one triggers compaction
-        // even when `initial_len` is non-zero.
-        let to_add = initial_len + 100;
-        let mut delays: Vec<Delay> = (0..to_add).map(|_| Delay::new(far)).collect();
-        for delay in &mut delays {
-            // First poll registers the delay with the driver.
-            assert!(Pin::new(delay).poll(&mut cx).is_pending());
+        let survivor = entries.swap_remove(0);
+        for entry in entries {
+            drop(entry.cancel());
         }
-        assert_eq!(timer_driver().scheduled_len(), initial_len + to_add);
 
-        // Cancel all but one (Delay::drop routes through TimerDriver::cancel).
-        delays.truncate(1);
-
-        let retained = timer_driver().scheduled_len();
+        let retained = driver.scheduled_len();
         assert!(
-            retained <= 2 * initial_len + 2,
-            "compaction must retain at most twice the live timer bound: retained {retained}, expected <= {}",
-            2 * initial_len + 2
+            retained <= 2,
+            "compaction must retain at most twice the live timer count: retained {retained}"
         );
+        assert!(driver.dead_len() <= 1);
 
-        // The surviving delay is still scheduled and pending.
-        assert!(Pin::new(&mut delays[0]).poll(&mut cx).is_pending());
-        assert!(timer_driver().scheduled_len() >= 1);
+        // The surviving timer is still scheduled with its waker.
+        assert_eq!(survivor.replace_waker(Waker::noop()), WakerSlot::Registered);
+        drop(survivor.cancel());
+        assert!(driver.scheduled_len() <= 1);
     }
 }
