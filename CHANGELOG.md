@@ -54,6 +54,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **0.14.11 roadmap step (TLS and HTTP)**: Moirai-owned newtypes for every
+  `rustls`, `rustls-pki-types` and `futures-rustls` type on the
+  `moirai-tls` and `moirai-http` public API. Each wraps the raw type and
+  converts both ways (`from_rustls`/`into_rustls` and `From`), so existing
+  code keeps working and new code need not name `rustls`. The raw
+  re-exports (`moirai_tls::rustls`, `ServerName`, the `TlsStream` alias)
+  are unchanged and move behind a `rustls-compat` feature in 0.15.0. No
+  existing signature changed; every new item has a doctest.
+  - `moirai-tls`: `TlsServerName` (DNS names, IP literals and bracketed
+    IPv6), `TlsCertificate` and `TlsPrivateKey` (DER or PEM; the key's
+    `Debug` prints no key material), `TlsRootStore` (empty or the Mozilla
+    roots), `TlsClientConfig` and `TlsServerConfig` (Moirai provider, safe
+    default protocol versions, ALPN), `TlsClientStream` over the
+    `TlsStream` alias, and a typed `TlsError` with `TlsErrorKind` that
+    converts into `io::Error`. Moirai-typed forms beside the raw ones:
+    `TlsConnector::handshake` (beside `connect`),
+    `TlsConnector::from_client_config` and `From<TlsClientConfig>`
+    (beside `from_config`), and `TlsClientConfig::with_roots` (beside
+    `client_config_with_roots`). New server side: `TlsAcceptor` and
+    `TlsServerStream`, so a server and a client can be built from Moirai
+    types alone.
+  - `moirai-http`: `Conn::from_tls`, `Conn::into_tls`, `Conn::is_tls` and
+    `From<TlsClientStream<TcpStream>>` for `Conn`, the Moirai-typed forms of
+    the `Conn::Tls` variant. HTTPS connections now parse host names through
+    `TlsServerName`.
+  - Loopback tests build the server and client configs from Moirai types
+    only (`moirai-tls/tests/moirai_types.rs`,
+    `moirai-http/tests/https_moirai_types.rs`). QUIC's public `rustls`
+    uses are not covered yet.
+  - `TlsClientConfig::with_alpn_protocols` and
+    `TlsServerConfig::with_alpn_protocols` return `Result` and reject, with
+    the new `TlsErrorKind::InvalidAlpnProtocol`, an empty protocol name, a
+    name over 255 bytes, or a list whose encoding (each name plus its length
+    byte) exceeds 65,535 bytes. `rustls` does not check these: an empty name
+    panics its encoder in debug builds and an oversized one corrupts the
+    `ClientHello`.
+  - `TlsPrivateKey` wipes its key bytes on drop (and is `ZeroizeOnDrop`),
+    including every clone; `into_rustls` hands them over unwiped.
+    `from_der` wipes a rejected buffer, and `from_pem` wipes decoded
+    sections that are not the key. The base64 scratch buffer inside
+    `rustls-pki-types`' PEM reader is outside Moirai's reach. `moirai-tls`
+    now depends on `zeroize` 1.
+  - `TlsClientStream::peer_certificates` and
+    `TlsServerStream::peer_certificates` return the peer's chain as
+    `TlsCertificate` copies, without `into_rustls`.
+  - Lockfile: `rustls` 0.23.46 → 0.23.47; `rustls-pki-types` 1.15.1 →
+    1.16.0, which strips a trailing dot from DNS server names and rejects a
+    name whose final label is a hex number; `rustls-webpki` 0.103.16 →
+    0.103.17, which adds SCT parsing.
+  - `Conn::connect`'s error for an invalid host name now reads
+    "invalid TLS server name: invalid dns name" (previously
+    "invalid dns name").
 - **0.14.5 roadmap step**: constructors, builders and getters for the
   public config and stats structs, so 0.15.0 can make their fields private
   and mark them `#[non_exhaustive]` without stranding callers. Fields and
