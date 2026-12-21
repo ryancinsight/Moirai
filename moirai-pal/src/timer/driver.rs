@@ -91,6 +91,12 @@ impl TimerDriverState {
             live
         });
         self.dead = 0;
+        // A burst of cancellations can leave capacity far above the live
+        // count; release it so the process-wide heap tracks its live size.
+        let len = self.timers.len();
+        if self.timers.capacity() > 4 * len.max(16) {
+            self.timers.shrink_to(2 * len);
+        }
     }
 }
 
@@ -151,8 +157,18 @@ impl TimerDriver {
             sequence,
             registration,
         });
+        // The worker sleeps until the current head's deadline, so only a new
+        // head changes its wait. An empty heap makes this entry the head, and
+        // a worker that is firing re-reads the heap under this mutex before
+        // it waits again, so no wakeup is lost.
+        let new_head = state
+            .timers
+            .peek()
+            .is_some_and(|timer| timer.sequence == sequence);
         drop(state);
-        self.notify_driver();
+        if new_head {
+            self.notify_driver();
+        }
     }
 
     /// Cancel a registration, accounting for its now-dead heap entry and
@@ -458,8 +474,13 @@ mod tests {
         let later = TimerRegistration::new(Waker::noop().clone());
 
         driver.schedule(now + Duration::from_secs(60), Arc::clone(&head));
+        let head_notifications = driver.notification_count();
         driver.schedule(now + Duration::from_secs(120), Arc::clone(&later));
         let scheduled_notifications = driver.notification_count();
+        assert_eq!(
+            scheduled_notifications, head_notifications,
+            "a timer that does not become the head leaves the worker's wait alone"
+        );
 
         drop(driver.cancel(&later));
         assert_eq!(driver.notification_count(), scheduled_notifications);
@@ -470,6 +491,65 @@ mod tests {
 
         drop(driver.cancel(&head));
         assert_eq!(driver.notification_count(), scheduled_notifications + 1);
+    }
+
+    #[test]
+    fn scheduling_notifies_only_when_the_new_timer_becomes_the_head() {
+        let driver = TimerDriver::new();
+        let now = Instant::now();
+
+        driver.schedule(
+            now + Duration::from_secs(60),
+            TimerRegistration::new(Waker::noop().clone()),
+        );
+        assert_eq!(
+            driver.notification_count(),
+            1,
+            "the first timer is the head"
+        );
+
+        driver.schedule(
+            now + Duration::from_secs(120),
+            TimerRegistration::new(Waker::noop().clone()),
+        );
+        assert_eq!(
+            driver.notification_count(),
+            1,
+            "a later deadline keeps the head"
+        );
+
+        driver.schedule(
+            now + Duration::from_secs(30),
+            TimerRegistration::new(Waker::noop().clone()),
+        );
+        assert_eq!(
+            driver.notification_count(),
+            2,
+            "an earlier deadline is a new head"
+        );
+    }
+
+    #[test]
+    fn compaction_releases_capacity_left_by_a_cancellation_burst() {
+        let driver = TimerDriver::new();
+        let now = Instant::now();
+        let registrations: Vec<_> = (0..1024)
+            .map(|_| TimerRegistration::new(Waker::noop().clone()))
+            .collect();
+        for (offset, registration) in (1_u64..).zip(&registrations) {
+            driver.schedule(now + Duration::from_secs(offset), Arc::clone(registration));
+        }
+        for registration in &registrations[..1000] {
+            drop(driver.cancel(registration));
+        }
+        let state = driver.lock_state();
+        assert!(state.timers.len() < 1024);
+        assert!(
+            state.timers.capacity() <= 4 * state.timers.len().max(16),
+            "capacity {} for {} entries",
+            state.timers.capacity(),
+            state.timers.len()
+        );
     }
 
     #[test]

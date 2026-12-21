@@ -59,7 +59,13 @@ pub fn clamped_deadline(base: Instant, duration: Duration) -> Instant {
 /// The first pending poll schedules the timer on the shared native driver;
 /// later polls only replace the stored waker when it would wake a different
 /// task. Dropping a pending timer cancels its heap entry and releases its
-/// waker before `drop` returns.
+/// waker before `drop` returns, unless the driver is already firing it, in
+/// which case the driver wakes and drops that waker once.
+///
+/// The driver's worker is a thread of the process that first polled a
+/// pending timer. A child created by `fork` after that point has no worker,
+/// so timers in the child never fire; create timers in the child only
+/// before the parent's first pending poll, or `exec` after forking.
 pub struct Timer {
     deadline: Instant,
     entry: Option<TimerEntry>,

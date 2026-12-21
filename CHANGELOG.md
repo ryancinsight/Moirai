@@ -108,7 +108,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of spawning one detached thread per timer (256 pending timers held
   256 threads, now 1). A worker spawn failure is the `io::Error` that
   `Timer::poll` returns, and the next poll retries. Dropping a pending timer
-  releases its waker before `drop` returns, and cancelled entries are
+  releases its waker before `drop` returns (unless the driver is already
+  firing it, in which case the driver wakes and drops it once), a new timer
+  wakes the worker only when it becomes the earliest deadline, and
+  cancelled entries are
   compacted before their deadlines. `Timer::until`, `Timer::reset`,
   `Timer::reset_at`, `MAX_TIMER_DURATION`, `clamped_deadline` and the
   `timer::diagnostics` subscription are new public items
