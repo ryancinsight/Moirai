@@ -5,3 +5,4 @@ mod fixtures;
 mod lifecycle;
 mod saturation;
 mod shutdown;
+mod sweep;
