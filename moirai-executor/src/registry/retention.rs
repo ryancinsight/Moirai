@@ -46,14 +46,45 @@ pub struct RetentionPolicy {
 }
 
 impl RetentionPolicy {
+    /// A policy releasing completed-task metadata older than `max_age`, and
+    /// keeping at most `max_completed_tasks` regardless of age.
+    ///
+    /// ```
+    /// use moirai_executor::RetentionPolicy;
+    /// use std::time::Duration;
+    ///
+    /// let policy = RetentionPolicy::new(Duration::from_secs(60), 2_048);
+    /// assert_eq!(policy.max_age(), Duration::from_secs(60));
+    /// assert_eq!(policy.max_completed_tasks(), 2_048);
+    /// ```
+    #[must_use]
+    pub const fn new(max_age: Duration, max_completed_tasks: usize) -> Self {
+        Self {
+            max_age,
+            max_completed_tasks,
+        }
+    }
+
+    /// Completed-task metadata older than this may be released.
+    #[must_use]
+    pub const fn max_age(&self) -> Duration {
+        self.max_age
+    }
+
+    /// Most completed tasks kept regardless of age, rounded up to whole blocks.
+    #[must_use]
+    pub const fn max_completed_tasks(&self) -> usize {
+        self.max_completed_tasks
+    }
+
     /// The policy an executor derives from its cleanup configuration, or
     /// `None` when automatic cleanup is disabled.
     #[must_use]
     pub fn from_cleanup(config: &CleanupConfig) -> Option<Self> {
-        config.enable_automatic_cleanup.then_some(Self {
-            max_age: config.task_retention_duration,
-            max_completed_tasks: config.max_retained_tasks,
-        })
+        config.enable_automatic_cleanup.then_some(Self::new(
+            config.task_retention_duration,
+            config.max_retained_tasks,
+        ))
     }
 
     /// Resident blocks above which settled blocks retire regardless of age: the

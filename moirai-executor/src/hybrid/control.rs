@@ -76,10 +76,10 @@ impl<S: WorkScheduler> Executor for HybridExecutor<S> {
     #[cfg(feature = "metrics")]
     fn stats(&self) -> ExecutorStats {
         self.refresh_scheduler_metrics();
-        ExecutorStats {
-            tasks_executed: self.metrics.tasks_completed.load(Ordering::Acquire),
-            tasks_queued: self.scheduler.pending_tasks(),
-            avg_execution_time: self.metrics.average_task_duration(),
-        }
+        ExecutorStats::new(
+            self.metrics.tasks_completed.load(Ordering::Acquire),
+            self.scheduler.pending_tasks(),
+            self.metrics.average_task_duration(),
+        )
     }
 }
