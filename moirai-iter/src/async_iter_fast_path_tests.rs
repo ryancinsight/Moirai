@@ -250,30 +250,50 @@ fn in_place_collect_reuses_the_source_allocation() {
             .map(|x| async move { x * 3 })
             .filter(|x| {
                 let x = *x;
-                async move { x % 2 == 0 }
+                async move { x % 4 != 0 }
             })
             .skip(5)
-            .take(200)
+            .take(600)
             .collect(),
     );
     assert_eq!(kept.as_ptr(), allocation);
     assert_eq!(
         kept.capacity(),
         1000,
-        "like std, the source capacity is kept"
+        "at least half full, so the source capacity is kept"
     );
     let expected: Vec<u64> = (0..1000)
         .map(|x| x * 3)
-        .filter(|x| x % 2 == 0)
+        .filter(|x| x % 4 != 0)
         .skip(5)
-        .take(200)
+        .take(600)
         .collect();
     assert_eq!(kept, expected);
 }
 
 #[test]
+fn in_place_collect_shrinks_a_mostly_empty_result() {
+    let source: Vec<u64> = (0..1000).collect();
+    let kept: Vec<u64> = block_on(
+        source
+            .into_async_iter()
+            .map(|x| async move { x * 3 })
+            .skip(5)
+            .take(200)
+            .collect(),
+    );
+    assert_eq!(kept, (5..205).map(|x| x * 3).collect::<Vec<u64>>());
+    assert_eq!(
+        kept.capacity(),
+        kept.len(),
+        "a short window does not keep the whole source allocation"
+    );
+}
+
+#[test]
 fn in_place_collect_starts_after_items_already_pulled() {
-    let mut source = Vec::with_capacity(64);
+    // Eight outputs in sixteen slots: exactly half full, so nothing shrinks.
+    let mut source = Vec::with_capacity(16);
     source.extend(0..10_u64);
     let allocation = source.as_ptr();
     let mut iter = source.into_async_iter().map(|x| Scripted::ready(x + 100));
@@ -284,7 +304,7 @@ fn in_place_collect_starts_after_items_already_pulled() {
     let rest: Vec<u64> = block_on(iter.collect());
     assert_eq!(rest, (102..110).collect::<Vec<_>>());
     assert_eq!(rest.as_ptr(), allocation);
-    assert_eq!(rest.capacity(), 64);
+    assert_eq!(rest.capacity(), 16);
 }
 
 #[test]

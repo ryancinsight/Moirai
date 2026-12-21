@@ -221,7 +221,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drain where `poll_next` would. `collect` writes into the source vector in
   place, as `std` does, when the chain is `into_async_iter()` behind those
   one-in, at-most-one-out adapters and the output has the source item's
-  layout; the result keeps the source capacity. `par_map`, `par_filter` and
+  layout; the result reuses the source allocation. `par_map`, `par_filter` and
   the retained ordered buffer now forward `size_hint`, so a second parallel
   stage and the final `collect` presize, and the retained ready-bit scan
   walks whole words. No adapter blocks in `poll`, nothing runs before the
@@ -235,7 +235,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Callgrind instructions per item, input clone included: ready 29.5 to 21.5,
   take/skip 20.9 to 14.8, enumerate/zip 54.0 to 46.0, bounded yield 1,576
   to 1,079. `AsyncVecIter` now owns the vector's allocation and a read
-  cursor directly (same size as before) so the in-place path can reuse it.
+  cursor directly so the in-place path can reuse it; its destructor lives on
+  a type-erased inner buffer, which keeps `std::vec::IntoIter`'s dropck
+  behaviour (an iterator of `&T` may outlive the borrowed data) at the cost
+  of one word (`size_of::<vec::IntoIter<T>>()` plus one pointer). In-place
+  `collect` shrinks its result when over half of the source capacity is
+  unused, as the copying `collect` did, so a short `take`/`skip` window does
+  not hold the whole source allocation.
 
 ### Fixed
 

@@ -127,14 +127,30 @@ fn reduce_empty_input_yields_none_without_pending() {
 
 #[test]
 fn async_source_iterators_store_only_their_cursor() {
+    // The allocation, its cursor and one erased drop function: the extra word
+    // keeps `std::vec::IntoIter`'s dropck semantics on stable Rust.
     assert_eq!(
         std::mem::size_of::<AsyncVecIter<u64>>(),
-        std::mem::size_of::<std::vec::IntoIter<u64>>()
+        std::mem::size_of::<std::vec::IntoIter<u64>>() + std::mem::size_of::<usize>()
     );
     assert_eq!(
         std::mem::size_of::<AsyncRangeIter>(),
         std::mem::size_of::<std::ops::Range<usize>>()
     );
+}
+
+#[test]
+#[expect(
+    clippy::needless_late_init,
+    reason = "declaring the iterator before the data it borrows is the dropck case under test"
+)]
+fn async_vec_iter_may_outlive_data_its_items_borrow() {
+    // Compiles only if dropping the iterator does not require `&String` to be
+    // live, as with `std::vec::IntoIter` (#[may_dangle]).
+    let it: AsyncVecIter<&String>;
+    let s = String::from("x");
+    it = vec![&s].into_async_iter();
+    assert_eq!(it.size_hint(), (1, Some(1)));
 }
 
 #[test]

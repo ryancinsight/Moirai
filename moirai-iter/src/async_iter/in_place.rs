@@ -131,7 +131,14 @@ impl<T> InPlaceOut<T> {
         // SAFETY: the source released this allocation, which it got from a
         // `Vec` whose element layout equals `T`'s (checked in `start`) with
         // capacity `cap`; the first `len` slots hold initialized outputs.
-        unsafe { Vec::from_raw_parts(this.buf.as_ptr(), this.len, this.cap) }
+        let mut out = unsafe { Vec::from_raw_parts(this.buf.as_ptr(), this.len, this.cap) };
+        // A short result (`take`, `filter`) must not pin the whole source
+        // allocation; shrink as the copying `collect` did when over half of
+        // the capacity is unused.
+        if out.capacity() / 2 > out.len() {
+            out.shrink_to_fit();
+        }
+        out
     }
 }
 

@@ -128,8 +128,9 @@ pin_project! {
     /// `filter`, `take` and `skip` adapters and the output has the source
     /// item's layout, each output is written over a source slot already read,
     /// so the source allocation becomes the buffer, as with `std`'s in-place
-    /// `collect`; like `std`, the result then keeps the source capacity, so
-    /// call `shrink_to_fit` after a selective filter if memory matters.
+    /// `collect`. Unlike `std`, the result is shrunk when over half of the
+    /// source capacity is unused, so a short `take` window or a selective
+    /// `filter` does not hold the whole source allocation.
     /// Otherwise the buffer is sized from the upstream size hint (the lower
     /// bound, as `Vec::from_iter` uses, or a known upper bound of at most
     /// 16 MiB). Other targets see every item only once the upstream ends: a

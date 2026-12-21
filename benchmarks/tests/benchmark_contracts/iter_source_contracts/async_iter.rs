@@ -23,9 +23,13 @@ fn async_iterator_terminal_futures_are_value_semantic_and_benchmarked() {
         "pub struct AsyncCollect<I, C>",
         "fn fill_spare<I: AsyncIterator>(",
         "buffer.into_iter().collect()",
-        // The vector source owns the allocation and a read cursor, nothing
-        // more, so an in-place `collect` can write over the slots already read.
-        "pub struct AsyncVecIter<T> {\n    buf: NonNull<T>,\n    cap: usize,\n    read: usize,\n    len: usize,\n    _owns: PhantomData<T>,\n}",
+        // The vector source owns the allocation and a read cursor, so an
+        // in-place `collect` can write over the slots already read. The drop
+        // lives on the type-erased buffer (one function pointer), which keeps
+        // `std::vec::IntoIter`'s `#[may_dangle]` dropck semantics on stable.
+        "pub struct AsyncVecIter<T> {\n    raw: RawVecBuf,\n    _owns: PhantomData<T>,\n}",
+        "struct RawVecBuf {\n    buf: NonNull<u8>,\n    cap: usize,\n    read: usize,\n    len: usize,\n    /// `drop_raw::<T>` for the erased item type.\n    drop_fn: unsafe fn(&mut RawVecBuf),\n}",
+        "async_vec_iter_may_outlive_data_its_items_borrow",
         "pub struct AsyncRangeIter {\n    start: usize,\n    end: usize,\n}",
         "async_source_iterators_store_only_their_cursor",
         "nothing_runs_before_the_terminal_is_polled",
