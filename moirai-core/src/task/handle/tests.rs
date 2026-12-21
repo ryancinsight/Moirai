@@ -294,3 +294,55 @@ fn blocking_join_publishes_thread_waiter_before_dropping_waker() {
     assert_eq!(handle.join(), Some(Err(TaskError::Cancelled)));
     assert_eq!(wake_count.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn a_consumed_handle_stays_finished_and_joins_to_none() {
+    let (mut handle, sender) = TaskHandle::new_pending(TaskId::new(95));
+    let (waker, _) = counting_waker();
+
+    assert_eq!(poll_handle(&mut handle, &waker), Poll::Pending);
+    assert!(!handle.is_finished());
+    sender.send(Ok(5usize));
+    assert_eq!(poll_handle(&mut handle, &waker), Poll::Ready(Some(Ok(5))));
+    assert!(handle.is_finished());
+    assert_eq!(poll_handle(&mut handle, &waker), Poll::Ready(None));
+    assert_eq!(handle.join(), None, "join must not park on a taken result");
+}
+
+#[test]
+fn a_failed_task_surfaces_its_typed_error_when_awaited() {
+    let (mut handle, sender) = TaskHandle::<usize>::new_pending(TaskId::new(96));
+    let (waker, wake_count) = counting_waker();
+
+    assert_eq!(poll_handle(&mut handle, &waker), Poll::Pending);
+    sender.send(Err(TaskError::Panicked));
+    assert_eq!(wake_count.count.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        poll_handle(&mut handle, &waker),
+        Poll::Ready(Some(Err(TaskError::Panicked)))
+    );
+}
+
+#[test]
+fn a_cross_thread_completion_wakes_the_awaiting_handle() {
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    for round in 0..200usize {
+        let (mut handle, sender) = TaskHandle::new_pending(TaskId::new(97));
+        let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+        let producer = std::thread::spawn(move || sender.send(Ok(round)));
+        let result = loop {
+            match poll_handle(&mut handle, &waker) {
+                Poll::Ready(result) => break result,
+                Poll::Pending => std::thread::park(),
+            }
+        };
+        producer.join().expect("invariant: producer completes");
+        assert_eq!(result, Some(Ok(round)));
+    }
+}

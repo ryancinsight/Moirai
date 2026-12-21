@@ -323,8 +323,8 @@ fn complete_races_waiter_removal() {
             thread::spawn(move || slot.take_waiter())
         };
 
-        let waited = producer.join().unwrap();
-        let removed = remover.join().unwrap();
+        let waited = producer.join().expect("invariant: producer completes");
+        let removed = remover.join().expect("invariant: remover completes");
 
         assert_ne!(waited, removed, "the waiter has exactly one owner");
         assert_eq!(slot.woken.load(Ordering::Relaxed), !removed);
@@ -358,8 +358,8 @@ fn removal_then_reregistration_preserves_publication() {
             })
         };
 
-        producer.join().unwrap();
-        let took = consumer.join().unwrap();
+        producer.join().expect("invariant: producer completes");
+        let took = consumer.join().expect("invariant: consumer completes");
 
         assert_delivered_once(&slot, took);
     });
