@@ -93,10 +93,13 @@ the normal merge rule. Beta, RC and 1.0.0 publish only on Ryan's yes.
 
 ### 0.14.x: add the stable forms (additive)
 
+Breaking work that merges before 0.14.0 is published rides in 0.14.0; its
+row says so.
+
 | Version | Crates | Work | Exit |
 | --- | --- | --- | --- |
 | 0.14.1 | workspace | #791: recover or retire the six held branches (task lifecycle and deadlines among them); retarget or close the HTTP perf drafts #758 and #760, which still name 0.12.8. Evidence-only unless a branch is recovered; a recovered branch that changes public API goes to 0.15.0. | Each ref has a linked PR or retirement proof. |
-| 0.14.2 | iter | #801: `async_iter` `map`/`filter`/`par_map` stop nesting `block_on` inside `poll`, consumers stop running every future at construction, `take`/`skip` become lazy. Public type signatures stay as they are. | Deadlock regression test under `join!`. |
+| 0.14.2 | iter | Moved into 0.14.0: #801 landed before 0.14.0 was published, so its breaking parts ride in that release. `AsyncIterator` is poll-driven (ADR 0018), adapters are lazy and never `block_on` inside `poll`, `take`/`skip` stop pulling, and terminals store the in-flight future inline. | Done (#801 regression tests). |
 | 0.14.3 | iter, parallel | Concrete `ExecutionError` and fallible `try_*` variants beside the panicking `par_*` and facade terminals (panicking forms documented under `# Panics`); real `AsyncContext` on the runtime behind the existing synchronous `execute`/`execute_iter` signatures. | Serial-oracle tests for each `try_*`. |
 | 0.14.4 | core, async, iter, scheduler, metrics | #781 durations and rates: add `Duration` and `aequitas::Frequency` forms beside the raw `*_us`/`*_ns`/`permits_per_second` ones and deprecate the raw ones. | Every field in #781 has a typed form; #771-class test (rate vs count) passes. |
 | 0.14.5 | core, executor, async, http, transport, pal | Constructors and builders for every public config and stats struct, so 0.15.0 can make fields private and add `#[non_exhaustive]` without stranding callers; a new `TaskBuilder` constructor without the dummy id; `no_std` `Instant` documented as a tick, with a caller-supplied clock through a new constructor. Existing fields and `new()` stay unchanged. | Doctest per builder. |
@@ -117,7 +120,7 @@ Its throughput, memory and allocation work continues as QUIC patches.
 
 | Version | Crates | Work | Exit |
 | --- | --- | --- | --- |
-| 0.15.0 | workspace | Remove everything 0.14.x deprecated; `#[non_exhaustive]` on public error, event, config and strategy enums and structs (about 55 of 69 enums today lack it); `String` and `Box<dyn Error>` payloads replaced by typed errors (allocation-free queue-full included); `async_iter` consumers hold a pinned `Fut` instead of boxing each item; `Group` and `FunctionCoroutine` generic over their closure instead of boxing; private fields on config/stats structs and snapshot structs instead of public atomics; `rustls-compat` and the facade's `quic` re-export behind opt-in features; `melinoe_ext` and the themis/mnemosyne-core GPU planner behind non-default features; Mnemosyne `0.14`; latest versions of every dependency; `moirai-stream` and `moirai-async-macros` join the cohort version; #848 steps 2–4 remove the presentation code once Métis takes it. | semver-checks diff equals the migration guide; Métis, tyche and Gaia build on 0.15.0. |
+| 0.15.0 | workspace | Remove everything 0.14.x deprecated; `#[non_exhaustive]` on public error, event, config and strategy enums and structs (about 55 of 69 enums today lack it); `String` and `Box<dyn Error>` payloads replaced by typed errors (allocation-free queue-full included); `Group` and `FunctionCoroutine` generic over their closure instead of boxing; private fields on config/stats structs and snapshot structs instead of public atomics; `rustls-compat` and the facade's `quic` re-export behind opt-in features; `melinoe_ext` and the themis/mnemosyne-core GPU planner behind non-default features; Mnemosyne `0.14`; latest versions of every dependency; `moirai-stream` and `moirai-async-macros` join the cohort version; #848 steps 2–4 remove the presentation code once Métis takes it. | semver-checks diff equals the migration guide; Métis, tyche and Gaia build on 0.15.0. |
 
 ### 0.15.x: consumers and evidence (additive)
 

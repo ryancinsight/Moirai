@@ -99,7 +99,7 @@ mod worker;
 pub use moirai_stream::{Fold, try_fold_async};
 pub use stage::{Inline, Local, Plan, Scheduled, Scoped, Stage, StageError};
 
-pub(crate) use slots::{retained_buffered, retained_unordered};
+pub(crate) use slots::{RetainedBuffered, retained_buffered, retained_unordered};
 
 /// A future resolving to the output of an item spawned on the unified scheduler.
 ///

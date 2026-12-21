@@ -126,10 +126,10 @@ fn reduce_empty_input_yields_none_without_pending() {
 }
 
 #[test]
-fn async_source_iterators_do_not_store_unused_cursors() {
+fn async_source_iterators_store_only_their_cursor() {
     assert_eq!(
         std::mem::size_of::<AsyncVecIter<u64>>(),
-        std::mem::size_of::<Vec<u64>>()
+        std::mem::size_of::<std::vec::IntoIter<u64>>()
     );
     assert_eq!(
         std::mem::size_of::<AsyncRangeIter>(),
@@ -370,4 +370,187 @@ fn test_async_filter_fold_reduce_values() {
             .await;
         assert_eq!(reduced, Some(10));
     });
+}
+
+#[test]
+fn nothing_runs_before_the_terminal_is_polled() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_in_map = Arc::clone(&calls);
+    let terminal = AsyncRangeIter::new(0, 1000)
+        .map(move |x| {
+            calls_in_map.fetch_add(1, Ordering::SeqCst);
+            async move { x }
+        })
+        .take(2)
+        .for_each(|_| async {});
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "constructing a terminal runs no user code"
+    );
+    drop(terminal);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "dropping it unpolled runs none either"
+    );
+}
+
+#[test]
+fn take_stops_pulling_its_upstream() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_in_map = Arc::clone(&calls);
+    let taken: Vec<usize> = block_on(
+        AsyncRangeIter::new(0, 1000)
+            .map(move |x| {
+                calls_in_map.fetch_add(1, Ordering::SeqCst);
+                async move { x * 3 }
+            })
+            .take(2)
+            .collect(),
+    );
+    assert_eq!(taken, vec![0, 3]);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "take(2) runs the map closure twice"
+    );
+}
+
+#[test]
+fn skip_then_take_pulls_only_the_needed_prefix() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_in_map = Arc::clone(&calls);
+    let window: Vec<usize> = block_on(
+        AsyncRangeIter::new(0, 1000)
+            .map(move |x| {
+                calls_in_map.fetch_add(1, Ordering::SeqCst);
+                async move { x }
+            })
+            .skip(3)
+            .take(2)
+            .collect(),
+    );
+    assert_eq!(window, vec![3, 4]);
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
+}
+
+/// One-shot signal: a future that completes once a sibling sets it.
+#[derive(Default)]
+struct Signal {
+    set: bool,
+    waker: Option<Waker>,
+}
+
+struct WaitSignal(Arc<std::sync::Mutex<Signal>>);
+
+impl Future for WaitSignal {
+    type Output = ();
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut signal = self.0.lock().expect("signal mutex");
+        if signal.set {
+            Poll::Ready(())
+        } else {
+            signal.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+#[test]
+fn pipeline_completes_when_a_sibling_future_releases_its_items() {
+    // Regression for #801: `collect` used to park the polling thread in a nested
+    // `block_on`, so the sibling that completes the map future never ran.
+    let signal = Arc::new(std::sync::Mutex::new(Signal::default()));
+    let waiting = Arc::clone(&signal);
+    let collect = AsyncRangeIter::new(0, 3)
+        .map(move |x| {
+            let wait = WaitSignal(Arc::clone(&waiting));
+            async move {
+                wait.await;
+                x + 10
+            }
+        })
+        .collect::<Vec<_>>();
+    let producer = async move {
+        let mut state = signal.lock().expect("signal mutex");
+        state.set = true;
+        if let Some(waker) = state.waker.take() {
+            waker.wake();
+        }
+    };
+    let (collected, ()) = block_on(async { futures::join!(collect, producer) });
+    assert_eq!(collected, vec![10, 11, 12]);
+}
+
+#[test]
+fn map_and_filter_propagate_pending_from_item_futures() {
+    let fut = vec![1, 2, 3, 4]
+        .into_async_iter()
+        .map(|x| PendingOnce::new(x * 2))
+        .filter(|x| PendingOnce::new(*x != 4))
+        .collect::<Vec<_>>();
+    let (collected, pending_polls) = drive_counting_pending(fut);
+    assert_eq!(collected, vec![2, 6, 8]);
+    assert_eq!(
+        pending_polls, 8,
+        "one Pending per map and per filter future"
+    );
+}
+
+#[test]
+fn next_pulls_items_one_at_a_time() {
+    let mut iter = vec!["a", "b"].into_async_iter().enumerate();
+    block_on(async {
+        assert_eq!(iter.next().await, Some((0, "a")));
+        assert_eq!(iter.next().await, Some((1, "b")));
+        assert_eq!(iter.next().await, None);
+        assert_eq!(iter.next().await, None);
+    });
+}
+
+#[test]
+fn zip_holds_the_left_item_while_the_right_side_is_pending() {
+    let left = vec![1, 2, 3].into_async_iter();
+    let right = vec![10, 20].into_async_iter().map(PendingOnce::new);
+    let fut = left.zip(right).collect::<Vec<_>>();
+    let (pairs, pending_polls) = drive_counting_pending(fut);
+    assert_eq!(pairs, vec![(1, 10), (2, 20)]);
+    assert_eq!(pending_polls, 2);
+}
+
+#[test]
+fn par_map_pulls_lazily_and_respects_take() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_in_map = Arc::clone(&calls);
+    let taken: Vec<usize> = block_on(
+        AsyncRangeIter::new(0, 1000)
+            .into_parallel()
+            .par_map(4, move |x| {
+                calls_in_map.fetch_add(1, Ordering::SeqCst);
+                async move { x }
+            })
+            .take(3)
+            .collect(),
+    );
+    assert_eq!(taken, vec![0, 1, 2]);
+    let ran = calls.load(Ordering::SeqCst);
+    assert!(
+        (3..=4 + 3).contains(&ran),
+        "at most the concurrency window beyond what take needs, ran {ran}"
+    );
+}
+
+#[test]
+fn size_hints_are_exact_for_exact_sources() {
+    let iter = AsyncRangeIter::new(2, 12)
+        .map(|x| async move { x })
+        .skip(3)
+        .take(4);
+    assert_eq!(iter.size_hint(), (4, Some(4)));
+    assert_eq!(
+        vec![1u8; 5].into_async_iter().enumerate().size_hint(),
+        (5, Some(5))
+    );
 }

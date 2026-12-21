@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- **#801** (ADR 0018 accepted): `AsyncIterator` is poll-driven.
+  `into_vec` is replaced by the required
+  `poll_next(self: Pin<&mut Self>, cx) -> Poll<Option<Item>>`, with
+  provided `size_hint` and `next`. Adapters pull lazily and poll user futures
+  in place, so no adapter calls `block_on` inside `poll` (a pipeline driven in
+  `join!` beside the future that completes its items no longer deadlocks),
+  terminals run no user code until first polled, and `take`/`skip` stop
+  pulling once satisfied. `AsyncMap`, `AsyncFilter`, `AsyncForEach`,
+  `AsyncFold` and `AsyncReduce` gain a `Fut` type parameter and store the
+  in-flight future inline instead of boxing one per item; closures may be
+  `FnMut` and no longer need `Sync`, `Unpin` or `'static` futures.
+  `ParAsyncMap`/`ParAsyncFilter` name their closure through the new
+  `ParMapFn`/`ParFilterFn` traits. Migration: replace `.into_vec()` with
+  `.collect::<Vec<_>>().await`, and implement `poll_next` for custom sources.
+
 - **#780**: Removed unused placeholder executor config surface (`PreemptionConfig`,
   `MemoryConfig`, `SMALL_POOL_SIZE`, `MEDIUM_POOL_SIZE`, `LARGE_POOL_SIZE`,
   `ExecutorConfig::{preemption, memory}`, and

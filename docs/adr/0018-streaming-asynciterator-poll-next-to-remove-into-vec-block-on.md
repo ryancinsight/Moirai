@@ -1,6 +1,6 @@
 # ADR 0018: Streaming AsyncIterator (poll_next) to remove into_vec block_on
 
-Status: Proposed
+Status: Accepted (2026-12-21, #801)
 
 - Change class: [arch]
 
@@ -12,3 +12,12 @@ Status: Proposed
   (already cooperative) drive a real stream. Breaking change: every
   `AsyncIterator` impl and caller updates in the same coordinated unit;
   the already-landed cooperative terminals are forward-compatible with it.
+
+## Outcome
+
+`AsyncIterator::poll_next` replaced `into_vec`. Adapters pull lazily and poll
+user futures in place; terminals store the in-flight future inline (no
+per-item allocation); `par_map`/`par_filter`/`par_for_each` feed the retained
+slot executors from a lazy stream bridge. `AsyncMap`, `AsyncFilter`,
+`AsyncForEach`, `AsyncFold` and `AsyncReduce` gained a `Fut` type parameter.
+
