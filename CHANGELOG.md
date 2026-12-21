@@ -50,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `moirai-executor`: `ExecutorBuilder::try_build` returns
+  `Result<HybridExecutor, ExecutorError>`; `build` keeps its boxed error and
+  now forwards to it. `ExecutorBuilder::new` reads the cached
+  `logical_parallelism` instead of probing the CPU topology on every call.
+  Admission compiles its class-independent parts (the blocking lane and the
+  compute-worker queue) once instead of once per work class.
 - **#914** `moirai-executor`: `for_each_indexed_or_inline` and
   `map_reduce_indexed_or_inline` on `ThreadScheduler`, `HybridExecutor`, the
   `DataParallel` seam (provided methods) and the `moirai` runtime. They run the
