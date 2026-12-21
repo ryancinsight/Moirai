@@ -102,6 +102,12 @@ fn registry() -> &'static HookRegistry {
 /// Returns [`IdleHookRegistrationError::CapacityExhausted`] when all
 /// [`MAX_IDLE_HOOKS`] slots are occupied. A rejected registration leaves every
 /// existing slot unchanged.
+///
+/// # Panics in a hook
+/// A hook that panics on a scheduler worker shuts that scheduler down: the
+/// worker closes admission, so later submissions get
+/// [`ExecutorError::ShuttingDown`](moirai_core::error::ExecutorError::ShuttingDown),
+/// drains the jobs already queued, and then resumes the panic.
 pub fn register_idle_hook(hook: IdleHook) -> Result<(), IdleHookRegistrationError> {
     registry().register(hook)
 }
@@ -109,9 +115,11 @@ pub fn register_idle_hook(hook: IdleHook) -> Result<(), IdleHookRegistrationErro
 /// Runs the hooks registered for the calling worker.
 ///
 /// The fixed function-pointer snapshot is copied while the registry lock is
-/// held and callbacks run after that lock is released. A callback panic
-/// propagates to its worker and stops the current snapshot; it does not poison
-/// the registry because callbacks never run while the lock is held.
+/// held and callbacks run after that lock is released. A callback panic stops
+/// the current snapshot and propagates to the caller; it does not poison the
+/// registry because callbacks never run while the lock is held. On a scheduler
+/// worker the worker catches it, closes admission, drains the jobs already
+/// queued, and then resumes the panic.
 pub fn run_idle_hooks() {
     registry().run();
 }
