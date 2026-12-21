@@ -39,12 +39,12 @@ Moirai supports three execution contexts:
 
 | Context | API | Use Case |
 |---------|-----|---------|
-| CPU-bound parallel | `spawn` / `spawn_with_priority` (a `Task`), `spawn_fn_with_priority` | Physics kernels, matrix ops, image processing |
+| CPU-bound parallel | `spawn_fn`, `spawn_fn_with_priority`, `spawn` / `spawn_with_priority` (a `Task`) | Physics kernels, matrix ops, image processing |
 | Async tasks | `spawn_async` (a `Future`) | I/O, network, file, coordinated workflows |
-| Blocking | `spawn_blocking`, `spawn_fn` | Synchronous I/O or FFI that must not block async workers |
+| Blocking | `spawn_blocking`, `spawn_detached` | Synchronous I/O, FFI, or waiting on another task, which must not occupy a compute worker |
 
-`spawn_fn` currently uses the same blocking lane as `spawn_blocking`. Each call
-returns a [`TaskHandle`](task_handles.md); `spawn_detached` returns none.
+Each call returns a [`TaskHandle`](task_handles.md); `spawn_detached` returns
+none.
 
 ## Graceful Shutdown
 

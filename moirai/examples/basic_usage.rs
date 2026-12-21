@@ -64,7 +64,9 @@ fn main() {
         }
     });
 
-    let consumer = runtime.spawn_fn(move || {
+    // The consumer waits in `recv`, so it runs on the blocking lane rather
+    // than holding a compute worker.
+    let consumer = runtime.spawn_blocking(move || {
         println!("  Consumer: Receiving values...");
         while let Ok(value) = rx.recv() {
             println!("  Consumer: Received {}", value);

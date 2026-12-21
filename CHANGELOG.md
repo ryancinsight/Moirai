@@ -54,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `moirai-executor`: `HybridExecutor::spawn_compute(priority, locality_hint,
+  func)` spawns a closure on the compute workers and returns its handle,
+  without the `Task` wrapper and task context that `spawn` needs.
 - **0.14.11 roadmap step (TLS and HTTP)**: Moirai-owned newtypes for every
   `rustls`, `rustls-pki-types` and `futures-rustls` type on the
   `moirai-tls` and `moirai-http` public API. Each wraps the raw type and
@@ -360,6 +363,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `moirai-runtime`: `Moirai::spawn_fn` (and the global `spawn_fn`) runs its
+  closure on the work-stealing compute workers, as its documentation and the
+  book always said, instead of on the blocking lane used by `spawn_blocking`.
+  A ready spawn-and-join measures about 11.8 µs against 24.1 µs on the
+  blocking lane. Closures that block on I/O or on another task's `join`
+  belong in `spawn_blocking`; the channel examples now use it for their
+  producers and consumers. `spawn_fn_with_priority` takes the same direct
+  path instead of wrapping the closure in a `Task`.
 - `moirai-executor`: `task_status` and `task_stats` report
   `TaskStatus::Failed` for a task whose handle resolves to an error other than
   `Cancelled`: a panic in a sync, blocking, or async body, in a closure's

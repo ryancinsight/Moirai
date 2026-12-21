@@ -13,8 +13,8 @@ use moirai::{Moirai, TaskError};
 let runtime = Moirai::new()?;
 
 // Blocking join parks the calling thread.
-let blocking = runtime.spawn_fn(|| 21usize);
-let joined: Option<Result<usize, TaskError>> = blocking.join();
+let computed = runtime.spawn_fn(|| 21usize);
+let joined: Option<Result<usize, TaskError>> = computed.join();
 assert_eq!(joined, Some(Ok(21)));
 
 // Awaiting suspends the calling async task instead.
