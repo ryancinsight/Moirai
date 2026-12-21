@@ -168,19 +168,20 @@ impl<S: WorkScheduler> TaskSpawner for HybridExecutor<S> {
                 match lifecycle.start_unless_cancelled(worker_id) {
                     Ok(running) => {
                         let result = catch_unwind(AssertUnwindSafe(func));
+                        let completion = running.finish(result.is_err());
                         send_task_result(
                             TaskEnd::Completed(result),
                             None::<TaskResultSender<()>>,
                             metrics.get(),
-                            running.complete(),
+                            completion,
                         );
                     }
-                    Err(completion) => {
+                    Err(lifecycle) => {
                         cancel_task_result(
                             func,
                             None::<TaskResultSender<()>>,
                             metrics.get(),
-                            completion,
+                            lifecycle,
                         );
                     }
                 }

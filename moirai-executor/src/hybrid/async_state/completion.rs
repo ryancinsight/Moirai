@@ -7,7 +7,9 @@
 //! receipt's waiter notification, destroy any caught panic payload, and only
 //! then release executor retention. A destructor panic reports
 //! `TaskError::Panicked`; a waiter panic resumes after settlement, where the
-//! scheduler boundary contains it.
+//! scheduler boundary contains it. A handle that resolves to any error other
+//! than `TaskError::Cancelled` consumes the token as failed, so the registry
+//! publishes `TaskStatus::Failed` with the completion.
 
 use std::{
     future::Future,
@@ -51,18 +53,21 @@ where
         }
     }
 
-    /// Consume a running lifecycle token as completed.
+    /// Consume the lifecycle token as settled with a result.
     ///
-    /// A token still registered (settled before its first poll) records
-    /// cancellation because its body never started.
-    fn complete_lifecycle(&self) -> Option<TaskCompletion> {
+    /// `failed` is true when the handle resolves to an error other than
+    /// `TaskError::Cancelled` (a poll or destructor panic, or typed resource
+    /// exhaustion); the registry publishes that outcome with the completion.
+    /// A token still registered (settled before its first poll) records that
+    /// its body never started: cancelled, or failed when `failed` is set.
+    fn complete_lifecycle(&self, failed: bool) -> Option<TaskCompletion> {
         // SAFETY: only the poll owner or the rejected-queue completion owner
         // calls this method. Their POLLING/QUEUED states exclude every other
         // accessor, so lifecycle mutation is single-threaded.
         let lifecycle = unsafe { &mut *self.lifecycle.get() };
         match std::mem::replace(lifecycle, AsyncLifecycle::Completed) {
-            AsyncLifecycle::Registered(token) => Some(token.cancel()),
-            AsyncLifecycle::Running(token) => Some(token.complete()),
+            AsyncLifecycle::Registered(token) => Some(token.settle_unstarted(failed)),
+            AsyncLifecycle::Running(token) => Some(token.finish(failed)),
             AsyncLifecycle::Completed => None,
         }
     }
@@ -131,7 +136,7 @@ where
     /// is released, never during a resumed callback unwind.
     #[must_use = "pass the callback panic to finish_settlement after disposal"]
     fn publish_destruction_panic(&self, destruction_panic: PanicPayload) -> Option<PanicPayload> {
-        let completion = self.complete_lifecycle();
+        let completion = self.complete_lifecycle(true);
         self.metrics.record_task_failed();
         let callback_panic = self.finish_result(Err(TaskError::Panicked), completion);
         drop_payload(destruction_panic);
@@ -147,7 +152,7 @@ where
             self.finish_settlement(callback_panic);
             return;
         }
-        let completion = self.complete_lifecycle();
+        let completion = self.complete_lifecycle(result.is_err());
         if result.is_ok() {
             let execution_time = completion
                 .as_ref()
@@ -170,7 +175,7 @@ where
         let callback_panic = match self.store_completed() {
             Some(destruction_panic) => self.publish_destruction_panic(destruction_panic),
             None => {
-                let completion = self.complete_lifecycle();
+                let completion = self.complete_lifecycle(true);
                 self.metrics.record_task_failed();
                 self.finish_result(Err(TaskError::Panicked), completion)
             }
@@ -184,7 +189,7 @@ where
     /// Complete the task as cancelled: its future is dropped unfinished, the
     /// lifecycle records `cancelled`, and the handle resolves to
     /// `TaskError::Cancelled`, unless the future's destructor panics, which
-    /// reports `TaskError::Panicked`.
+    /// reports `TaskError::Panicked` and records the task failed.
     ///
     /// The caller is the poll owner, which observed a cancel request at a poll
     /// boundary, or the rejected-queue completion owner of a `QUEUED` epoch

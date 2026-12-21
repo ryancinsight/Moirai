@@ -371,6 +371,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   belong in `spawn_blocking`; the channel examples now use it for their
   producers and consumers. `spawn_fn_with_priority` takes the same direct
   path instead of wrapping the closure in a `Task`.
+- `moirai-executor`: `task_status` and `task_stats` report
+  `TaskStatus::Failed` for a task whose handle resolves to an error other than
+  `Cancelled`: a panic in a sync, blocking, or async body, in a closure's
+  captures or an async future's destructor (also after a cancel request or
+  before the first poll), or async resource exhaustion. Such tasks used to
+  report `Completed` (or `Cancelled`). The task registry records the failure
+  in a per-task outcome byte, which replaces the old cancelled flag, before it
+  publishes completion, so a task is never seen `Completed` and later `Failed`.
+  `TaskMetadata::cancelled` is now false for a cancelled task whose captures
+  or future destructor panicked, since that task reports `Failed`. `Failed` now matches the
+  executor's `tasks_failed` metric; a closure that returns an `Err` value
+  still reports `Completed`.
 - `moirai-executor`: shutdown, `shutdown_timeout`, and executor drop cancel
   live async tasks at their poll boundaries before draining. A task parked on
   an event that never fires, or one whose future stored no waker, used to

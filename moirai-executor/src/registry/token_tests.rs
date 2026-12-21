@@ -46,6 +46,7 @@ impl Retire {
                 lifecycle
                     .start_unless_cancelled(0)
                     .expect_err("the requested cancellation must skip execution")
+                    .cancel()
                     .notify();
             }
         }
@@ -113,6 +114,7 @@ where
             lifecycle
                 .start_unless_cancelled(0)
                 .expect_err("the requested cancellation must skip execution")
+                .cancel()
         }
     };
     let metadata = registry.get_metadata(task_id).unwrap();
