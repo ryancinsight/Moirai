@@ -5,6 +5,7 @@ use core::{
     mem::{ManuallyDrop, MaybeUninit, align_of, size_of},
     ptr,
 };
+use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 const INLINE_JOB_WORDS: usize = 15;
@@ -48,7 +49,9 @@ impl ScheduledJob {
     where
         F: FnOnce(usize) + Send + 'static,
     {
-        if inline_job_fits::<F>() {
+        // A `const` condition lets the compiler skip instantiating the
+        // branch a job type never takes, the boxed wrapper or the inline write.
+        if const { inline_job_fits::<F>() } {
             Self {
                 job: InlineJob::new(task),
             }
@@ -69,7 +72,9 @@ impl ScheduledJob {
     where
         F: FnOnce(usize) + Send + 'scope,
     {
-        if inline_job_fits::<F>() {
+        // A `const` condition lets the compiler skip instantiating the
+        // branch a job type never takes, the boxed wrapper or the inline write.
+        if const { inline_job_fits::<F>() } {
             Self {
                 job: InlineJob::new(task),
             }
@@ -138,7 +143,7 @@ impl InlineJob {
         complete: Complete,
     ) -> Self {
         let scoped = ScopedJob { task, complete };
-        if inline_job_fits::<ScopedJob<F, Complete>>() {
+        if const { inline_job_fits::<ScopedJob<F, Complete>>() } {
             Self::new_with(scoped, &ScopedVTable::<F, Complete>::INLINE)
         } else {
             Self::new_with(Box::new(scoped), &ScopedVTable::<F, Complete>::BOXED)
@@ -217,10 +222,22 @@ where
 pub(crate) fn run_caught(task: impl FnOnce()) -> bool {
     match catch_unwind(AssertUnwindSafe(task)) {
         Ok(()) => true,
-        Err(payload) => match catch_unwind(AssertUnwindSafe(move || drop(payload))) {
-            Ok(()) => false,
-            Err(_payload) => std::process::abort(),
-        },
+        Err(payload) => {
+            dispose_caught(payload);
+            false
+        }
+    }
+}
+
+/// Drop a caught panic payload, aborting if its `Drop` panics.
+///
+/// Shared by every job type, so the second catch is compiled once rather
+/// than once per closure passed to [`run_caught`].
+#[cold]
+#[inline(never)]
+fn dispose_caught(payload: Box<dyn Any + Send>) {
+    if catch_unwind(AssertUnwindSafe(move || drop(payload))).is_err() {
+        std::process::abort();
     }
 }
 
