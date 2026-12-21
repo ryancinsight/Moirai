@@ -79,18 +79,20 @@ impl AsyncTasks {
         registry.retained_wakers()
     }
 
-    /// Cancel every live task and wake it outside every lock.
+    /// Cancel every live task, then wake each outside every lock.
     ///
+    /// Every cancel request is published before the first wake, so a woken
+    /// task that settles, and whatever its completion runs, already sees
+    /// every other task of the sweep cancelled rather than some still live.
     /// Each wake is contained, so a panicking completion callback cannot skip
-    /// cancellation of the remaining tasks.
+    /// the remaining wakes.
     pub(crate) fn shutdown(&self, registry: &TaskRegistry) {
-        for (id, task) in self.close_and_snapshot(registry) {
-            match registry.request_cancel(id) {
-                Some(CancelOutcome::Requested) => {
-                    let _ = run_caught(move || task.wake());
-                }
-                Some(CancelOutcome::AlreadyCompleted) | None => drop(task),
-            }
+        let mut tasks = self.close_and_snapshot(registry);
+        tasks.retain(|&(id, _)| {
+            matches!(registry.request_cancel(id), Some(CancelOutcome::Requested))
+        });
+        for (_, task) in tasks {
+            let _ = run_caught(move || task.wake());
         }
     }
 }

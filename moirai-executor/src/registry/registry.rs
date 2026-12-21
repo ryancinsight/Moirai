@@ -468,6 +468,18 @@ impl TaskRegistry {
         }
     }
 
+    /// Whether a cancel request has been published for task `task_id`.
+    #[cfg(test)]
+    pub(crate) fn cancel_requested(&self, task_id: u64) -> bool {
+        let (block_index, slot_index) = task_location(task_id);
+        match self.resolve(block_index) {
+            Resolved::Live(block) => block
+                .get(slot_index)
+                .is_some_and(super::state::TaskState::cancel_requested),
+            Resolved::Retired | Resolved::Absent => false,
+        }
+    }
+
     /// Resolve a block by index, cloning it out of the directory guard so the
     /// shared lock is released before the caller reads it.
     fn resolve(&self, block_index: usize) -> Resolved {
