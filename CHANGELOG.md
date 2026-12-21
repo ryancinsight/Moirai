@@ -56,6 +56,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `par_partition_map*`) and the `moirai-iter` borrowed and zero-copy parallel
   maps use it in place of the hidden `moirai_core::memory::MapOutput`, which is
   now deprecated and leaves the public surface in 0.15.0.
+- `moirai-executor`: `ExecutorBuilder::try_build` returns
+  `Result<HybridExecutor, ExecutorError>`; `build` keeps its boxed error and
+  now forwards to it. `ExecutorBuilder::new` reads the cached
+  `logical_parallelism` instead of probing the CPU topology on every call.
+  Admission no longer generates its class-independent parts (the blocking
+  lane and the compute-worker queue) once per work class.
 - **#914** `moirai-executor`: `for_each_indexed_or_inline` and
   `map_reduce_indexed_or_inline` on `ThreadScheduler`, `HybridExecutor`, the
   `DataParallel` seam (provided methods) and the `moirai` runtime. They run the
@@ -78,6 +84,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `moirai-iter`: `AsyncContext::execute_iter` is no longer a sequential stub.
+  It maps `batch_size` batches on the global executor's blocking lane, at
+  most `max_concurrent` at a time, in input order, so I/O-bound closures
+  overlap without occupying compute workers. A single batch still runs on the
+  caller. `HybridContext`'s `Async` arm keeps running small CPU-bound inputs on
+  the caller, without the per-batch allocation it used to make.
 - **#914** `moirai-executor`: a scope whose scheduler starts shutting down
   after the body ran now runs the refused jobs on the calling thread, as it
   already did for a full admission queue. It used to drop them and report

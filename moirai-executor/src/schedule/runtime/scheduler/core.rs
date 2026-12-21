@@ -102,30 +102,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         C: WorkClass,
     {
         if C::USES_BLOCKING_LANE {
-            if self.inner.shutdown.load(Ordering::Acquire) {
-                return Err(ExecutorError::ShuttingDown);
-            }
-            if let Some(lane) = self.inner.blocking_lane.get() {
-                return lane.submit(priority, job, &self.inner.blocking_pending_tasks);
-            }
-
-            let _lane_init = lock_mutex(&self.inner.blocking_lane_init);
-            if self.inner.shutdown.load(Ordering::Acquire) {
-                return Err(ExecutorError::ShuttingDown);
-            }
-            if self.inner.blocking_lane.get().is_none() {
-                let candidate = super::super::blocking::BlockingLane::new(self.worker_count());
-                candidate.start(Arc::clone(&self.inner), &self.inner.blocking_lane_prefix)?;
-                if self.inner.blocking_lane.set(candidate).is_err() {
-                    return Err(ExecutorError::ThreadPoolCreationFailed);
-                }
-            }
-            let lane = self
-                .inner
-                .blocking_lane
-                .get()
-                .expect("invariant: blocking lane initialized before submission");
-            return lane.submit(priority, job, &self.inner.blocking_pending_tasks);
+            return self.admit_blocking(priority, job);
         }
 
         let pending_before_submit = self.inner.pending_tasks.load(Ordering::Acquire);
@@ -136,6 +113,52 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             pending_before_submit,
             active_before_submit,
         );
+        self.admit_to_worker(priority, worker_index, job)
+    }
+
+    /// The blocking-lane half of [`Self::admit_job`].
+    ///
+    /// Independent of the work class, so it is not generated per class (the
+    /// optimizer may still inline it into each).
+    fn admit_blocking(
+        &self,
+        priority: Priority,
+        job: &mut Option<ScheduledJob>,
+    ) -> ExecutorResult<()> {
+        if self.inner.shutdown.load(Ordering::Acquire) {
+            return Err(ExecutorError::ShuttingDown);
+        }
+        if let Some(lane) = self.inner.blocking_lane.get() {
+            return lane.submit(priority, job, &self.inner.blocking_pending_tasks);
+        }
+
+        let _lane_init = lock_mutex(&self.inner.blocking_lane_init);
+        if self.inner.shutdown.load(Ordering::Acquire) {
+            return Err(ExecutorError::ShuttingDown);
+        }
+        if self.inner.blocking_lane.get().is_none() {
+            let candidate = super::super::blocking::BlockingLane::new(self.worker_count());
+            candidate.start(Arc::clone(&self.inner), &self.inner.blocking_lane_prefix)?;
+            if self.inner.blocking_lane.set(candidate).is_err() {
+                return Err(ExecutorError::ThreadPoolCreationFailed);
+            }
+        }
+        let lane = self
+            .inner
+            .blocking_lane
+            .get()
+            .expect("invariant: blocking lane initialized before submission");
+        lane.submit(priority, job, &self.inner.blocking_pending_tasks)
+    }
+
+    /// Queue `job` on the chosen compute worker and wake a worker to run it:
+    /// the class-independent half of [`Self::admit_job`], not generated per class.
+    fn admit_to_worker(
+        &self,
+        priority: Priority,
+        worker_index: usize,
+        job: &mut Option<ScheduledJob>,
+    ) -> ExecutorResult<()> {
         // SeqCst (not Release): this increment is one half of a store-buffer /
         // Dekker handshake with a parking worker, which does
         // `idle_workers.fetch_or(mask, SeqCst)` then `pending_tasks.load(SeqCst)`
