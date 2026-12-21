@@ -8,10 +8,7 @@ use moirai_core::{
     task::{Task, TaskHandle, TaskId, TaskResultSender},
 };
 
-use super::{
-    HybridExecutor,
-    async_state::{Admission, AsyncFutureState},
-};
+use super::{HybridExecutor, async_state::AsyncFutureState};
 use crate::schedule::{BlockingTask, SyncTask, WorkScheduler};
 
 impl<S: WorkScheduler> HybridExecutor<S> {
@@ -45,55 +42,38 @@ impl<S: WorkScheduler> HybridExecutor<S> {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let (handle, state) = if retained {
-            let (task_id, lifecycle, cell) = self.register_retained_task();
-            let (handle, result_sender) = result(task_id);
-            // A handle-bearing task is retained by the executor between polls,
-            // so cancellation and shutdown settle it without its event source.
-            // SAFETY: `cell` was registered with `lifecycle`, and the
-            // scheduler clone keeps the registry alive for the task, as
-            // `register_retained_task` documents.
-            let (state, admission) = unsafe {
-                AsyncFutureState::new_tracked(
-                    self.scheduler.clone(),
-                    future,
-                    lifecycle,
-                    result_sender,
-                    Arc::clone(&self.metrics),
-                    &self.async_tasks,
-                    cell,
-                )?
-            };
-            if admission == Admission::Closing {
-                // Shutdown closed concurrently and its sweep may have missed
-                // this task: cancel it as the sweep would, before the first
-                // admission, so it settles cancelled without being polled.
-                let _ = self.task_registry.request_cancel(task_id.0);
-            }
-            (handle, state)
-        } else {
-            let (task_id, lifecycle) = self.register_scheduled_task(Priority::Normal)?;
-            let (handle, result_sender) = result(task_id);
-            // A detached future has no handle or id to cancel by; only its
-            // wakers keep it alive, as before.
-            let state = AsyncFutureState::new(
+        let (task_id, lifecycle, cell) = self.register_async_task(retained)?;
+        let (handle, result_sender) = result(task_id);
+        // A handle-bearing task is retained by the executor between polls, so
+        // cancellation and shutdown settle it without its event source. A
+        // detached future has no handle or id to cancel by; only its wakers
+        // keep it alive.
+        // SAFETY: `cell` was registered with `lifecycle`, and the scheduler
+        // clone keeps the registry alive for the task, as
+        // `register_retained_task` documents.
+        let state = unsafe {
+            AsyncFutureState::with_retention(
                 self.scheduler.clone(),
                 future,
                 lifecycle,
                 result_sender,
                 Arc::clone(&self.metrics),
-            );
-            (handle, state)
+                cell,
+            )
         };
-        if let Err(error) = Arc::clone(&state).schedule() {
-            // The unpolled future drops with the last reference; a concurrent
-            // shutdown snapshot may briefly hold one and settles it cancelled.
-            state.untrack();
-            drop(state);
-            return Err(error);
+        // Admission, the first poll's scheduling, and the release of a
+        // refused task's retention are shared by every future type. The
+        // unpolled future drops with `state` when admission fails.
+        // SAFETY: `state` is live for the call and was never admitted; its
+        // admission handles came from it, and `task_id` names it.
+        unsafe {
+            self.async_tasks.admit(
+                &self.task_registry,
+                &self.metrics,
+                task_id.0,
+                AsyncFutureState::admission(&state),
+            )?;
         }
-
-        self.metrics.record_task_spawned();
         Ok(handle)
     }
 

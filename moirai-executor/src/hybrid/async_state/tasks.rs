@@ -30,6 +30,7 @@ use std::{
 use moirai_core::error::{ExecutorError, ExecutorResult};
 
 use crate::{
+    metrics::ExecutorMetrics,
     registry::{CancelOutcome, RetainedCell, RetainedTask, TaskRegistry},
     schedule::job::run_caught,
 };
@@ -67,6 +68,52 @@ impl AsyncTasks {
         Some(outcome)
     }
 
+    /// Admit a spawned task: publish its retention, if it has one, then
+    /// schedule its first poll and count the spawn.
+    ///
+    /// When shutdown closed admission concurrently with the publication, the
+    /// task's cancellation is published before its first admission, exactly
+    /// as the sweep would have, so it settles cancelled without being polled.
+    /// Admission compiles once for every future type: the task is reached
+    /// only through its type-erased table.
+    ///
+    /// # Errors
+    /// Returns `ShuttingDown`, retaining nothing, when admission was already
+    /// closed, or the scheduler's error when the first poll is refused; the
+    /// retention is then released. Either way the caller drops its unpolled
+    /// task; a concurrent shutdown snapshot may briefly hold a waker to it
+    /// and settles it cancelled.
+    ///
+    /// # Safety
+    ///
+    /// `task` is live, has never been admitted, and is the registry task
+    /// `id`; `admit` came from its state's `admission`.
+    pub(crate) unsafe fn admit(
+        &self,
+        registry: &TaskRegistry,
+        metrics: &ExecutorMetrics,
+        id: u64,
+        admit: Admit<'_>,
+    ) -> ExecutorResult<()> {
+        let Admit { task, retention } = admit;
+        if let Some(retention) = retention {
+            // SAFETY: `task` embeds this retention, which is published once,
+            // here, per this method's contract.
+            if unsafe { retention.publish(self, task)? } == Admission::Closing {
+                let _ = registry.request_cancel(id);
+            }
+        }
+        // SAFETY: the caller keeps `task` live, and it was never scheduled.
+        if let Err(error) = unsafe { task.schedule() } {
+            if let Some(retention) = retention {
+                retention.release();
+            }
+            return Err(error);
+        }
+        metrics.record_task_spawned();
+        Ok(())
+    }
+
     /// Close admission and mint a waker for every live task.
     ///
     /// Retentions stay in their cells: only settlement removes them, so
@@ -95,6 +142,13 @@ impl AsyncTasks {
             let _ = run_caught(move || task.wake());
         }
     }
+}
+
+/// A spawned task's type-erased handles for [`AsyncTasks::admit`]: its
+/// retention table and, for a handle-bearing task, its retention link.
+pub(crate) struct Admit<'a> {
+    pub(super) task: RetainedTask,
+    pub(super) retention: Option<&'a Retention>,
 }
 
 /// How a retained task's publication ordered against shutdown.

@@ -454,6 +454,28 @@ impl<S: WorkScheduler> HybridExecutor<S> {
         (TaskId::new(task_id), lifecycle, cell)
     }
 
+    /// Register an async task at normal priority: retained, with its
+    /// retention cell, or detached, without one.
+    ///
+    /// The lease and cell borrow registry storage on the terms of
+    /// [`Self::register_retained_task`].
+    fn register_async_task(
+        &self,
+        retained: bool,
+    ) -> ExecutorResult<(
+        TaskId,
+        TaskLifecycleToken<SchedulerStateLease>,
+        Option<NonNull<RetainedCell>>,
+    )> {
+        if retained {
+            let (task_id, lifecycle, cell) = self.register_retained_task();
+            Ok((task_id, lifecycle, Some(cell)))
+        } else {
+            let (task_id, lifecycle) = self.register_scheduled_task(Priority::Normal)?;
+            Ok((task_id, lifecycle, None))
+        }
+    }
+
     fn refresh_scheduler_metrics(&self) {
         let snapshot = self.scheduler.metrics();
         self.metrics.update_worker_counts(

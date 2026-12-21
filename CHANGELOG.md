@@ -393,6 +393,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alternating runs: `moirai_spawn_join_ready` 16.2 to 13.7 µs,
   `hybrid_spawn_blocking_ready` 27.3 to 29.6 µs, `moirai_spawn_blocking_ready`
   27.7 to 27.2 µs).
+- `moirai-executor` (code size): `spawn_async` and `spawn_async_detached`
+  compile only the future state's allocation per future type. Registration,
+  retention publication, the shutdown-race cancellation, the first poll's
+  admission, and releasing a refused task's retention run once for every
+  future type through the task's type-erased retention table, which gains a
+  `schedule` entry. LLVM lines (release, LTO off) per spawned future type in
+  `spawn_monomorphization_probe`: 2,244 to 2,038; the probe drops from 66,975
+  to 63,765 lines and `book_task_spawning` from 16,832 to 16,526. Spawn
+  timings stay within run-to-run noise (median of four alternating runs:
+  `moirai_spawn_async_ready` 13.7 to 14.6 µs, `moirai_spawn_async_wake_once`
+  16.1 to 15.2 µs; best 2,000-task `spawn_async` batch 710 to 743 ns per
+  task).
 
 ### Fixed
 

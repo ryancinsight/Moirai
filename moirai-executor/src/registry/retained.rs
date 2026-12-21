@@ -31,6 +31,8 @@ use std::{
     task::Waker,
 };
 
+use moirai_core::error::ExecutorResult;
+
 /// Tag bit of a cell word whose waker is being minted.
 const LOCKED: usize = 1;
 
@@ -46,6 +48,8 @@ pub(crate) struct RetainVTable {
     /// Mint a waker that owns one new strong reference to the task.
     /// Runs no user code.
     pub(crate) waker: unsafe fn(RetainedTask) -> Waker,
+    /// Admit the task's first poll; see [`RetainedTask::schedule`].
+    pub(crate) schedule: unsafe fn(RetainedTask) -> ExecutorResult<()>,
 }
 
 /// The header a retained task embeds: its type-erased operation table.
@@ -110,6 +114,20 @@ impl RetainedTask {
     unsafe fn waker(self) -> Waker {
         // SAFETY: forwarded from the caller.
         unsafe { (self.vtable().waker)(self) }
+    }
+
+    /// Admit the task's first poll, which owns one new strong reference.
+    ///
+    /// # Errors
+    /// Returns the scheduler's admission error; the task is then left as it
+    /// was before the call and the new reference is released.
+    ///
+    /// # Safety
+    ///
+    /// The task is live and has never been scheduled.
+    pub(crate) unsafe fn schedule(self) -> ExecutorResult<()> {
+        // SAFETY: forwarded from the caller.
+        unsafe { (self.vtable().schedule)(self) }
     }
 }
 

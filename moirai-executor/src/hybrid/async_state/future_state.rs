@@ -14,7 +14,7 @@ use moirai_core::{error::ExecutorResult, task::TaskResultSender};
 use super::{
     lifecycle::AsyncLifecycle,
     phase::ASYNC_IDLE,
-    tasks::{Admission, AsyncTasks, Retention},
+    tasks::{Admit, Retention},
 };
 use crate::{
     metrics::ExecutorMetrics,
@@ -80,6 +80,7 @@ where
     F::Output: Send + 'static,
     L: StateLease,
 {
+    #[cfg(test)]
     pub(crate) fn new(
         scheduler: S,
         future: F,
@@ -90,52 +91,44 @@ where
         Self::new_inner(scheduler, future, lifecycle, result_sender, metrics, None)
     }
 
-    /// Create a task retained by the executor until its settlement completes.
+    /// Create a task that the executor retains, once admitted, until its
+    /// settlement completes; `cell` is `None` for a detached task, which only
+    /// its wakers keep alive.
     ///
-    /// The caller publishes the task's cancellation before scheduling it when
-    /// this returns [`Admission::Closing`].
-    ///
-    /// # Errors
-    /// Returns `ShuttingDown` when shutdown already closed admission; the
-    /// unpolled future is dropped and its lifecycle records cancellation.
+    /// Admission ([`AsyncTasks::admit`](super::tasks::AsyncTasks::admit)) publishes the retention and
+    /// schedules the first poll through [`Self::admission`].
     ///
     /// # Safety
     ///
     /// `cell` is the retention cell returned with `lifecycle` by
     /// `TaskRegistry::register_next_retained_task`, and that registry outlives
     /// the task: `scheduler` keeps it alive, as for the lifecycle lease.
-    pub(crate) unsafe fn new_tracked(
+    pub(crate) unsafe fn with_retention(
         scheduler: S,
         future: F,
         lifecycle: TaskLifecycleToken<L>,
         result_sender: Option<TaskResultSender<F::Output>>,
         metrics: Arc<ExecutorMetrics>,
-        tasks: &AsyncTasks,
-        cell: NonNull<RetainedCell>,
-    ) -> ExecutorResult<(Arc<Self>, Admission)> {
-        let state = Self::new_inner(
+        cell: Option<NonNull<RetainedCell>>,
+    ) -> Arc<Self> {
+        // SAFETY: forwarded from this method's caller contract.
+        let retention = cell.map(|cell| unsafe { Retention::new(cell) });
+        Self::new_inner(
             scheduler,
             future,
             lifecycle,
             result_sender,
             metrics,
-            // SAFETY: forwarded from this method's caller contract.
-            Some(unsafe { Retention::new(cell) }),
-        );
-        let retention = state
-            .retention
-            .as_ref()
-            .expect("a tracked task carries its retention");
-        // SAFETY: `state` is live and embeds this retention, which is
-        // published once, here.
-        let admission = unsafe { retention.publish(tasks, Self::retained_task(&state))? };
-        Ok((state, admission))
+            retention,
+        )
     }
 
-    /// Release executor retention of a task whose first admission failed.
-    pub(crate) fn untrack(&self) {
-        if let Some(retention) = self.retention.as_ref() {
-            retention.release();
+    /// The type-erased handles through which [`AsyncTasks::admit`](super::tasks::AsyncTasks::admit) admits
+    /// this task; valid while `state` is borrowed.
+    pub(crate) fn admission(state: &Arc<Self>) -> Admit<'_> {
+        Admit {
+            task: Self::retained_task(state),
+            retention: state.retention.as_ref(),
         }
     }
 
@@ -144,6 +137,7 @@ where
         acquire: Self::acquire_retained,
         release: Self::release_retained,
         waker: Self::retained_waker,
+        schedule: Self::schedule_retained,
     };
 
     /// The retention handle of `state`: the address of its header field.
@@ -195,6 +189,17 @@ where
             Arc::increment_strong_count(state);
             Waker::from(Arc::from_raw(state))
         }
+    }
+
+    unsafe fn schedule_retained(task: RetainedTask) -> ExecutorResult<()> {
+        // SAFETY: the caller keeps the state live; the new strong reference
+        // moves into the admitted poll job, or drops with a rejected one.
+        let state = unsafe {
+            let state = Self::task_of(task);
+            Arc::increment_strong_count(state);
+            Arc::from_raw(state)
+        };
+        state.schedule()
     }
 
     fn new_inner(

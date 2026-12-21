@@ -63,10 +63,16 @@ unsafe fn counted_waker(task: RetainedTask) -> Waker {
     }
 }
 
+/// Retention tests never admit a poll.
+unsafe fn never_scheduled(_: RetainedTask) -> moirai_core::error::ExecutorResult<()> {
+    unreachable!("retention tests never schedule a task")
+}
+
 static COUNTED: RetainVTable = RetainVTable {
     acquire: acquire_counted,
     release: release_counted,
     waker: counted_waker,
+    schedule: never_scheduled,
 };
 
 fn counted() -> Arc<Counted> {
