@@ -82,7 +82,7 @@ fn moirai_bounded_channel(runtime: &Moirai, count: usize) -> TimedChecksum {
     let (tx, rx) = runtime.bounded_channel::<Work>(CHANNEL_CAPACITY);
 
     let start = Instant::now();
-    let consumer = runtime.spawn_fn(move || {
+    let consumer = runtime.spawn_blocking(move || {
         let mut checksum = 0_u64;
         while let Work::Item(index) = rx.recv().expect("Moirai channel should receive work") {
             checksum = checksum.wrapping_add(transform(index));
@@ -90,7 +90,7 @@ fn moirai_bounded_channel(runtime: &Moirai, count: usize) -> TimedChecksum {
         checksum
     });
 
-    let producer = runtime.spawn_fn(move || {
+    let producer = runtime.spawn_blocking(move || {
         for index in 0..count {
             tx.send(Work::Item(index))
                 .expect("Moirai channel should accept item");
@@ -118,7 +118,7 @@ fn moirai_spsc_channel(runtime: &Moirai, count: usize) -> TimedChecksum {
     let (tx, rx) = moirai_core::channel::spsc::<Work>(CHANNEL_CAPACITY);
 
     let start = Instant::now();
-    let consumer = runtime.spawn_fn(move || {
+    let consumer = runtime.spawn_blocking(move || {
         let mut checksum = 0_u64;
         while let Work::Item(index) = rx.recv().expect("Moirai SPSC channel should receive work") {
             checksum = checksum.wrapping_add(transform(index));
@@ -126,7 +126,7 @@ fn moirai_spsc_channel(runtime: &Moirai, count: usize) -> TimedChecksum {
         checksum
     });
 
-    let producer = runtime.spawn_fn(move || {
+    let producer = runtime.spawn_blocking(move || {
         for index in 0..count {
             tx.send(Work::Item(index))
                 .expect("Moirai SPSC channel should accept item");

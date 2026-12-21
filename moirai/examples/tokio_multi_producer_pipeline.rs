@@ -100,7 +100,7 @@ fn moirai_multi_producer(runtime: &Moirai, count: usize) -> TimedChecksum {
     let (tx, rx) = runtime.bounded_channel::<Work>(CHANNEL_CAPACITY);
 
     let start = Instant::now();
-    let consumer = runtime.spawn_fn(move || {
+    let consumer = runtime.spawn_blocking(move || {
         let mut checksum = 0_u64;
         while let Work::Item(index) = rx.recv().expect("Moirai channel should receive work") {
             checksum = checksum.wrapping_add(transform(index));
@@ -111,7 +111,7 @@ fn moirai_multi_producer(runtime: &Moirai, count: usize) -> TimedChecksum {
     let producers = (0..PRODUCERS)
         .map(|producer| {
             let tx = tx.clone();
-            runtime.spawn_fn(move || {
+            runtime.spawn_blocking(move || {
                 for index in producer_range(producer, count) {
                     tx.send(Work::Item(index))
                         .expect("Moirai channel should accept producer item");

@@ -176,6 +176,35 @@ impl<S: WorkScheduler> HybridExecutor<S> {
             .map(|handle| handle.id())
     }
 
+    /// Spawn a closure on the compute workers and return its handle.
+    ///
+    /// The closure runs as a synchronous task at `priority`, with
+    /// `locality_hint` naming a preferred worker, through the same path as
+    /// [`TaskSpawner::spawn`](moirai_core::executor::TaskSpawner::spawn): it
+    /// honors queued-task cancellation, contains panics, and records
+    /// lifecycle timing. Unlike `spawn`, the closure needs no
+    /// [`Task`](moirai_core::Task) wrapper, so it carries no task context
+    /// into the job's inline storage. Use
+    /// [`spawn_blocking`](moirai_core::executor::TaskSpawner::spawn_blocking)
+    /// for work that blocks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error under the same conditions as `spawn`, for example
+    /// when the executor is shutting down.
+    pub fn spawn_compute<F, R>(
+        &self,
+        priority: Priority,
+        locality_hint: Option<usize>,
+        func: F,
+    ) -> ExecutorResult<TaskHandle<R>>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        self.spawn_result::<SyncTask, _>(priority, locality_hint, func)
+    }
+
     /// Canonical result-producing spawn path shared by every closure-based
     /// spawn surface (`spawn_blocking`, `submit_task`, and — via a
     /// task-executing sibling in `spawner` — the `Task`-typed surfaces).

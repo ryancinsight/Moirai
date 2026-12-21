@@ -2,7 +2,7 @@ use crate::{MoiraiBuilder, MoiraiScope};
 #[cfg(feature = "metrics")]
 use moirai_core::executor::Executor;
 use moirai_core::{
-    Priority, Task, TaskBuilder, TaskHandle,
+    Priority, Task, TaskHandle,
     error::*,
     executor::{ExecutorControl, TaskSpawner},
 };
@@ -102,7 +102,7 @@ impl Moirai {
     /// Spawn a parallel task using a closure.
     ///
     /// The task runs on the work-stealing compute workers at
-    /// [`Priority::Normal`], like [`spawn`](Self::spawn) with a closure task.
+    /// [`Priority::Normal`], through the same path as [`spawn`](Self::spawn).
     /// Use [`spawn_blocking`](Self::spawn_blocking) for work that blocks on
     /// I/O, locks held elsewhere, or another task's `join`, so it does not
     /// occupy a compute worker.
@@ -116,7 +116,10 @@ impl Moirai {
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        self.spawn(TaskBuilder::new().build(func))
+        self.spawn_or_panic(
+            self.executor.spawn_compute(Priority::Normal, None, func),
+            "Failed to spawn task",
+        )
     }
 
     /// Spawn an async task for execution.
@@ -331,9 +334,10 @@ impl Moirai {
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        // Let the executor handle ID assignment and priority
-        let task = TaskBuilder::new().build(f);
-        self.spawn_with_priority(task, priority)
+        self.spawn_or_panic(
+            self.executor.spawn_compute(priority, None, f),
+            "Failed to spawn task with priority",
+        )
     }
 
     /// Block the current thread until the future completes.
