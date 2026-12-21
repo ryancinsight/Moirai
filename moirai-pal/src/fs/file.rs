@@ -90,6 +90,93 @@ impl FileOpenOptions {
     }
 }
 
+impl FileOpenOptions {
+    /// Set whether the file is opened for reading.
+    ///
+    /// Start from a preset and adjust it:
+    ///
+    /// ```
+    /// use moirai_pal::fs::FileOpenOptions;
+    ///
+    /// let options = FileOpenOptions::read_only()
+    ///     .with_write(true)
+    ///     .with_create(true)
+    ///     .with_append(true)
+    ///     .with_truncate(false)
+    ///     .with_read(false);
+    ///
+    /// assert_eq!(options, FileOpenOptions::append_only());
+    /// assert!(!options.read());
+    /// assert!(options.write());
+    /// assert!(options.create());
+    /// assert!(options.append());
+    /// assert!(!options.truncate());
+    /// ```
+    #[must_use]
+    pub const fn with_read(mut self, read: bool) -> Self {
+        self.read = read;
+        self
+    }
+
+    /// Set whether the file is opened for writing.
+    #[must_use]
+    pub const fn with_write(mut self, write: bool) -> Self {
+        self.write = write;
+        self
+    }
+
+    /// Set whether the file is created if it does not exist.
+    #[must_use]
+    pub const fn with_create(mut self, create: bool) -> Self {
+        self.create = create;
+        self
+    }
+
+    /// Set whether writes append instead of overwriting.
+    #[must_use]
+    pub const fn with_append(mut self, append: bool) -> Self {
+        self.append = append;
+        self
+    }
+
+    /// Set whether existing content is truncated.
+    #[must_use]
+    pub const fn with_truncate(mut self, truncate: bool) -> Self {
+        self.truncate = truncate;
+        self
+    }
+
+    /// Whether the file is opened for reading.
+    #[must_use]
+    pub const fn read(&self) -> bool {
+        self.read
+    }
+
+    /// Whether the file is opened for writing.
+    #[must_use]
+    pub const fn write(&self) -> bool {
+        self.write
+    }
+
+    /// Whether the file is created if it does not exist.
+    #[must_use]
+    pub const fn create(&self) -> bool {
+        self.create
+    }
+
+    /// Whether writes append instead of overwriting.
+    #[must_use]
+    pub const fn append(&self) -> bool {
+        self.append
+    }
+
+    /// Whether existing content is truncated.
+    #[must_use]
+    pub const fn truncate(&self) -> bool {
+        self.truncate
+    }
+}
+
 /// Platform file handle whose stream and positioned operations all take
 /// `&self`, so one handle can be shared with the threads that run blocking
 /// file I/O.

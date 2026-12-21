@@ -19,6 +19,43 @@ pub struct UdpBufferConfig {
 }
 
 impl UdpBufferConfig {
+    /// Request a native receive-buffer size in bytes.
+    ///
+    /// ```
+    /// use moirai_pal::net::UdpBufferConfig;
+    /// use std::num::NonZeroUsize;
+    ///
+    /// let size = NonZeroUsize::new(64 * 1024).expect("non-zero");
+    /// let buffers = UdpBufferConfig::default().with_receive(size);
+    /// assert_eq!(buffers.receive(), Some(size));
+    /// assert_eq!(buffers.send(), None);
+    /// buffers.validate().expect("fits the native option");
+    /// ```
+    #[must_use]
+    pub const fn with_receive(mut self, size: NonZeroUsize) -> Self {
+        self.receive = Some(size);
+        self
+    }
+
+    /// Request a native send-buffer size in bytes.
+    #[must_use]
+    pub const fn with_send(mut self, size: NonZeroUsize) -> Self {
+        self.send = Some(size);
+        self
+    }
+
+    /// Requested native receive-buffer size in bytes, if any.
+    #[must_use]
+    pub const fn receive(&self) -> Option<NonZeroUsize> {
+        self.receive
+    }
+
+    /// Requested native send-buffer size in bytes, if any.
+    #[must_use]
+    pub const fn send(&self) -> Option<NonZeroUsize> {
+        self.send
+    }
+
     /// Validate the signed native socket-option representation before casting.
     ///
     /// # Errors
@@ -57,6 +94,29 @@ pub struct UdpBufferSizes {
 }
 
 impl UdpBufferSizes {
+    /// Value returned by `SO_RCVBUF` in bytes.
+    ///
+    /// ```
+    /// use moirai_pal::net::UdpBufferSizes;
+    /// use std::net::UdpSocket;
+    ///
+    /// let socket = UdpSocket::bind("127.0.0.1:0")?;
+    /// let sizes = UdpBufferSizes::read(&socket)?;
+    /// assert!(sizes.receive() > 0);
+    /// assert!(sizes.send() > 0);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn receive(&self) -> usize {
+        self.receive
+    }
+
+    /// Value returned by `SO_SNDBUF` in bytes.
+    #[must_use]
+    pub const fn send(&self) -> usize {
+        self.send
+    }
+
     /// Read both effective native options without modifying the socket.
     ///
     /// # Errors
@@ -139,6 +199,65 @@ pub struct UdpConfig {
 }
 
 impl UdpConfig {
+    /// Set the native queue requests.
+    ///
+    /// ```
+    /// use moirai_pal::net::{MulticastConfig, UdpBufferConfig, UdpConfig};
+    /// use std::net::Ipv4Addr;
+    /// use std::num::NonZeroUsize;
+    ///
+    /// let size = NonZeroUsize::new(32 * 1024).expect("non-zero");
+    /// let multicast = MulticastConfig::V4 {
+    ///     group: Ipv4Addr::new(239, 1, 2, 3),
+    ///     interface: Ipv4Addr::UNSPECIFIED,
+    /// };
+    /// let config = UdpConfig::default()
+    ///     .with_buffers(UdpBufferConfig::default().with_send(size))
+    ///     .with_broadcast(true)
+    ///     .with_multicast(Some(multicast));
+    ///
+    /// assert_eq!(config.buffers().send(), Some(size));
+    /// assert!(config.broadcast());
+    /// assert_eq!(config.multicast(), Some(multicast));
+    /// ```
+    #[must_use]
+    pub const fn with_buffers(mut self, buffers: UdpBufferConfig) -> Self {
+        self.buffers = buffers;
+        self
+    }
+
+    /// Set whether IPv4 broadcast is enabled through `SO_BROADCAST`.
+    #[must_use]
+    pub const fn with_broadcast(mut self, broadcast: bool) -> Self {
+        self.broadcast = broadcast;
+        self
+    }
+
+    /// Set the multicast group and outgoing interface, or `None` for none.
+    #[must_use]
+    pub const fn with_multicast(mut self, multicast: Option<MulticastConfig>) -> Self {
+        self.multicast = multicast;
+        self
+    }
+
+    /// Independent native queue requests.
+    #[must_use]
+    pub const fn buffers(&self) -> UdpBufferConfig {
+        self.buffers
+    }
+
+    /// Whether IPv4 broadcast is enabled.
+    #[must_use]
+    pub const fn broadcast(&self) -> bool {
+        self.broadcast
+    }
+
+    /// Group membership and outgoing multicast interface, if requested.
+    #[must_use]
+    pub const fn multicast(&self) -> Option<MulticastConfig> {
+        self.multicast
+    }
+
     /// Create and configure a nonblocking native UDP socket.
     ///
     /// # Errors
