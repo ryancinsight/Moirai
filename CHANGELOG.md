@@ -230,6 +230,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Docs: the book's task-handle, async-task, and runtime chapters, the task
+  spawning example, the `moirai-runtime` README, and the task-results migration
+  guide describe the current contracts: awaiting a `TaskHandle` yields the same
+  `Option<Result<T, TaskError>>` as `join`, cancellation goes through
+  `TaskManager::cancel_task`, deadline waits end only the wait, and shutdown
+  cancels parked async tasks. Examples that named a nonexistent
+  `TaskHandle::cancel`, `TaskError::RuntimeShutdown`, `TaskStatus::Pending`, or
+  `then`/`inspect` combinators on `TaskExt` are removed, and the book snippets
+  now compile under `mdbook test`.
 - `moirai-executor` (performance): handle-bearing `spawn_async` and its
   completion no longer take a process-wide lock. The executor retained each
   live async task in one `Mutex<HashMap<u64, Waker>>` (SipHash, never shrunk,
@@ -357,8 +366,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   captures or an async future's destructor (also after a cancel request or
   before the first poll), or async resource exhaustion. Such tasks used to
   report `Completed` (or `Cancelled`). The task registry records the failure
-  in the existing per-task outcome byte before it publishes completion, so a
-  task is never seen `Completed` and later `Failed`. `Failed` now matches the
+  in a per-task outcome byte, which replaces the old cancelled flag, before it
+  publishes completion, so a task is never seen `Completed` and later `Failed`.
+  `TaskMetadata::cancelled` is now false for a cancelled task whose captures
+  or future destructor panicked, since that task reports `Failed`. `Failed` now matches the
   executor's `tasks_failed` metric; a closure that returns an `Err` value
   still reports `Completed`.
 - `moirai-executor`: shutdown, `shutdown_timeout`, and executor drop cancel

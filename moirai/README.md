@@ -21,9 +21,13 @@ let total = handle
 assert_eq!(total, 55);
 ```
 
-`join()` returns a nested result: the outer reports whether the task completed,
-the inner whether it errored. The runnable form of this is
-[`examples/basic_usage.rs`](examples/basic_usage.rs).
+`join()` returns a nested result. The inner `Result` is the task's outcome
+(`Err(TaskError::Cancelled)` or `Err(TaskError::Panicked)` on failure); the
+outer `Option` is `None` only when the handle is detached or its result was
+already taken. A `TaskHandle` is also a future: `handle.await` inside async code
+returns the same value without blocking. Dropping a handle does not cancel its
+task; use `TaskManager::cancel_task`, which `Moirai` implements. The runnable
+form of the blocking path is [`examples/basic_usage.rs`](examples/basic_usage.rs).
 
 ## What this crate is
 

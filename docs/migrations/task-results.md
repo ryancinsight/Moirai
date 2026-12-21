@@ -38,3 +38,34 @@ emptied cell before returning, so the waiter's destructor may re-enter the cell.
 `register_owned` is the by-value form of `register` for a caller that already
 built a fresh waiter. Both must be serialized with every other registration and
 removal on the cell, as `register` already requires. Nothing existing changes.
+
+## Async task ownership and settlement (behavior change, 1.0.0-rc.2)
+
+[ADR 0084](../adr/0084-async-task-ownership.md) records these changes.
+
+- The executor keeps each handle-bearing async task alive until it settles. A
+  parked future that stored no waker is no longer dropped and reported
+  `Cancelled` on its own; it stays `Running` until it completes, is cancelled,
+  or the runtime shuts down.
+- `shutdown()`, `shutdown_timeout(duration)`, and executor drop cancel parked
+  async tasks at a poll boundary, so their handles resolve to
+  `Some(Err(TaskError::Cancelled))` instead of staying unresolved. Code that
+  shut down while expecting parked work to finish must finish or await that
+  work first. Running synchronous and blocking closures still finish.
+- `Moirai` implements `TaskManager` (re-exported from `moirai::prelude`), so
+  `cancel_task(handle.id())`, `task_status`, `task_stats`, and `wait_for_task`
+  work on the facade.
+- A task's result is published before its `wait_for_task` waiters wake, so a
+  woken waiter can collect it from the handle. A panic in a waiter no longer
+  replaces the result. A panic in the future's destructor is contained and
+  reports `TaskError::Panicked`, even after the future returned a value.
+
+## Deadline waits (behavior change, 1.0.0-rc.2)
+
+`wait_for_task(id, Some(duration))` now wakes at the deadline and returns
+`Err(ExecutorError::SpawnFailed(TaskError::Timeout))` even if nothing else
+polls it; before, the deadline was checked only when something else woke the
+wait. The timeout still ends only the wait and leaves the task running. A timer
+that cannot be armed returns
+`Err(ExecutorError::SpawnFailed(TaskError::ExecutionFailed(TaskErrorKind::Io)))`.
+[ADR 0086](../adr/0086-task-wait-deadlines.md) records the decision.
