@@ -2,8 +2,12 @@
 //! alternative to one pass per output.
 
 use super::driver::drive_unit_tasks;
+use crate::ops::dispatch::completed;
 use crate::ops::shards::BufferArray;
 use crate::policy::ExecutionPolicy;
+#[cfg(doc)]
+use moirai_core::error::ExecutorError;
+use moirai_core::error::ExecutorResult;
 
 /// [`crate::for_each_unit_task_mut_with`] over `K` buffers of one type, split in
 /// lockstep.
@@ -52,8 +56,37 @@ pub fn for_each_unit_task_many_mut_with<P, T, S, Init, F, const K: usize>(
     Init: Fn() -> S + Send + Sync,
     F: Fn(&mut S, usize, [&mut [T]; K]) + Send + Sync,
 {
+    completed(
+        try_for_each_unit_task_many_mut_with::<P, T, S, Init, F, K>(
+            outputs, unit_len, unit_bytes, init, f,
+        ),
+        "moirai global executor: for_each_unit_task_many_mut_with",
+    );
+}
+
+/// The fallible form of [`for_each_unit_task_many_mut_with`].
+///
+/// # Errors
+///
+/// Returns [`ExecutorError::SpawnFailed`] when a closure panicked while the
+/// policy ran it in parallel, or another executor error raised after work
+/// may have started. Argument checks still panic, as in the plain form.
+#[track_caller]
+pub fn try_for_each_unit_task_many_mut_with<P, T, S, Init, F, const K: usize>(
+    outputs: [&mut [T]; K],
+    unit_len: usize,
+    unit_bytes: usize,
+    init: Init,
+    f: F,
+) -> ExecutorResult<()>
+where
+    P: ExecutionPolicy,
+    T: Send,
+    Init: Fn() -> S + Send + Sync,
+    F: Fn(&mut S, usize, [&mut [T]; K]) + Send + Sync,
+{
     let Some(first) = outputs.first() else {
-        return;
+        return Ok(());
     };
     let len = first.len();
     for buffer in &outputs {
@@ -67,8 +100,7 @@ pub fn for_each_unit_task_many_mut_with<P, T, S, Init, F, const K: usize>(
         BufferArray { buffers: outputs },
         unit_len,
         unit_bytes,
-        "moirai global executor: for_each_unit_task_many_mut_with",
         init,
         f,
-    );
+    )
 }

@@ -2,8 +2,12 @@
 //! range of unit indices, so only the task width comes from the runtime.
 
 use super::layout::{UnitTaskPlan, plan_unit_tasks};
-use crate::ops::dispatch::{completed, indexed};
+use crate::ops::dispatch::completed;
+use crate::ops::dispatch::indexed;
 use crate::policy::ExecutionPolicy;
+#[cfg(doc)]
+use moirai_core::error::ExecutorError;
+use moirai_core::error::ExecutorResult;
 
 /// Apply `f(state, first_unit, units)` to consecutive runs of whole units of a
 /// pass that addresses its own data, each run sized to about
@@ -59,6 +63,31 @@ pub fn for_each_unit_task_range_with<P, S, Init, F>(
     Init: Fn() -> S + Send + Sync,
     F: Fn(&mut S, usize, usize) + Send + Sync,
 {
+    completed(
+        try_for_each_unit_task_range_with::<P, S, Init, F>(units, unit_bytes, init, f),
+        "moirai global executor: for_each_unit_task_range_with",
+    );
+}
+
+/// The fallible form of [`for_each_unit_task_range_with`].
+///
+/// # Errors
+///
+/// Returns [`ExecutorError::SpawnFailed`] when a closure panicked while the
+/// policy ran it in parallel, or another executor error raised after work
+/// may have started. Argument checks still panic, as in the plain form.
+#[track_caller]
+pub fn try_for_each_unit_task_range_with<P, S, Init, F>(
+    units: usize,
+    unit_bytes: usize,
+    init: Init,
+    f: F,
+) -> ExecutorResult<()>
+where
+    P: ExecutionPolicy,
+    Init: Fn() -> S + Send + Sync,
+    F: Fn(&mut S, usize, usize) + Send + Sync,
+{
     let Some(UnitTaskPlan {
         per_task,
         tasks,
@@ -66,7 +95,7 @@ pub fn for_each_unit_task_range_with<P, S, Init, F>(
         ..
     }) = plan_unit_tasks::<P>(units, 1, unit_bytes)
     else {
-        return;
+        return Ok(());
     };
     let run_of = |task: usize| {
         let first = task * per_task;
@@ -78,15 +107,12 @@ pub fn for_each_unit_task_range_with<P, S, Init, F>(
             let (first, count) = run_of(task);
             f(&mut state, first, count);
         }
-        return;
+        return Ok(());
     }
     let (init, f) = (&init, &f);
-    completed(
-        indexed(tasks, move |task| {
-            let (first, count) = run_of(task);
-            let mut state = init();
-            f(&mut state, first, count);
-        }),
-        "moirai global executor: for_each_unit_task_range_with",
-    );
+    indexed(tasks, move |task| {
+        let (first, count) = run_of(task);
+        let mut state = init();
+        f(&mut state, first, count);
+    })
 }

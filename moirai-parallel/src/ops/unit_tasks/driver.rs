@@ -8,22 +8,21 @@
 //! private to this module tree.
 
 use super::layout::{assert_whole_units, plan_unit_tasks};
-use crate::ops::dispatch::{completed, indexed};
+use crate::ops::dispatch::indexed;
 use crate::ops::shards::ChunkShards;
 use crate::policy::ExecutionPolicy;
+use moirai_core::error::ExecutorResult;
 
 /// Drive a byte-sized unit-task pass over one buffer set.
 ///
-/// `context` is appended to the executor error when the parallel branch cannot
-/// be scheduled, so a failure names the entry point that raised it.
 pub(super) fn drive_unit_tasks<P, B, S, Init, F>(
     buffers: B,
     unit_len: usize,
     unit_bytes: usize,
-    context: &'static str,
     init: Init,
     f: F,
-) where
+) -> ExecutorResult<()>
+where
     P: ExecutionPolicy,
     B: ChunkShards,
     Init: Fn() -> S + Send + Sync,
@@ -32,7 +31,7 @@ pub(super) fn drive_unit_tasks<P, B, S, Init, F>(
     let len = buffers.len();
     assert_whole_units(len, unit_len);
     let Some(plan) = plan_unit_tasks::<P>(len, unit_len, unit_bytes) else {
-        return;
+        return Ok(());
     };
     let views = buffers.split(plan.task_len);
     if !plan.parallel {
@@ -45,22 +44,19 @@ pub(super) fn drive_unit_tasks<P, B, S, Init, F>(
             let chunk = unsafe { B::chunk(&views, task) };
             f(&mut state, task * plan.per_task, chunk);
         }
-        return;
+        return Ok(());
     }
     let (init, f) = (&init, &f);
-    completed(
-        indexed(plan.tasks, move |task| {
-            // SAFETY: `for_each_indexed(plan.tasks, _)` visits each index in
-            // `0..plan.tasks` exactly once — the contract `get_unchecked_chunk`
-            // documents — and the plan divides the equal-length buffers into
-            // exactly `plan.tasks` runs, so each index is in bounds for each
-            // view. The buffers are distinct `&mut [_]` arguments that cannot
-            // alias, and distinct indices name disjoint element ranges in each
-            // buffer, so no two tasks form `&mut` to one element.
-            let chunk = unsafe { B::chunk(&views, task) };
-            let mut state = init();
-            f(&mut state, task * plan.per_task, chunk);
-        }),
-        context,
-    );
+    indexed(plan.tasks, move |task| {
+        // SAFETY: `for_each_indexed(plan.tasks, _)` visits each index in
+        // `0..plan.tasks` exactly once — the contract `get_unchecked_chunk`
+        // documents — and the plan divides the equal-length buffers into
+        // exactly `plan.tasks` runs, so each index is in bounds for each
+        // view. The buffers are distinct `&mut [_]` arguments that cannot
+        // alias, and distinct indices name disjoint element ranges in each
+        // buffer, so no two tasks form `&mut` to one element.
+        let chunk = unsafe { B::chunk(&views, task) };
+        let mut state = init();
+        f(&mut state, task * plan.per_task, chunk);
+    })
 }

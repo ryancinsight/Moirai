@@ -63,7 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `try_enumerate_with`, `try_enumerate_mut_with`, `try_for_each_index_with`,
   `try_map_reduce_with`, `try_fold_reduce_with`, `try_reduce_index_with`,
   `try_map_collect_with`, `try_map_collect_index_with`,
-  `try_map_collect_mut_with`, `try_scope`). They return the executor's error,
+  `try_map_collect_mut_with`, `try_scope`), and of the chunk, unit-task and
+  Melinoe partition operators (`try_for_each_chunk_*`, `try_for_each_unit_task_*`,
+  `try_par_partition_*`; the multi-buffer form returns the new
+  `TryChunkBuffersError`). They return the executor's error,
   chiefly `SpawnFailed(Panicked)` for a panicking closure, where the plain
   forms panic; the plain forms now say so under `# Panics`.
 

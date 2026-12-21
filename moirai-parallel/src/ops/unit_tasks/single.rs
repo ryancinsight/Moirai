@@ -1,8 +1,12 @@
 //! Whole-unit tasks over one mutable buffer, split into disjoint runs.
 
 use super::driver::drive_unit_tasks;
+use crate::ops::dispatch::completed;
 use crate::ops::shards::chunk_shards;
 use crate::policy::ExecutionPolicy;
+#[cfg(doc)]
+use moirai_core::error::ExecutorError;
+use moirai_core::error::ExecutorResult;
 
 chunk_shards! {
     /// The single-buffer unit-task operator's buffer set.
@@ -60,12 +64,38 @@ pub fn for_each_unit_task_mut_with<P, T, S, Init, F>(
     Init: Fn() -> S + Send + Sync,
     F: Fn(&mut S, usize, &mut [T]) + Send + Sync,
 {
+    completed(
+        try_for_each_unit_task_mut_with::<P, T, S, Init, F>(data, unit_len, unit_bytes, init, f),
+        "moirai global executor: for_each_unit_task_mut_with",
+    );
+}
+
+/// The fallible form of [`for_each_unit_task_mut_with`].
+///
+/// # Errors
+///
+/// Returns [`ExecutorError::SpawnFailed`] when a closure panicked while the
+/// policy ran it in parallel, or another executor error raised after work
+/// may have started. Argument checks still panic, as in the plain form.
+#[track_caller]
+pub fn try_for_each_unit_task_mut_with<P, T, S, Init, F>(
+    data: &mut [T],
+    unit_len: usize,
+    unit_bytes: usize,
+    init: Init,
+    f: F,
+) -> ExecutorResult<()>
+where
+    P: ExecutionPolicy,
+    T: Send,
+    Init: Fn() -> S + Send + Sync,
+    F: Fn(&mut S, usize, &mut [T]) + Send + Sync,
+{
     drive_unit_tasks::<P, _, _, _, _>(
         UnitSingleShards { data },
         unit_len,
         unit_bytes,
-        "moirai global executor: for_each_unit_task_mut_with",
         init,
         |state, first_unit, (run,)| f(state, first_unit, run),
-    );
+    )
 }

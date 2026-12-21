@@ -38,10 +38,13 @@ mod scope;
 mod shards;
 mod unit_tasks;
 pub use chunks::{
-    ChunkBuffersError, for_each_chunk_buffers_mut_enumerated_with,
+    ChunkBuffersError, TryChunkBuffersError, for_each_chunk_buffers_mut_enumerated_with,
     for_each_chunk_mut_enumerated_with, for_each_chunk_mut_with, for_each_chunk_mut_with_state,
     for_each_chunk_pair_mut_enumerated_with, for_each_chunk_quad_mut_enumerated_with,
-    for_each_chunk_triple_mut_enumerated_with,
+    for_each_chunk_triple_mut_enumerated_with, try_for_each_chunk_buffers_mut_enumerated_with,
+    try_for_each_chunk_mut_enumerated_with, try_for_each_chunk_mut_with,
+    try_for_each_chunk_mut_with_state, try_for_each_chunk_pair_mut_enumerated_with,
+    try_for_each_chunk_quad_mut_enumerated_with, try_for_each_chunk_triple_mut_enumerated_with,
 };
 pub use collect::{
     map_collect_index_with, map_collect_mut_with, map_collect_with, try_map_collect_index_with,
@@ -56,7 +59,9 @@ pub use scope::{Scope, scope, try_scope};
 pub use unit_tasks::{
     UNIT_TASK_BYTES, for_each_unit_task_many_mut_with, for_each_unit_task_mut_with,
     for_each_unit_task_pair_mut_with, for_each_unit_task_range_with,
-    for_each_unit_task_triple_mut_with, units_per_task,
+    for_each_unit_task_triple_mut_with, try_for_each_unit_task_many_mut_with,
+    try_for_each_unit_task_mut_with, try_for_each_unit_task_pair_mut_with,
+    try_for_each_unit_task_range_with, try_for_each_unit_task_triple_mut_with, units_per_task,
 };
 
 /// State of the scheduled branch of a join.

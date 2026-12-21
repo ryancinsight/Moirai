@@ -23,6 +23,12 @@ use melinoe::region::WriterShard;
 use moirai_core::memory::MapOutput;
 use moirai_executor::initialize;
 
+mod fallible;
+pub use fallible::{
+    try_par_partition_for_each, try_par_partition_for_each_with_policy, try_par_partition_map,
+    try_par_partition_map_with_policy,
+};
+
 /// Split `cells` into disjoint shards of `chunk_size` and run `f` on each in parallel.
 ///
 /// Disjoint partitions are processed concurrently on the Moirai thread pool using
@@ -40,7 +46,10 @@ pub fn par_partition_for_each<'brand, T, F>(
     T: Send,
     F: Fn(usize, WriterShard<'_, 'brand, T>) + Send + Sync,
 {
-    par_partition_for_each_with_policy::<Parallel, T, F>(cells, chunk_size, f);
+    completed(
+        try_par_partition_for_each::<T, F>(cells, chunk_size, f),
+        "moirai global executor: par_partition_for_each",
+    );
 }
 
 /// Split `cells` into disjoint shards of `chunk_size` and run `f` on each,
@@ -59,43 +68,9 @@ pub fn par_partition_for_each_with_policy<'brand, P, T, F>(
     T: Send,
     F: Fn(usize, WriterShard<'_, 'brand, T>) + Send + Sync,
 {
-    assert!(
-        chunk_size > 0,
-        "moirai global executor: par_partition_for_each: chunk_size must be greater than zero"
-    );
-    let n = cells.len();
-    if n == 0 {
-        return;
-    }
-    let num_chunks = n.div_ceil(chunk_size);
-
-    // The policy decides on the *work size*, not the shard count: a caller
-    // weighing "is this worth a pool dispatch" is really asking about total
-    // elements, which is what the policy sees. Running the shards inline
-    // preserves the parallel path's shard boundaries.
-    if !P::parallelize(n) {
-        // `chunks_mut` yields the same disjoint `chunk_size` windows, safely.
-        for (c, chunk) in cells.chunks_mut(chunk_size).enumerate() {
-            f(c * chunk_size, WriterShard::new(chunk));
-        }
-        return;
-    }
-
-    // Refresh the bridge before entering Melinoe. This keeps the wrapper safe
-    // after a test or integration has cleared Melinoe's process-global slot.
-    initialize();
-    let partitions = WriterShard::new(cells).par_chunks(chunk_size);
-    let f = &f;
     completed(
-        indexed(num_chunks, move |c| {
-            // SAFETY: `for_each_indexed(num_chunks, _)` visits each chunk index
-            // exactly once — the contract `get_unchecked_chunk` documents — and
-            // distinct indices name disjoint element ranges, so no two tasks
-            // alias.
-            let shard = unsafe { partitions.get_unchecked_chunk(c) };
-            f(c * chunk_size, shard);
-        }),
-        "moirai global executor: par_partition_for_each",
+        try_par_partition_for_each_with_policy::<P, T, F>(cells, chunk_size, f),
+        "moirai global executor: par_partition_for_each_with_policy",
     );
 }
 
@@ -115,7 +90,10 @@ where
     R: Send,
     F: Fn(usize, WriterShard<'_, 'brand, T>) -> R + Send + Sync,
 {
-    par_partition_map_with_policy::<Parallel, T, R, F>(cells, chunk_size, f)
+    completed(
+        try_par_partition_map::<T, R, F>(cells, chunk_size, f),
+        "moirai global executor: par_partition_map",
+    )
 }
 
 /// Split `cells` into disjoint shards of `chunk_size`, run `f` on each, and
@@ -135,41 +113,8 @@ where
     R: Send,
     F: Fn(usize, WriterShard<'_, 'brand, T>) -> R + Send + Sync,
 {
-    assert!(
-        chunk_size > 0,
-        "moirai global executor: par_partition_map: chunk_size must be greater than zero"
-    );
-    let n = cells.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    let num_chunks = n.div_ceil(chunk_size);
-
-    // Sequential path: build results in the same shard-slot order as the pool.
-    if !P::parallelize(n) {
-        let mut results = Vec::with_capacity(num_chunks);
-        for (c, chunk) in cells.chunks_mut(chunk_size).enumerate() {
-            results.push(f(c * chunk_size, WriterShard::new(chunk)));
-        }
-        return results;
-    }
-
-    // Refresh the bridge before entering Melinoe. This keeps the wrapper safe
-    // after a test or integration has cleared Melinoe's process-global slot.
-    initialize();
-    let mut output = MapOutput::new(num_chunks, NonZeroUsize::MIN);
-    let chunks = output.chunks();
-    let cells_partitions = WriterShard::new(cells).par_chunks(chunk_size);
     completed(
-        indexed(num_chunks, |index| {
-            // SAFETY: each indexed job owns a disjoint input shard.
-            let shard = unsafe { cells_partitions.get_unchecked_chunk(index) };
-            let value = iter::once_with(|| f(index * chunk_size, shard));
-            // SAFETY: each input shard owns one distinct output slot, and
-            // every indexed job joins before the parent takes the output.
-            unsafe { chunks.write_chunk(index, value) };
-        }),
+        try_par_partition_map_with_policy::<P, T, R, F>(cells, chunk_size, f),
         "moirai global executor: par_partition_map",
-    );
-    output.into_vec()
+    )
 }

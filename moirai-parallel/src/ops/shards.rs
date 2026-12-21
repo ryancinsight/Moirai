@@ -18,9 +18,10 @@
 //! tuple of distinct `&mut [_]` arguments, so distinct indices name disjoint
 //! element ranges in each buffer and no two tasks form `&mut` to one element.
 
-use crate::ops::dispatch::{completed, indexed};
+use crate::ops::dispatch::indexed;
 use melinoe::MelinoeCell;
 use melinoe::region::{ParChunks, WriterShard};
+use moirai_core::error::ExecutorResult;
 
 use crate::policy::ExecutionPolicy;
 
@@ -226,10 +227,15 @@ impl<'buffer, T: Send, const N: usize> ChunkShards for BufferArray<'buffer, T, N
 
 /// Drive the fixed-width chunk operators over one buffer set.
 ///
-/// `context` is appended to the executor error when the parallel branch cannot
-/// be scheduled; each operator keeps its own so a failure names the entry point
+/// `context` names the entry point in argument-check panics, and each operator
+/// keeps its own so a failure names the entry point
 /// that raised it.
-pub(super) fn drive_chunks<P, B, F>(buffers: B, chunk_size: usize, context: &'static str, f: F)
+pub(super) fn drive_chunks<P, B, F>(
+    buffers: B,
+    chunk_size: usize,
+    context: &'static str,
+    f: F,
+) -> ExecutorResult<()>
 where
     P: ExecutionPolicy,
     B: ChunkShards,
@@ -242,7 +248,7 @@ where
     );
     let len = buffers.len();
     if len == 0 {
-        return;
+        return Ok(());
     }
     let num_chunks = len.div_ceil(chunk_size);
     let tasks = buffers.task_count(chunk_size);
@@ -255,21 +261,18 @@ where
             let chunk = unsafe { B::chunk(&views, index) };
             f(index, chunk);
         }
-        return;
+        return Ok(());
     }
     let f = &f;
-    completed(
-        indexed(tasks, move |index| {
-            // SAFETY: `for_each_indexed(tasks, _)` visits each index in
-            // `0..tasks` exactly once — the contract `get_unchecked_chunk`
-            // documents — and `tasks` is at most every buffer's partition count,
-            // so each index is in bounds for each view. The buffers are distinct
-            // `&mut [_]` arguments that cannot alias, and distinct chunk indices
-            // name disjoint element ranges in each buffer, so no two tasks form
-            // `&mut` to one element.
-            let chunk = unsafe { B::chunk(&views, index) };
-            f(index, chunk);
-        }),
-        context,
-    );
+    indexed(tasks, move |index| {
+        // SAFETY: `for_each_indexed(tasks, _)` visits each index in
+        // `0..tasks` exactly once — the contract `get_unchecked_chunk`
+        // documents — and `tasks` is at most every buffer's partition count,
+        // so each index is in bounds for each view. The buffers are distinct
+        // `&mut [_]` arguments that cannot alias, and distinct chunk indices
+        // name disjoint element ranges in each buffer, so no two tasks form
+        // `&mut` to one element.
+        let chunk = unsafe { B::chunk(&views, index) };
+        f(index, chunk);
+    })
 }

@@ -7,8 +7,12 @@
 //! that name their buffer set and adapt their closure.
 
 use crate::ops::dispatch::{completed, indexed};
+use moirai_core::error::ExecutorError;
+
+mod fallible;
 use crate::ops::shards::{BufferArray, chunk_shards, drive_chunks};
 use crate::policy::ExecutionPolicy;
+pub use fallible::*;
 use melinoe::MelinoeCell;
 use melinoe::region::WriterShard;
 
@@ -70,6 +74,48 @@ impl core::fmt::Display for ChunkBuffersError {
 
 impl std::error::Error for ChunkBuffersError {}
 
+/// Failure of [`try_for_each_chunk_buffers_mut_enumerated_with`]: either the
+/// buffers could not be partitioned, or the executor failed after work may
+/// have started.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum TryChunkBuffersError {
+    /// The buffers or chunk size were invalid; nothing ran.
+    Buffers(ChunkBuffersError),
+    /// The executor reported a failure, chiefly a panicking closure.
+    Executor(ExecutorError),
+}
+
+impl From<ChunkBuffersError> for TryChunkBuffersError {
+    fn from(error: ChunkBuffersError) -> Self {
+        Self::Buffers(error)
+    }
+}
+
+impl From<ExecutorError> for TryChunkBuffersError {
+    fn from(error: ExecutorError) -> Self {
+        Self::Executor(error)
+    }
+}
+
+impl core::fmt::Display for TryChunkBuffersError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Buffers(error) => error.fmt(formatter),
+            Self::Executor(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for TryChunkBuffersError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Buffers(error) => Some(error),
+            Self::Executor(error) => Some(error),
+        }
+    }
+}
+
 /// Apply `f` to each consecutive `chunk_size`-element mutable chunk of `data` in
 /// parallel, scheduled by policy `P`. The final chunk may be shorter.
 ///
@@ -85,11 +131,9 @@ where
     T: Send,
     F: Fn(&mut [T]) + Send + Sync,
 {
-    drive_chunks::<P, _, _>(
-        SingleShards { data },
-        chunk_size,
+    completed(
+        try_for_each_chunk_mut_with::<P, T, F>(data, chunk_size, f),
         "moirai global executor: for_each_chunk_mut_with",
-        |_chunk_index, (chunk,)| f(chunk),
     );
 }
 
@@ -116,46 +160,8 @@ pub fn for_each_chunk_mut_with_state<P, T, S, Init, F>(
     Init: Fn() -> S + Send + Sync,
     F: Fn(&mut S, &mut [T]) + Send + Sync,
 {
-    assert!(
-        chunk_size > 0,
-        "moirai global executor: for_each_chunk_mut_with_state: chunk_size must be greater than zero"
-    );
-    let n = data.len();
-    if n == 0 {
-        return;
-    }
-    let num_chunks = n.div_ceil(chunk_size);
-    if !P::parallelize_chunks(n, num_chunks) || num_chunks <= 1 {
-        let mut state = init();
-        for chunk in data.chunks_mut(chunk_size) {
-            f(&mut state, chunk);
-        }
-        return;
-    }
-
-    let workers = moirai_core::executor::logical_parallelism()
-        .min(num_chunks)
-        .max(1);
-    let chunks_per_worker = num_chunks.div_ceil(workers);
-    let partitions = WriterShard::new(MelinoeCell::from_mut_slice(data)).par_chunks(chunk_size);
-    let init = &init;
-    let f = &f;
     completed(
-        indexed(workers, move |worker| {
-            let first_chunk = worker * chunks_per_worker;
-            let last_chunk = ((worker + 1) * chunks_per_worker).min(num_chunks);
-            if first_chunk >= last_chunk {
-                return;
-            }
-            let mut state = init();
-            for chunk_index in first_chunk..last_chunk {
-                // SAFETY: the worker ranges `first_chunk..last_chunk` partition
-                // `0..num_chunks`, so each chunk index is visited by exactly one
-                // worker and distinct indices name disjoint element ranges.
-                let chunk = unsafe { partitions.get_unchecked_chunk(chunk_index) }.into_mut_slice();
-                f(&mut state, chunk);
-            }
-        }),
+        try_for_each_chunk_mut_with_state::<P, T, S, Init, F>(data, chunk_size, init, f),
         "moirai global executor: for_each_chunk_mut_with_state",
     );
 }
@@ -212,6 +218,24 @@ where
     T: Send,
     F: for<'chunk> Fn(usize, [&'chunk mut [T]; N]) + Send + Sync,
 {
+    validate_buffers(&buffers, chunk_size)?;
+    completed(
+        drive_chunks::<P, _, _>(
+            BufferArray { buffers },
+            chunk_size,
+            "moirai global executor: for_each_chunk_buffers_mut_enumerated_with",
+            f,
+        ),
+        "moirai global executor: for_each_chunk_buffers_mut_enumerated_with",
+    );
+    Ok(())
+}
+
+/// Check that `buffers` share one length and `chunk_size` is non-zero.
+fn validate_buffers<T, const N: usize>(
+    buffers: &[&mut [T]; N],
+    chunk_size: usize,
+) -> Result<(), ChunkBuffersError> {
     let length = buffers.first().map_or(0, |first| first.len());
     if let Some((buffer_index, actual)) =
         buffers
@@ -231,12 +255,6 @@ where
     if chunk_size == 0 {
         return Err(ChunkBuffersError::ZeroChunkSize);
     }
-    drive_chunks::<P, _, _>(
-        BufferArray { buffers },
-        chunk_size,
-        "moirai global executor: for_each_chunk_buffers_mut_enumerated_with",
-        f,
-    );
     Ok(())
 }
 
@@ -260,11 +278,9 @@ pub fn for_each_chunk_pair_mut_enumerated_with<P, A, B, F>(
     B: Send,
     F: Fn(usize, &mut [A], &mut [B]) + Send + Sync,
 {
-    drive_chunks::<P, _, _>(
-        PairShards { a, b },
-        chunk_size,
+    completed(
+        try_for_each_chunk_pair_mut_enumerated_with::<P, A, B, F>(a, b, chunk_size, f),
         "moirai global executor: for_each_chunk_pair_mut_enumerated_with",
-        |chunk_index, (run_a, run_b)| f(chunk_index, run_a, run_b),
     );
 }
 
@@ -290,11 +306,9 @@ pub fn for_each_chunk_quad_mut_enumerated_with<P, A, B, C, D, F>(
     D: Send,
     F: Fn(usize, &mut [A], &mut [B], &mut [C], &mut [D]) + Send + Sync,
 {
-    drive_chunks::<P, _, _>(
-        QuadShards { a, b, c, d },
-        chunk_size,
+    completed(
+        try_for_each_chunk_quad_mut_enumerated_with::<P, A, B, C, D, F>(a, b, c, d, chunk_size, f),
         "moirai global executor: for_each_chunk_quad_mut_enumerated_with",
-        |chunk_index, (run_a, run_b, run_c, run_d)| f(chunk_index, run_a, run_b, run_c, run_d),
     );
 }
 
@@ -316,11 +330,9 @@ pub fn for_each_chunk_triple_mut_enumerated_with<P, A, B, C, F>(
     C: Send,
     F: Fn(usize, &mut [A], &mut [B], &mut [C]) + Send + Sync,
 {
-    drive_chunks::<P, _, _>(
-        TripleShards { a, b, c },
-        chunk_size,
+    completed(
+        try_for_each_chunk_triple_mut_enumerated_with::<P, A, B, C, F>(a, b, c, chunk_size, f),
         "moirai global executor: for_each_chunk_triple_mut_enumerated_with",
-        |chunk_index, (run_a, run_b, run_c)| f(chunk_index, run_a, run_b, run_c),
     );
 }
 
@@ -333,10 +345,8 @@ where
     T: Send,
     F: Fn(usize, &mut [T]) + Send + Sync,
 {
-    drive_chunks::<P, _, _>(
-        SingleShards { data },
-        chunk_size,
+    completed(
+        try_for_each_chunk_mut_enumerated_with::<P, T, F>(data, chunk_size, f),
         "moirai global executor: for_each_chunk_mut_enumerated_with",
-        |chunk_index, (chunk,)| f(chunk_index, chunk),
     );
 }
