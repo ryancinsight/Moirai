@@ -11,8 +11,7 @@
 //! checks that every item is delivered exactly once.
 //!
 //! Spin waits call `loom::thread::yield_now` so loom can schedule the thread
-//! they wait on. The preemption bound of three is the finite interleaving
-//! budget for these three scenarios and is recorded here on purpose.
+//! they wait on. Each scenario is searched exhaustively (no preemption bound).
 //!
 //! Run with:
 //! `RUSTFLAGS="--cfg loom" cargo nextest run -p moirai-utils --test loom_mpmc_queue --release`
@@ -155,9 +154,9 @@ impl Ring {
 }
 
 fn bounded() -> loom::model::Builder {
-    let mut builder = loom::model::Builder::new();
-    builder.preemption_bound = Some(3);
-    builder
+    // The full interleaving space of these scenarios is small enough to
+    // search without a preemption bound.
+    loom::model::Builder::new()
 }
 
 /// Two producers race the tail CAS; the consumer sees both payloads once.
@@ -221,5 +220,25 @@ fn loom_mpmc_two_consumers_claim_distinct_items() {
             .collect();
         seen.sort_unstable();
         assert_eq!(seen, [10, 20]);
+    });
+}
+
+/// Capacity equal to the ring length (the production default shape): the
+/// producer wraps a full ring, so its write must see the consumer's reopen.
+#[test]
+fn loom_mpmc_full_ring_wraps_through_reopen() {
+    bounded().check(|| {
+        let ring = Arc::new(Ring::with_capacity(2));
+        let producer = {
+            let ring = Arc::clone(&ring);
+            thread::spawn(move || {
+                for item in 1..=3 {
+                    ring.enqueue(item);
+                }
+            })
+        };
+        let received = [ring.dequeue(), ring.dequeue(), ring.dequeue()];
+        producer.join().expect("producer");
+        assert_eq!(received, [1, 2, 3]);
     });
 }

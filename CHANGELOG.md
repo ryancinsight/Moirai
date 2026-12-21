@@ -49,7 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `memory_ordering_edge_tests` (assertions that could not fail, and a bound on
   a store-buffering outcome the memory model allows) are removed. A loom model
   of `LockFreeQueue`'s sequence protocol (`moirai-utils/tests/loom_mpmc_queue.rs`)
-  runs in the loom CI job, with a negative control checked locally.
+  runs in the loom CI job; relaxing its publish, sequence-load or reopen
+  ordering fails the model.
 
 - **#800**: Added `UnifiedSender::close` and last-sender close-on-drop on
   `UnifiedChannel`, extracted shared ZST-safe `cache::elements_per_bytes` (fixing
