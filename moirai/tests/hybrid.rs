@@ -34,3 +34,63 @@ fn async_context_runs_parallel_compute_on_same_runtime() {
     });
     assert_eq!(total, (0..100_000u64).sum::<u64>());
 }
+
+#[test]
+fn one_worker_awaits_its_child() {
+    let runtime = moirai::Moirai::builder()
+        .worker_threads(1)
+        .build()
+        .expect("test runtime builds");
+    let parent_runtime = runtime.clone();
+    let parent = runtime.spawn_async(async move {
+        let child = parent_runtime.spawn_async(async { 37_usize });
+        child.await
+    });
+    assert_eq!(runtime.block_on(parent), Some(Ok(Some(Ok(37)))));
+    runtime.shutdown();
+}
+
+/// A child that panics surfaces as the typed task error to the parent that
+/// awaits it, and the parent keeps running.
+#[test]
+fn awaited_child_panic_surfaces_as_task_error() {
+    let runtime = moirai::Moirai::builder()
+        .worker_threads(1)
+        .build()
+        .expect("test runtime builds");
+    let parent_runtime = runtime.clone();
+    let parent = runtime.spawn_async(async move {
+        let child = parent_runtime.spawn_async(async {
+            panic!("child task failure");
+            #[allow(unreachable_code)]
+            0_usize
+        });
+        child.await
+    });
+    assert_eq!(
+        runtime.block_on(parent),
+        Some(Ok(Some(Err(moirai::TaskError::Panicked))))
+    );
+    runtime.shutdown();
+}
+
+/// Dropping a child handle detaches it: the child still runs to completion.
+#[test]
+fn dropped_child_handle_detaches_without_cancelling() {
+    let runtime = moirai::Moirai::builder()
+        .worker_threads(1)
+        .build()
+        .expect("test runtime builds");
+    let (ran_tx, ran_rx) = std::sync::mpsc::channel();
+    let child = runtime.spawn_async(async move {
+        ran_tx.send(3_usize).expect("invariant: the test receives");
+        3_usize
+    });
+    drop(child);
+    assert_eq!(
+        ran_rx.recv_timeout(std::time::Duration::from_secs(10)),
+        Ok(3),
+        "a detached child still runs"
+    );
+    runtime.shutdown();
+}

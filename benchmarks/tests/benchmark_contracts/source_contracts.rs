@@ -142,7 +142,10 @@ fn task_result_wait_uses_zero_sized_policy_and_load_gated_take() {
         "impl ResultWaitPolicy for BlockingResultWait",
         "slot.wait::<BlockingResultWait>()",
         // The blocking side keeps the state word in its own interference sector.
-        "cell: ResultCell<Result<T, TaskError>, thread::Thread, CacheAligned<AtomicU8>>",
+        // One waiter type serves a parked joiner and an awaiting task.
+        "cell: ResultCell<Result<T, TaskError>, TaskWaiter, CacheAligned<AtomicU8>>",
+        "Thread(thread::Thread)",
+        "Waker(Waker)",
         "for _ in 0..P::SPIN_ATTEMPTS",
         "try_take_observed_ready",
         "self.state.load(Ordering::Relaxed) == RESULT_READY",

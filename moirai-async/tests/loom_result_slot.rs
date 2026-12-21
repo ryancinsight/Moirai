@@ -7,10 +7,10 @@
 //! `Option<u32>` and an occupancy boolean so loom can track their accesses; it
 //! proves the *state protocol*, not the production storage representation or
 //! `Option` destruction. The model covers the six-state `AtomicU8` and the exact
-//! `Acquire`/`Release`/`Relaxed` orderings of
-//! `complete`, `try_take_ready`, and `register_waker` — over loom-tracked cells,
-//! plus the `check -> register -> re-check` sequence that `AsyncHandle::poll`
-//! wraps them in. loom enumerates every producer/consumer interleaving and checks
+//! `Acquire`/`Release`/`Relaxed` orderings of `complete`, `try_take_ready`,
+//! `register_waker` and `take_waiter` — over loom-tracked cells, plus the
+//! `check -> register -> re-check` sequence that `AsyncHandle::poll` wraps them
+//! in, and the waiter removal a dropped handle runs. loom enumerates every producer/consumer interleaving and checks
 //! the two invariants the hand proof in `result_slot.rs` claims:
 //!
 //! - **exactly-once**: the result is delivered once — never lost, never taken
@@ -179,6 +179,45 @@ impl Slot {
     }
 }
 
+impl Slot {
+    /// Mirror of `ResultCell::take_waiter` (`remove_waiter`): the consumer takes
+    /// a parked waiter back when it abandons the result. Returns whether it
+    /// removed one; `false` leaves the wake to the producer.
+    fn take_waiter(&self) -> bool {
+        loop {
+            match self.state.load(Ordering::Acquire) {
+                WAITING => {}
+                // Unreachable with a single serialized consumer.
+                UPDATING_WAKER => {
+                    thread::yield_now();
+                    continue;
+                }
+                _ => return false,
+            }
+            if self
+                .state
+                .compare_exchange(
+                    WAITING,
+                    UPDATING_WAKER,
+                    Ordering::Acquire,
+                    Ordering::Acquire,
+                )
+                .is_err()
+            {
+                continue;
+            }
+            let removed = self.waiter.with_mut(|p| unsafe {
+                let was = *p;
+                *p = false;
+                was
+            });
+            assert!(removed, "WAITING owns a registered waiter");
+            self.state.store(PENDING, Ordering::Release);
+            return true;
+        }
+    }
+}
+
 /// The consumer's `AsyncHandle::poll` body: check, register, re-check.
 fn poll(slot: &Slot) -> Option<u32> {
     if let Some(v) = slot.try_take_ready() {
@@ -260,6 +299,67 @@ fn complete_races_reregistering_poll() {
 
         producer.join().unwrap();
         let took = consumer.join().unwrap();
+
+        assert_delivered_once(&slot, took);
+    });
+}
+
+/// Completion races a dropped handle removing its parked waiter: exactly one of
+/// them owns the waiter. A removed waiter is never woken; a waiter the producer
+/// claimed first is woken once. The result is published either way.
+#[test]
+fn complete_races_waiter_removal() {
+    loom::model(|| {
+        let slot = Arc::new(Slot::new());
+        // The consumer parked before it was dropped.
+        slot.register_waker();
+
+        let producer = {
+            let slot = Arc::clone(&slot);
+            thread::spawn(move || slot.complete(VALUE))
+        };
+        let remover = {
+            let slot = Arc::clone(&slot);
+            thread::spawn(move || slot.take_waiter())
+        };
+
+        let waited = producer.join().expect("invariant: producer completes");
+        let removed = remover.join().expect("invariant: remover completes");
+
+        assert_ne!(waited, removed, "the waiter has exactly one owner");
+        assert_eq!(slot.woken.load(Ordering::Relaxed), !removed);
+        assert!(
+            slot.waiter.with(|p| !unsafe { *p }),
+            "no waiter is retained"
+        );
+        assert_eq!(slot.try_take_ready(), Some(VALUE), "result lost");
+        assert_eq!(slot.try_take_ready(), None, "result taken twice");
+    });
+}
+
+/// A consumer removes its waiter and then polls again (a handle moved between
+/// tasks), racing completion: the later poll still observes the result or is
+/// woken for it.
+#[test]
+fn removal_then_reregistration_preserves_publication() {
+    loom::model(|| {
+        let slot = Arc::new(Slot::new());
+        slot.register_waker();
+
+        let producer = {
+            let slot = Arc::clone(&slot);
+            thread::spawn(move || slot.complete(VALUE))
+        };
+        let consumer = {
+            let slot = Arc::clone(&slot);
+            thread::spawn(move || {
+                slot.take_waiter();
+                poll(&slot)
+            })
+        };
+
+        producer.join().expect("invariant: producer completes");
+        let took = consumer.join().expect("invariant: consumer completes");
 
         assert_delivered_once(&slot, took);
     });

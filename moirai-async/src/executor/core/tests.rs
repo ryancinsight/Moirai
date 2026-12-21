@@ -245,3 +245,33 @@ fn panicking_future_is_not_repolled_after_lock_poison() {
     assert_eq!(polls.load(Ordering::SeqCst), 1);
     assert_eq!(executor.stats().tasks_pending, 0);
 }
+
+#[test]
+fn dropping_an_awaiting_handle_releases_its_waker() {
+    use std::sync::atomic::AtomicUsize;
+    use std::task::{Poll, Wake, Waker};
+
+    struct WakeCounter(AtomicUsize);
+
+    impl Wake for WakeCounter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let executor = AsyncExecutor::new().unwrap();
+    let mut handle = Box::pin(executor.spawn(async { 11usize }));
+    let counter = Arc::new(WakeCounter(AtomicUsize::new(0)));
+    let waker = Waker::from(Arc::clone(&counter));
+    let mut context = Context::from_waker(&waker);
+
+    assert!(matches!(handle.as_mut().poll(&mut context), Poll::Pending));
+    drop(waker);
+    assert_eq!(Arc::strong_count(&counter), 2, "the slot retains the waker");
+    drop(handle);
+    assert_eq!(Arc::strong_count(&counter), 1, "drop released the waker");
+
+    executor.process_pending_tasks();
+    assert_eq!(executor.stats().tasks_completed, 1);
+    assert_eq!(counter.0.load(Ordering::SeqCst), 0, "no wake after drop");
+}
