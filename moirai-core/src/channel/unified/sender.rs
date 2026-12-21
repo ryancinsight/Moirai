@@ -2,6 +2,7 @@
 
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use super::core::UnifiedChannel;
 use crate::channel::error::ChannelError;
@@ -28,6 +29,11 @@ impl<T> UnifiedSender<T> {
         self.channel.send_batch(messages)
     }
 
+    /// Close the channel so receivers drain remaining items and observe closure.
+    pub fn close(&self) {
+        self.channel.close();
+    }
+
     /// Check if channel is closed
     pub fn is_closed(&self) -> bool {
         self.channel.is_closed()
@@ -36,9 +42,18 @@ impl<T> UnifiedSender<T> {
 
 impl<T> Clone for UnifiedSender<T> {
     fn clone(&self) -> Self {
+        self.channel.sender_count.fetch_add(1, Ordering::Relaxed);
         Self {
             channel: self.channel.clone(),
             _phantom: PhantomData,
+        }
+    }
+}
+
+impl<T> Drop for UnifiedSender<T> {
+    fn drop(&mut self) {
+        if self.channel.sender_count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.channel.close();
         }
     }
 }

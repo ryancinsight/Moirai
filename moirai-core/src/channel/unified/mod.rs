@@ -19,7 +19,11 @@ pub use sender::UnifiedSender;
 pub fn unified_channel<T>(
     capacity: usize,
 ) -> Result<(UnifiedSender<T>, UnifiedReceiver<T>), ChannelError> {
-    let channel = Arc::new(UnifiedChannel::with_capacity(capacity)?);
+    let channel = UnifiedChannel::with_capacity(capacity)?;
+    channel
+        .sender_count
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    let channel = Arc::new(channel);
 
     let sender = UnifiedSender {
         channel: channel.clone(),
@@ -38,7 +42,11 @@ pub fn unified_channel<T>(
 pub fn unified_channel_with_config<T>(
     config: crate::channel::config::ChannelConfig,
 ) -> Result<(UnifiedSender<T>, UnifiedReceiver<T>), ChannelError> {
-    let channel = Arc::new(UnifiedChannel::new(config)?);
+    let channel = UnifiedChannel::new(config)?;
+    channel
+        .sender_count
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    let channel = Arc::new(channel);
 
     let sender = UnifiedSender {
         channel: channel.clone(),

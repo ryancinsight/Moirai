@@ -29,6 +29,8 @@ pub struct UnifiedChannel<T> {
     pub(crate) config: ChannelConfig,
     /// Channel state flags
     pub(crate) is_closed: AtomicBool,
+    /// Active [`UnifiedSender`](super::UnifiedSender) count; dropping the final sender closes the channel.
+    pub(crate) sender_count: AtomicUsize,
     /// Statistics for adaptive behavior
     pub(crate) stats: ChannelStats,
 }
@@ -47,6 +49,7 @@ impl<T> UnifiedChannel<T> {
             overflow_count: AtomicUsize::new(0),
             config,
             is_closed: AtomicBool::new(false),
+            sender_count: AtomicUsize::new(0),
             stats: ChannelStats::new(),
         })
     }
