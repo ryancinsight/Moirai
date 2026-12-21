@@ -1,5 +1,6 @@
 //! Base trait and enum for execution contexts.
 
+use super::error::ExecutionError;
 use futures_util::StreamExt;
 
 use crate::stream::{retained_buffered, retained_unordered};
@@ -33,7 +34,7 @@ pub enum ExecutionContext {
 
 impl ExecutionContext {
     /// Execute a function once with the appropriate context
-    pub fn execute<F, R>(&self, func: F) -> Result<R, Box<dyn std::error::Error + Send + Sync>>
+    pub fn execute<F, R>(&self, func: F) -> Result<R, ExecutionError>
     where
         F: FnOnce() -> R + Send,
         R: Send,
@@ -46,11 +47,7 @@ impl ExecutionContext {
     }
 
     /// Execute an iterator operation with proper type erasure
-    pub fn execute_iter<T, F, R>(
-        &self,
-        items: Vec<T>,
-        func: F,
-    ) -> Result<Vec<R>, Box<dyn std::error::Error + Send + Sync>>
+    pub fn execute_iter<T, F, R>(&self, items: Vec<T>, func: F) -> Result<Vec<R>, ExecutionError>
     where
         T: Send + 'static,
         F: Fn(T) -> R + Send + Sync + 'static,
@@ -68,7 +65,7 @@ impl ExecutionContext {
         &self,
         items: Vec<T>,
         func: F,
-    ) -> Result<Vec<R>, Box<dyn std::error::Error + Send + Sync>>
+    ) -> Result<Vec<R>, ExecutionError>
     where
         T: Send + 'static,
         F: Fn(T) -> Fut + Send + Sync + 'static,
@@ -87,7 +84,7 @@ impl ExecutionContext {
         &self,
         items: Vec<T>,
         predicate: F,
-    ) -> Result<Vec<T>, Box<dyn std::error::Error + Send + Sync>>
+    ) -> Result<Vec<T>, ExecutionError>
     where
         T: Send + 'static,
         F: Fn(&T) -> Fut + Send + Sync + 'static,
@@ -111,7 +108,7 @@ impl ExecutionContext {
         &self,
         items: Vec<T>,
         func: F,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+    ) -> Result<(), ExecutionError>
     where
         T: Send + 'static,
         F: Fn(T) -> Fut + Send + Sync + 'static,
@@ -129,7 +126,7 @@ impl ExecutionContext {
         &self,
         items: Vec<T>,
         predicate: F,
-    ) -> Result<Vec<T>, Box<dyn std::error::Error + Send + Sync>>
+    ) -> Result<Vec<T>, ExecutionError>
     where
         T: Send + 'static,
         F: Fn(&T) -> bool + Send + Sync + 'static,
@@ -148,7 +145,7 @@ impl ExecutionContext {
         &self,
         items: Vec<T>,
         func: F,
-    ) -> Result<Option<T>, Box<dyn std::error::Error + Send + Sync>>
+    ) -> Result<Option<T>, ExecutionError>
     where
         T: Send + 'static,
         F: Fn(T, T) -> T + Send + Sync + 'static,

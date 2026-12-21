@@ -35,8 +35,8 @@ pub mod windows;
 
 pub use async_iter::{AsyncIterator, AsyncParallelIterator, IntoAsyncIterator};
 pub use execution::{
-    AsyncContext, ExecutionBase, ExecutionContext, ExecutionStrategy, HybridConfig, HybridContext,
-    ParallelContext, PerformanceHistory,
+    AsyncContext, ExecutionBase, ExecutionContext, ExecutionError, ExecutionStrategy, HybridConfig,
+    HybridContext, ParallelContext, PerformanceHistory,
 };
 pub use facade::{
     MoiraiIterator, async_range, moirai_iter, moirai_iter_async, moirai_iter_hybrid,
