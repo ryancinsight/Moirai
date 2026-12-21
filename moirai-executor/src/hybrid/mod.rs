@@ -25,7 +25,9 @@ use moirai_core::{
 use self::result::{TaskEnd, cancel_task_result, send_task_result};
 use crate::{
     metrics::ExecutorMetrics,
-    registry::{RetentionPolicy, SchedulerStateLease, TaskLifecycleToken, TaskRegistry},
+    registry::{
+        RetainedCell, RetentionPolicy, SchedulerStateLease, TaskLifecycleToken, TaskRegistry,
+    },
     schedule::{SchedulerScope, SyncTask, ThreadScheduler, WorkClass, WorkScheduler},
 };
 
@@ -360,6 +362,28 @@ impl<S: WorkScheduler> HybridExecutor<S> {
         let (task_id, lifecycle) = unsafe { registry.register_next_scheduled_task() };
         lifecycle.set_priority(priority);
         Ok((TaskId::new(task_id), lifecycle))
+    }
+
+    /// Register an async task the executor will retain, at normal priority,
+    /// with the retention cell beside its slot.
+    ///
+    /// The lease and the cell borrow registry storage on the same terms as
+    /// [`Self::register_scheduled_task`]: the task's scheduler handle keeps
+    /// the registry alive, and a block retires only after its tokens and
+    /// retentions are released.
+    fn register_retained_task(
+        &self,
+    ) -> (
+        TaskId,
+        TaskLifecycleToken<SchedulerStateLease>,
+        NonNull<RetainedCell>,
+    ) {
+        // SAFETY: as in `register_scheduled_task`; the async future state that
+        // receives the token and cell declares its scheduler handle last.
+        let (task_id, lifecycle, cell) =
+            unsafe { self.task_registry.register_next_retained_task() };
+        lifecycle.set_priority(Priority::Normal);
+        (TaskId::new(task_id), lifecycle, cell)
     }
 
     fn refresh_scheduler_metrics(&self) {

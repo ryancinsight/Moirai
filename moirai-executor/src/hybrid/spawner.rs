@@ -11,7 +11,7 @@ use moirai_core::{
 
 use super::{
     HybridExecutor, MetricsRef,
-    async_state::AsyncFutureState,
+    async_state::{Admission, AsyncFutureState},
     result::{TaskEnd, cancel_task_result, send_task_result},
 };
 use crate::schedule::{BlockingTask, SyncTask, WorkScheduler};
@@ -32,42 +32,60 @@ impl<S: WorkScheduler> HybridExecutor<S> {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        self.spawn_async_job(future, |_| ((), None))
+        self.spawn_async_job(future, false, |_| ((), None))
     }
 
+    /// Admit a future and its first poll; `retained` futures carry a result
+    /// handle and are owned by the executor until they settle.
     fn spawn_async_job<F, H>(
         &self,
         future: F,
+        retained: bool,
         result: impl FnOnce(TaskId) -> (H, Option<TaskResultSender<F::Output>>),
     ) -> ExecutorResult<H>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let (task_id, lifecycle) = self.register_scheduled_task(Priority::Normal)?;
-        let (handle, result_sender) = result(task_id);
-        let state = if result_sender.is_some() {
+        let (handle, state) = if retained {
+            let (task_id, lifecycle, cell) = self.register_retained_task();
+            let (handle, result_sender) = result(task_id);
             // A handle-bearing task is retained by the executor between polls,
             // so cancellation and shutdown settle it without its event source.
-            AsyncFutureState::new_tracked(
-                self.scheduler.clone(),
-                future,
-                lifecycle,
-                result_sender,
-                Arc::clone(&self.metrics),
-                &self.async_tasks,
-                task_id.0,
-            )?
+            // SAFETY: `cell` was registered with `lifecycle`, and the
+            // scheduler clone keeps the registry alive for the task, as
+            // `register_retained_task` documents.
+            let (state, admission) = unsafe {
+                AsyncFutureState::new_tracked(
+                    self.scheduler.clone(),
+                    future,
+                    lifecycle,
+                    result_sender,
+                    Arc::clone(&self.metrics),
+                    &self.async_tasks,
+                    cell,
+                )?
+            };
+            if admission == Admission::Closing {
+                // Shutdown closed concurrently and its sweep may have missed
+                // this task: cancel it as the sweep would, before the first
+                // admission, so it settles cancelled without being polled.
+                let _ = self.task_registry.request_cancel(task_id.0);
+            }
+            (handle, state)
         } else {
+            let (task_id, lifecycle) = self.register_scheduled_task(Priority::Normal)?;
+            let (handle, result_sender) = result(task_id);
             // A detached future has no handle or id to cancel by; only its
             // wakers keep it alive, as before.
-            AsyncFutureState::new(
+            let state = AsyncFutureState::new(
                 self.scheduler.clone(),
                 future,
                 lifecycle,
                 result_sender,
                 Arc::clone(&self.metrics),
-            )
+            );
+            (handle, state)
         };
         if let Err(error) = Arc::clone(&state).schedule() {
             // The unpolled future drops with the last reference; a concurrent
@@ -115,7 +133,7 @@ impl<S: WorkScheduler> TaskSpawner for HybridExecutor<S> {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.spawn_async_job(future, |task_id| {
+        self.spawn_async_job(future, true, |task_id| {
             let (handle, sender) = TaskHandle::new_pending(task_id);
             (handle, Some(sender))
         })

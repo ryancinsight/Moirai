@@ -68,17 +68,18 @@
 //!
 //! # Executor ownership (ADR 0084)
 //!
-//! A handle-bearing task is retained by the executor's live task table
-//! (`tasks::AsyncTasks`) from admission until settlement finishes; the task
-//! keeps only a weak link back. Cancellation publishes the registry flag and
-//! then wakes the task through that table, so the poll owner observes it at
-//! the next poll boundary and alone destroys the future. Shutdown closes the
-//! table, snapshots its entries, cancels and wakes each outside the lock, and
-//! only then drains the scheduler, so no event source has to wake a parked
-//! task for it to settle. Settlement drops the future under an unwind guard,
-//! publishes the result before running lifecycle waiters, destroys caught
-//! panic payloads, and removes the table entry last. Detached futures carry
-//! no handle and are not retained.
+//! A handle-bearing task is retained by the executor from admission until
+//! settlement finishes: one strong reference, published in the retention cell
+//! beside the task's registry slot (`registry::retained`), with no
+//! process-wide table or lock. Cancellation publishes the registry flag and
+//! then wakes the task through that cell, so the poll owner observes it at
+//! the next poll boundary and alone destroys the future. Shutdown closes
+//! admission, mints a waker from every resident cell, cancels and wakes each
+//! with no lock held, and only then drains the scheduler, so no event source
+//! has to wake a parked task for it to settle. Settlement drops the future
+//! under an unwind guard, publishes the result before running lifecycle
+//! waiters, destroys caught panic payloads, and releases the retention last.
+//! Detached futures carry no handle and are not retained.
 
 mod admission;
 mod completion;
@@ -93,4 +94,4 @@ mod tests;
 mod waker;
 
 pub(crate) use future_state::AsyncFutureState;
-pub(crate) use tasks::AsyncTasks;
+pub(crate) use tasks::{Admission, AsyncTasks};

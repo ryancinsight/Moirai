@@ -323,7 +323,7 @@ fn executor_retains_task_until_settlement_callbacks_return() {
     let handle = executor.spawn_async(future).unwrap();
     let id = handle.id();
     probe.wait_parked();
-    assert!(executor.async_tasks.retains(id.0));
+    assert!(executor.task_registry.retains(id.0));
 
     let shared = Arc::new(Mutex::new(Some(handle)));
     let (entered_sender, entered) = mpsc::sync_channel(1);
@@ -343,12 +343,12 @@ fn executor_retains_task_until_settlement_callbacks_return() {
         "the result is published before the waiter runs"
     );
     assert!(
-        executor.async_tasks.retains(id.0),
+        executor.task_registry.retains(id.0),
         "settlement owns the task until its callbacks return"
     );
     release.send(()).unwrap();
     executor.join().unwrap();
-    assert!(!executor.async_tasks.retains(id.0));
+    assert!(!executor.task_registry.retains(id.0));
     assert_eq!(probe.drops(), 1);
     let handle = shared.lock().unwrap().take().unwrap();
     assert_eq!(join_within(handle), Some(Some(Err(TaskError::Cancelled))));
@@ -383,4 +383,130 @@ fn detached_future_is_not_retained_by_the_executor() {
     // No handle or id can cancel it, so only its wakers keep it alive.
     assert!(dropped.load(Ordering::Acquire));
     ExecutorControl::shutdown(&executor);
+}
+
+/// A future that never completes, counting its polls and drops.
+struct NeverReady {
+    polls: Arc<AtomicUsize>,
+    drops: Arc<AtomicUsize>,
+    waker: Option<Arc<Mutex<Option<Waker>>>>,
+}
+
+impl Future for NeverReady {
+    type Output = usize;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<usize> {
+        self.polls.fetch_add(1, Ordering::AcqRel);
+        if let Some(slot) = self.waker.as_ref() {
+            *slot.lock().unwrap() = Some(context.waker().clone());
+        }
+        Poll::Pending
+    }
+}
+
+impl Drop for NeverReady {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+#[test]
+fn concurrent_spawn_cancel_and_shutdown_settle_every_task_once() {
+    const SPAWNERS: usize = 4;
+    let spawns = if cfg!(miri) { 8 } else { 128 };
+    let executor = Arc::new(executor(2));
+    let start = Arc::new(std::sync::Barrier::new(SPAWNERS + 3));
+    let (cancel_ids, cancel_receiver) = mpsc::channel::<moirai_core::task::TaskId>();
+
+    let spawners: Vec<_> = (0..SPAWNERS)
+        .map(|spawner| {
+            let executor = Arc::clone(&executor);
+            let start = Arc::clone(&start);
+            let cancel_ids = cancel_ids.clone();
+            thread::spawn(move || {
+                start.wait();
+                let mut accepted = Vec::new();
+                let mut rejected = Vec::new();
+                for index in 0..spawns {
+                    let polls = Arc::new(AtomicUsize::new(0));
+                    let drops = Arc::new(AtomicUsize::new(0));
+                    let waker = (index % 2 == 0).then(|| Arc::new(Mutex::new(None)));
+                    let future = NeverReady {
+                        polls: Arc::clone(&polls),
+                        drops: Arc::clone(&drops),
+                        waker: waker.clone(),
+                    };
+                    match executor.spawn_async(future) {
+                        Ok(handle) => {
+                            if (index + spawner) % 3 == 0 {
+                                let _ = cancel_ids.send(handle.id());
+                            }
+                            accepted.push((handle, polls, drops, waker));
+                        }
+                        Err(_) => rejected.push((polls, drops)),
+                    }
+                }
+                (accepted, rejected)
+            })
+        })
+        .collect();
+    drop(cancel_ids);
+
+    let canceller = {
+        let executor = Arc::clone(&executor);
+        let start = Arc::clone(&start);
+        thread::spawn(move || {
+            start.wait();
+            for id in cancel_receiver {
+                // An issued id is always known; it may already be settled.
+                executor.cancel_task(id).unwrap();
+            }
+        })
+    };
+    let shutdowns: Vec<_> = (0..2)
+        .map(|_| {
+            let executor = Arc::clone(&executor);
+            let start = Arc::clone(&start);
+            thread::spawn(move || {
+                start.wait();
+                thread::yield_now();
+                ExecutorControl::shutdown(&*executor);
+            })
+        })
+        .collect();
+
+    let outcomes: Vec<_> = spawners
+        .into_iter()
+        .map(|spawner| spawner.join().unwrap())
+        .collect();
+    for shutdown in shutdowns {
+        shutdown.join().unwrap();
+    }
+    canceller.join().unwrap();
+
+    assert!(
+        executor.task_registry.retained_wakers().is_empty(),
+        "shutdown settles every retained task"
+    );
+    let mut accepted_count = 0_u64;
+    for (accepted, rejected) in outcomes {
+        for (polls, drops) in rejected {
+            assert_eq!(
+                polls.load(Ordering::Acquire),
+                0,
+                "a refused spawn never polls"
+            );
+            assert_eq!(drops.load(Ordering::Acquire), 1);
+        }
+        for (handle, _polls, drops, waker) in accepted {
+            accepted_count += 1;
+            assert_eq!(join_within(handle), Some(Some(Err(TaskError::Cancelled))));
+            assert_eq!(drops.load(Ordering::Acquire), 1, "settled exactly once");
+            drop(waker);
+        }
+    }
+    assert_eq!(
+        executor.metrics().tasks_cancelled.load(Ordering::Acquire),
+        accepted_count
+    );
 }

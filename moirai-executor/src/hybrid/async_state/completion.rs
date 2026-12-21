@@ -115,8 +115,8 @@ where
     /// Release executor retention after publication, callbacks, and cleanup,
     /// then resume a contained callback panic.
     fn finish_settlement(&self, callback_panic: Option<PanicPayload>) {
-        if let Some(registration) = self.registration.as_ref() {
-            registration.remove();
+        if let Some(retention) = self.retention.as_ref() {
+            retention.release();
         }
         resume_callback(callback_panic);
     }
