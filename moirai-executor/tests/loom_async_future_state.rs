@@ -6,7 +6,8 @@
 //! `ASYNC_COMPLETED` per `tokio-rs/loom#389`), `ASYNC_INLINE_REPOLL_LIMIT = 1`,
 //! and loom-tracked `UnsafeCell`s for `lifecycle`, `future_polls`,
 //! `future_present`, and `result_sender`. Any unsynchronized cell access fails
-//! the Loom run.
+//! the Loom run. A published cancel flag models the cancelling wake that the
+//! executor's live task table (`tasks.rs`) can deliver before first admission.
 //!
 //! Run with:
 //! `RUSTFLAGS="--cfg loom" cargo test -p moirai-executor --test loom_async_future_state --release`
@@ -15,7 +16,7 @@
 
 use loom::cell::UnsafeCell;
 use loom::sync::Arc;
-use loom::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use loom::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use loom::thread;
 
 const ASYNC_IDLE: u8 = 0;
@@ -54,6 +55,8 @@ struct ModelState {
     result_sender: UnsafeCell<Option<TaskResult>>,
     state: AtomicU8,
     drop_count: AtomicUsize,
+    // The registry cancel flag, published before a cancelling wake.
+    cancel_requested: AtomicBool,
 }
 
 impl ModelState {
@@ -65,6 +68,7 @@ impl ModelState {
             result_sender: UnsafeCell::new(None),
             state: AtomicU8::new(initial),
             drop_count: AtomicUsize::new(0),
+            cancel_requested: AtomicBool::new(false),
         }
     }
 
@@ -149,6 +153,11 @@ impl ModelState {
         enqueue: Enqueue,
     ) -> bool {
         if this.cas(ASYNC_QUEUED, ASYNC_POLLING).is_err() {
+            return false;
+        }
+        // Production `poll` honors a published cancel before the first poll.
+        if this.cancel_requested.load(Ordering::Acquire) {
+            this.complete(TaskResult::Cancelled, true);
             return false;
         }
         this.lifecycle.with_mut(|lc| {
@@ -329,4 +338,59 @@ fn rejected_wake_admission_shutdown_cancels_cleanly() {
         Lifecycle::Cancelled,
         0,
     );
+}
+
+/// The executor's live task table exposes a waker before the spawner's first
+/// admission. A shutdown publishes cancellation and wakes through it while the
+/// spawner claims `IDLE -> QUEUED`, has that admission refused, and reverts to
+/// `IDLE`. Whoever wins, the future is never polled, cell access stays
+/// exclusive, and the task either settles cancelled once or stays idle for its
+/// final reference to drop.
+fn check_refused_spawn_races_cancelling_wake(wake: Enqueue) {
+    loom::model(move || {
+        let s = Arc::new(ModelState::new(ASYNC_IDLE));
+        let never_polled = |_: &Arc<ModelState>, _: usize| -> Option<usize> {
+            panic!("a cancelled task must not be polled")
+        };
+        let shutdown = {
+            let s = Arc::clone(&s);
+            thread::spawn(move || {
+                s.cancel_requested.store(true, Ordering::Release);
+                if ModelState::schedule_wake(&s, wake, true, &never_polled) {
+                    assert!(!ModelState::poll(&s, &never_polled, Enqueue::Admitted));
+                }
+            })
+        };
+        if s.claim_enqueue() {
+            // `schedule` reverts a refused first admission; the spawner
+            // touches no cell.
+            s.state.store(ASYNC_IDLE, Ordering::Release);
+        }
+        assert!(shutdown.join().is_ok());
+
+        if s.state.load(Ordering::Acquire) == ASYNC_COMPLETED {
+            s.assert_terminal(TaskResult::Cancelled, Lifecycle::Cancelled, 0);
+        } else {
+            assert_eq!(s.state.load(Ordering::Acquire), ASYNC_IDLE);
+            assert_eq!(s.drop_count.load(Ordering::Relaxed), 0);
+            s.future_polls
+                // SAFETY: checked after every thread joined.
+                .with(|p| assert_eq!(unsafe { *p }, 0));
+        }
+    });
+}
+
+#[test]
+fn refused_spawn_races_admitted_cancelling_table_wake() {
+    check_refused_spawn_races_cancelling_wake(Enqueue::Admitted);
+}
+
+#[test]
+fn refused_spawn_races_shutdown_refused_table_wake() {
+    check_refused_spawn_races_cancelling_wake(Enqueue::ShuttingDown);
+}
+
+#[test]
+fn refused_spawn_races_saturated_cancelling_table_wake() {
+    check_refused_spawn_races_cancelling_wake(Enqueue::ResourceExhausted);
 }

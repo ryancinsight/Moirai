@@ -9,7 +9,11 @@ use moirai_core::{
     task::{Task, TaskHandle, TaskId, TaskResultSender},
 };
 
-use super::{HybridExecutor, MetricsRef, async_state::AsyncFutureState};
+use super::{
+    HybridExecutor, MetricsRef,
+    async_state::AsyncFutureState,
+    result::{TaskEnd, cancel_task_result, send_task_result},
+};
 use crate::schedule::{BlockingTask, SyncTask, WorkScheduler};
 
 impl<S: WorkScheduler> HybridExecutor<S> {
@@ -43,19 +47,20 @@ impl<S: WorkScheduler> HybridExecutor<S> {
         let (task_id, lifecycle) = self.register_scheduled_task(Priority::Normal)?;
         let (handle, result_sender) = result(task_id);
         let state = if result_sender.is_some() {
-            let state = AsyncFutureState::new_cancellable(
+            // A handle-bearing task is retained by the executor between polls,
+            // so cancellation and shutdown settle it without its event source.
+            AsyncFutureState::new_tracked(
                 self.scheduler.clone(),
                 future,
                 lifecycle,
                 result_sender,
                 Arc::clone(&self.metrics),
-                (task_id.0, Arc::clone(&self.async_cancel_wakers)),
-            );
-            let weak = Arc::downgrade(&state);
-            let erased: std::sync::Weak<dyn super::async_state::CancelWake> = weak;
-            self.async_cancel_wakers.insert(task_id.0, erased);
-            state
+                &self.async_tasks,
+                task_id.0,
+            )?
         } else {
+            // A detached future has no handle or id to cancel by; only its
+            // wakers keep it alive, as before.
             AsyncFutureState::new(
                 self.scheduler.clone(),
                 future,
@@ -64,9 +69,13 @@ impl<S: WorkScheduler> HybridExecutor<S> {
                 Arc::clone(&self.metrics),
             )
         };
-        // On `Err`, `schedule` drops `state` (removing `task_id` in `Drop`)
-        // unless a concurrent `cancel_task` already upgraded and removed it.
-        state.schedule()?;
+        if let Err(error) = Arc::clone(&state).schedule() {
+            // The unpolled future drops with the last reference; a concurrent
+            // shutdown snapshot may briefly hold one and settles it cancelled.
+            state.untrack();
+            drop(state);
+            return Err(error);
+        }
 
         self.metrics.record_task_spawned();
         Ok(handle)
@@ -135,26 +144,26 @@ impl<S: WorkScheduler> TaskSpawner for HybridExecutor<S> {
 
         self.scheduler
             .schedule::<BlockingTask, _>(Priority::Normal, None, move |worker_id| {
-                let running = match lifecycle.start_unless_cancelled(worker_id) {
-                    Ok(running) => running,
+                // Detached work shares the result path without a handle, so
+                // metrics, capture destruction, and waiter notification follow
+                // the same order as `spawn_result`.
+                match lifecycle.start_unless_cancelled(worker_id) {
+                    Ok(running) => {
+                        let result = catch_unwind(AssertUnwindSafe(func));
+                        send_task_result(
+                            TaskEnd::Completed(result),
+                            None::<TaskResultSender<()>>,
+                            metrics.get(),
+                            running.complete(),
+                        );
+                    }
                     Err(completion) => {
-                        completion.notify();
-                        metrics.get().record_task_cancelled();
-                        return;
-                    }
-                };
-                // Catch here (not only at the job level) so `complete()` runs and
-                // the executor-level completed/failed metric is recorded, matching
-                // `send_task_result`.
-                match catch_unwind(AssertUnwindSafe(func)) {
-                    Ok(()) => {
-                        metrics
-                            .get()
-                            .record_task_completed(running.complete().notify());
-                    }
-                    Err(_) => {
-                        running.complete().notify();
-                        metrics.get().record_task_failed();
+                        cancel_task_result(
+                            func,
+                            None::<TaskResultSender<()>>,
+                            metrics.get(),
+                            completion,
+                        );
                     }
                 }
             })?;

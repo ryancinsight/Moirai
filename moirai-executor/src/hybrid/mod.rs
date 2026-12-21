@@ -17,11 +17,12 @@ use std::{
 
 use moirai_core::{
     Priority,
-    error::{ExecutorResult, TaskError},
+    error::ExecutorResult,
     executor::ExecutorConfig,
-    task::{TaskHandle, TaskId, TaskResultSender},
+    task::{TaskHandle, TaskId},
 };
 
+use self::result::{TaskEnd, cancel_task_result, send_task_result};
 use crate::{
     metrics::ExecutorMetrics,
     registry::{RetentionPolicy, SchedulerStateLease, TaskLifecycleToken, TaskRegistry},
@@ -32,6 +33,7 @@ mod async_state;
 mod collect;
 pub(crate) mod control;
 pub(crate) mod manager;
+mod result;
 #[cfg(test)]
 mod retention_tests;
 pub(crate) mod spawner;
@@ -75,7 +77,7 @@ pub struct HybridExecutor<S: WorkScheduler = ThreadScheduler> {
     config: ExecutorConfig,
     scheduler: S,
     task_registry: Arc<TaskRegistry>,
-    async_cancel_wakers: Arc<async_state::AsyncCancelWakers>,
+    async_tasks: Arc<async_state::AsyncTasks>,
     metrics: Arc<ExecutorMetrics>,
     shutdown_signal: Arc<AtomicBool>,
 }
@@ -106,7 +108,7 @@ impl HybridExecutor<ThreadScheduler> {
             config,
             scheduler,
             task_registry,
-            async_cancel_wakers: Arc::new(async_state::AsyncCancelWakers::new()),
+            async_tasks: Arc::new(async_state::AsyncTasks::new()),
             metrics,
             shutdown_signal: Arc::new(AtomicBool::new(false)),
         })
@@ -138,10 +140,23 @@ impl<S: WorkScheduler> HybridExecutor<S> {
     }
 
     /// Shutdown the executor gracefully.
+    ///
+    /// Cancels live async tasks at their poll boundaries, then drains queued
+    /// work and joins the workers; see [`ExecutorControl::shutdown`].
+    ///
+    /// [`ExecutorControl::shutdown`]: moirai_core::executor::ExecutorControl::shutdown
     pub fn shutdown(&mut self) -> ExecutorResult<()> {
-        self.shutdown_signal.store(true, Ordering::Release);
-        self.scheduler.shutdown();
+        self.shutdown_and_settle();
         Ok(())
+    }
+
+    /// Close admission, settle live async tasks, and join the scheduler.
+    ///
+    /// Shared by every shutdown entry point and by executor destruction.
+    fn shutdown_and_settle(&self) {
+        self.shutdown_signal.store(true, Ordering::Release);
+        self.async_tasks.shutdown(&self.task_registry);
+        self.scheduler.shutdown();
     }
 
     /// Get executor metrics.
@@ -183,20 +198,23 @@ impl<S: WorkScheduler> HybridExecutor<S> {
 
         self.scheduler
             .schedule::<C, _>(priority, locality_hint, move |worker_id| {
-                let running = match lifecycle.start_unless_cancelled(worker_id) {
-                    Ok(running) => running,
-                    Err(completion) => {
-                        completion.notify();
-                        // Record before publishing the result so a joiner observes
-                        // the cancelled counter as soon as the handle resolves.
-                        metrics.get().record_task_cancelled();
-                        result_sender.send(Err(TaskError::Cancelled));
-                        return;
+                match lifecycle.start_unless_cancelled(worker_id) {
+                    Ok(running) => {
+                        let result = catch_unwind(AssertUnwindSafe(func));
+                        // The lifecycle receipt carries the execution time and
+                        // notifies waiters only after the result is published.
+                        let completion = running.complete();
+                        send_task_result(
+                            TaskEnd::Completed(result),
+                            Some(result_sender),
+                            metrics.get(),
+                            completion,
+                        );
                     }
-                };
-                let result = catch_unwind(AssertUnwindSafe(func));
-                let execution_time = running.complete().notify();
-                send_task_result(result, result_sender, metrics.get(), execution_time);
+                    Err(completion) => {
+                        cancel_task_result(func, Some(result_sender), metrics.get(), completion);
+                    }
+                }
             })?;
 
         self.metrics.record_task_spawned();
@@ -359,27 +377,6 @@ impl<S: WorkScheduler> HybridExecutor<S> {
 
 impl<S: WorkScheduler> Drop for HybridExecutor<S> {
     fn drop(&mut self) {
-        let _ = Self::shutdown(self);
-    }
-}
-
-#[inline]
-fn send_task_result<T>(
-    result: Result<T, Box<dyn std::any::Any + Send>>,
-    sender: TaskResultSender<T>,
-    metrics: &ExecutorMetrics,
-    execution_time: core::time::Duration,
-) where
-    T: Send + 'static,
-{
-    match result {
-        Ok(value) => {
-            sender.send(Ok(value));
-            metrics.record_task_completed(execution_time);
-        }
-        Err(_) => {
-            sender.send(Err(TaskError::Panicked));
-            metrics.record_task_failed();
-        }
+        self.shutdown_and_settle();
     }
 }
