@@ -338,11 +338,19 @@ impl ExecutorMetrics {
     /// ```
     #[must_use]
     pub fn snapshot(&self) -> ExecutorMetricsSnapshot {
+        // A task is counted as spawned before it can finish, so read the
+        // terminal counters first: under load the snapshot then does not
+        // show more finished tasks than spawned ones in the common case. The
+        // counters are independent relaxed atomics, so the snapshot is not
+        // an atomic cut across them.
+        let tasks_completed = self.tasks_completed();
+        let tasks_failed = self.tasks_failed();
+        let tasks_cancelled = self.tasks_cancelled();
         ExecutorMetricsSnapshot {
             tasks_spawned: self.tasks_spawned(),
-            tasks_completed: self.tasks_completed(),
-            tasks_failed: self.tasks_failed(),
-            tasks_cancelled: self.tasks_cancelled(),
+            tasks_completed,
+            tasks_failed,
+            tasks_cancelled,
             total_execution_time: self.total_execution_time(),
             active_workers: self.active_workers(),
             idle_workers: self.idle_workers(),

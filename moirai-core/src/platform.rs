@@ -75,33 +75,34 @@ pub use std::fmt::{self, Debug, Display};
 pub use core::fmt::{self, Debug, Display};
 
 // Time abstraction for no-std environments
-/// Monotonic tick for `no_std` builds.
+/// Monotonic tick, available with and without `std`.
 ///
-/// Without `std` there is no platform clock, so an `Instant` is a tick, not a
-/// point in wall-clock time. [`Instant::now`] returns the next value of one
-/// process-wide counter: successive calls are strictly ordered, but the
-/// difference between two of them counts calls, not nanoseconds.
-/// [`Instant::duration_since`] reports the tick difference as nanoseconds, so
-/// a duration between two `now()` ticks is an ordering, not a measurement.
+/// Without `std` there is no platform clock, so the `no_std`
+/// [`Instant`] is this type: a tick, not a point in wall-clock time.
+/// [`TickInstant::now`] returns the next value of one process-wide counter:
+/// successive calls are strictly ordered, but the difference between two of
+/// them counts calls, not nanoseconds. [`TickInstant::duration_since`]
+/// reports the tick difference as nanoseconds, so a duration between two
+/// `now()` ticks is an ordering, not a measurement.
 ///
 /// To measure time, read a monotonic hardware or OS clock yourself and wrap
-/// its nanosecond reading with [`Instant::from_ticks`]. Durations between two
-/// such instants are then real. Do not mix the two sources: `now()`, and so
-/// [`Instant::elapsed`], keep counting calls.
+/// its nanosecond reading with [`TickInstant::from_ticks`]. Durations between
+/// two such instants are then real. Do not mix the two sources: `now()`, and
+/// so [`TickInstant::elapsed`], keep counting calls.
 ///
-/// With the `std` feature this type is [`std::time::Instant`].
-#[cfg(not(feature = "std"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Instant(u64);
+/// This type exists in every build, so code that supplies its own clock
+/// compiles the same whether or not another crate in the graph enables
+/// `moirai-core/std` (which turns [`Instant`] into [`std::time::Instant`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TickInstant(u64);
 
-#[cfg(not(feature = "std"))]
-impl Instant {
+impl TickInstant {
     /// The next tick of the process-wide counter.
     ///
     /// This counts calls; it does not read a clock. See the type docs.
     pub fn now() -> Self {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        Instant(COUNTER.fetch_add(1, Ordering::Relaxed))
+        TickInstant(COUNTER.fetch_add(1, Ordering::Relaxed))
     }
 
     /// An instant from a caller-supplied clock reading.
@@ -112,16 +113,16 @@ impl Instant {
     ///
     /// ```
     /// use core::time::Duration;
-    /// use moirai_core::platform::Instant;
+    /// use moirai_core::platform::TickInstant;
     ///
-    /// let start = Instant::from_ticks(1_000);
-    /// let end = Instant::from_ticks(4_500);
+    /// let start = TickInstant::from_ticks(1_000);
+    /// let end = TickInstant::from_ticks(4_500);
     /// assert_eq!(end.duration_since(start), Duration::from_nanos(3_500));
     /// assert_eq!(end.ticks(), 4_500);
     /// ```
     #[must_use]
     pub const fn from_ticks(ticks: u64) -> Self {
-        Instant(ticks)
+        TickInstant(ticks)
     }
 
     /// The tick this instant holds: a counter value from [`Self::now`], or
@@ -132,16 +133,23 @@ impl Instant {
     }
 
     /// Tick difference since `earlier`, as nanoseconds, saturating at zero.
-    pub fn duration_since(&self, earlier: Instant) -> Duration {
+    pub fn duration_since(&self, earlier: TickInstant) -> Duration {
         let nanos = self.0.saturating_sub(earlier.0);
         Duration::from_nanos(nanos)
     }
 
     /// Ticks since this instant, measured against [`Self::now`].
     pub fn elapsed(&self) -> Duration {
-        Instant::now().duration_since(*self)
+        TickInstant::now().duration_since(*self)
     }
 }
+
+/// The platform instant: [`std::time::Instant`] with the `std` feature, and
+/// a [`TickInstant`] without it. See [`TickInstant`] for what a `no_std`
+/// instant measures; use `TickInstant` directly for a caller-supplied clock,
+/// since its constructors exist in every build.
+#[cfg(not(feature = "std"))]
+pub type Instant = TickInstant;
 
 // Mutex abstraction
 #[cfg(feature = "std")]

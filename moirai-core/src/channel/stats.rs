@@ -76,7 +76,8 @@ pub struct ChannelStatistics {
     pub current_length: usize,
     /// Maximum capacity of the channel
     pub capacity: usize,
-    /// Ratio of successful operations to total attempts
+    /// Messages sent divided by messages received; infinite when nothing has
+    /// been received yet
     pub throughput_ratio: f64,
 }
 

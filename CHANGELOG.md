@@ -66,9 +66,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `with_completion_time` and `with_elapsed`, plus getters;
     `ExecutorStats::new` and getters (`metrics` feature).
     `TaskBuilder::from_id` and `TaskBuilder::from_context` build a task
-    without the placeholder `TaskId(0)` that `new()` uses. The `no_std`
-    `platform::Instant` is documented as a tick, and
-    `Instant::from_ticks`/`ticks` take a caller-supplied clock reading.
+    without the placeholder `TaskId(0)` that `new()` uses. The new
+    `platform::TickInstant`, available with and without `std`, is a tick
+    with `from_ticks`/`ticks` for a caller-supplied clock reading; the
+    `no_std` `platform::Instant` is now an alias of it, so code that
+    supplies its own clock compiles the same when another crate enables
+    `moirai-core/std`.
   - `moirai-executor`: read accessors on `ExecutorMetrics` and
     `ExecutorMetrics::snapshot`, returning the new `ExecutorMetricsSnapshot`;
     `RetentionPolicy::new` and getters; getters on `ScheduleMetrics`,
