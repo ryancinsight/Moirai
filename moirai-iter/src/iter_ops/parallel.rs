@@ -92,10 +92,11 @@ impl<T: Send + Sync> ParallelIter<T> {
     ///
     /// # Panics
     ///
-    /// Panics when `f` or `T::clone` panics. On the chunked path either one
-    /// panics inside a chunk, so it surfaces as the indexed fan-out's
-    /// partial-execution panic, as a panicking map or fold closure does,
-    /// rather than with the original payload.
+    /// Panics when `f` or `T::clone` panics. On the chunked path a panic
+    /// inside a chunk surfaces as the indexed fan-out's partial-execution
+    /// panic, as a panicking map or fold closure does, rather than with the
+    /// original payload. The final fold of the partial values runs on the
+    /// caller, so a panic in `f` there keeps its original payload.
     #[inline]
     pub fn reduce<F>(self, identity: T, f: F) -> T
     where

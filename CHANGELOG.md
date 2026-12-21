@@ -291,8 +291,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (rows whose code did not change move by up to 7%). Paired 100,000-item runs
   of the contexts (40 rounds) move by +0.7% to +2.1%, and split drives at
   2,048 items (30 rounds) by +2.0% to +4.2%, with the new build faster in 12
-  to 19 of the rounds, so neither direction is significant. Panic, order and
-  early-exit behaviour are unchanged.
+  to 19 of the rounds, so neither direction is significant. Order and
+  early-exit behaviour are unchanged; panic propagation is unchanged except
+  for the identity-`Clone` panic noted above.
 - `moirai-iter` (performance, #909): the lazy `AsyncIterator` (#908) closes
   its ready-pipeline gap. A user future that is ready on its first poll is
   written, polled and dropped in place without the adapter marking a slot in

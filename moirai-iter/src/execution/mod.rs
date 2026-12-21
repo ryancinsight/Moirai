@@ -201,6 +201,15 @@ pub(crate) struct SlotWriter<'slots, U> {
     _slots: PhantomData<&'slots mut ()>,
 }
 
+// SAFETY: a `SlotWriter` hands each slot to exactly one writer (see
+// `write`), and the slots are read only after every lane has joined, so
+// sharing or sending the handle moves only `U` values between threads.
+// Stating the bound here keeps it local instead of relying on `SendPtr`
+// being unconditionally `Send` and `Sync`.
+unsafe impl<U: Send> Send for SlotWriter<'_, U> {}
+// SAFETY: as above.
+unsafe impl<U: Send> Sync for SlotWriter<'_, U> {}
+
 impl<U> SlotWriter<'_, U> {
     /// Store `value` in slot `index`.
     ///
