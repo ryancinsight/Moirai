@@ -40,6 +40,16 @@ struct BlockingQueueState {
     started_threads: usize,
 }
 
+/// Marks one lane thread as started when dropped; see
+/// [`BlockingLane::start`].
+struct StartedSignal<'a>(&'a BlockingQueue);
+
+impl Drop for StartedSignal<'_> {
+    fn drop(&mut self) {
+        self.0.mark_started();
+    }
+}
+
 impl BlockingQueue {
     fn new(capacity: usize, prealloc_capacity: usize) -> Self {
         let per_priority_capacity = prealloc_capacity.div_ceil(PRIORITY_LEVELS).max(1);
@@ -191,9 +201,12 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize> BlockingLane<BLOCKING_QUEUE_CAPACITY>
             let inner = Arc::clone(&inner);
             let thread_name = format!("{thread_name_prefix}-blocking-{lane_id}");
             let handle = match thread::Builder::new().name(thread_name).spawn(move || {
+                // Signal through a guard, so a panic before the signal
+                // cannot leave `start` waiting forever.
+                let started = StartedSignal(&queue);
                 let _ = threads[lane_id].set(thread::current());
                 current_blocking_lane::set(lane_id);
-                queue.mark_started();
+                drop(started);
                 while let Some(job) = queue.pop() {
                     let worker_id = inner.workers.len() + lane_id;
                     execute_blocking_job(&inner, worker_id, job);

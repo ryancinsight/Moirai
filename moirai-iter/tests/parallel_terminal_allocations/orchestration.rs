@@ -94,19 +94,6 @@ fn async_context_allocates_batches_one_slot_vector_the_output_and_lane_jobs() {
     let context = AsyncContext::with_batch_size(CHUNK);
     // As the parallel context, plus at most one job per lane and the scope.
     let ceiling = 1 + 1 + CHUNKS + 1 + 1 + lane_count() + 1;
-    // The blocking lane starts its worker threads on first use, and a
-    // thread start allocates. Warm it up so the ceiling counts only the
-    // orchestration, not process-wide start-up.
-    for _ in 0..4 {
-        assert_eq!(
-            context
-                .execute_iter(input(), |value| value + 1)
-                .expect("warm-up map")
-                .len(),
-            LEN
-        );
-    }
-
     let (mapped, allocations) = allocations_of(|| context.execute_iter(input(), |value| value + 1));
     assert_eq!(mapped.expect("map").len(), LEN);
     assert!(
