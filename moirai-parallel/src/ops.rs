@@ -61,7 +61,8 @@ pub use unit_tasks::{
     for_each_unit_task_pair_mut_with, for_each_unit_task_range_with,
     for_each_unit_task_triple_mut_with, try_for_each_unit_task_many_mut_with,
     try_for_each_unit_task_mut_with, try_for_each_unit_task_pair_mut_with,
-    try_for_each_unit_task_range_with, try_for_each_unit_task_triple_mut_with, units_per_task,
+    try_for_each_unit_task_range_with, try_for_each_unit_task_triple_mut_with, unit_task_size,
+    units_per_task, units_per_task_of,
 };
 
 /// State of the scheduled branch of a join.

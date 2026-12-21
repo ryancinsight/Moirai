@@ -22,6 +22,19 @@ fn limits_reject_zero_bounds() {
 }
 
 #[test]
+fn typed_message_size_matches_the_byte_count() {
+    let limits = WebSocketLimits::with_message_size(byte_size(4096), 2).expect("whole bytes");
+    assert_eq!(limits.max_message_bytes(), 4096);
+    assert_eq!(limits.max_message_size(), byte_size(4096));
+    assert_eq!(
+        WebSocketLimits::with_message_size(byte_size(0), 2)
+            .expect_err("zero message bound must fail")
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
 fn messages_preserve_order_and_close_drains_queue() {
     let mut state = state();
     assert!(state.open());

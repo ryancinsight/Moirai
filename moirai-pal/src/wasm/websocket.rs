@@ -267,7 +267,6 @@ impl Drop for WebSocketConnection {
 
 fn decode_message(
     data: JsValue,
-    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     max_message_bytes: usize,
 ) -> Result<Vec<u8>, (io::ErrorKind, &'static str)> {
     if let Some(text) = data.as_string() {

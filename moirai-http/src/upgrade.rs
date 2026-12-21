@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use moirai_async::io::AsyncWriteExt;
 use moirai_async::timer::timeout;
+use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count, byte_size};
 use moirai_crypto::{Sha1, base64_decode_array, base64_encode};
 
 use crate::request::{HttpRequestHead, read_request_head};
@@ -21,14 +22,10 @@ const DEFAULT_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WebSocketConfig {
     /// Maximum bytes read for the HTTP request head.
-    ///
-    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub max_header_bytes: usize,
     /// Maximum number of HTTP request headers.
     pub max_header_count: usize,
     /// Maximum payload bytes in one binary message.
-    ///
-    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub max_message_bytes: usize,
     /// Deadline for reading and answering the HTTP upgrade.
     pub handshake_timeout: Duration,
@@ -65,6 +62,38 @@ impl WebSocketConfig {
             handshake_timeout,
             frame_timeout,
         }
+    }
+
+    /// Maximum size of the HTTP request head.
+    #[must_use]
+    pub fn max_header_size(&self) -> ByteSize {
+        byte_size(self.max_header_bytes)
+    }
+
+    /// Maximum payload size of one binary message.
+    #[must_use]
+    pub fn max_message_size(&self) -> ByteSize {
+        byte_size(self.max_message_bytes)
+    }
+
+    /// Set the maximum size of the HTTP request head.
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError`] when `size` is not a whole number of bytes or
+    /// does not fit in `usize`.
+    pub fn with_max_header_size(mut self, size: ByteSize) -> Result<Self, ByteSizeError> {
+        self.max_header_bytes = byte_count(size)?;
+        Ok(self)
+    }
+
+    /// Set the maximum payload size of one binary message.
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError`] when `size` is not a whole number of bytes or
+    /// does not fit in `usize`.
+    pub fn with_max_message_size(mut self, size: ByteSize) -> Result<Self, ByteSizeError> {
+        self.max_message_bytes = byte_count(size)?;
+        Ok(self)
     }
 
     pub(crate) fn validate(self) -> io::Result<()> {

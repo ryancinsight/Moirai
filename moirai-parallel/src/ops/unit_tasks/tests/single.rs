@@ -1,4 +1,6 @@
-use super::super::{UNIT_TASK_BYTES, for_each_unit_task_mut_with, units_per_task};
+use super::super::{
+    UNIT_TASK_BYTES, for_each_unit_task_mut_with, unit_task_size, units_per_task, units_per_task_of,
+};
 use super::{FOUR_UNITS, REPORTED, Reporting};
 use crate::policy::{
     Adaptive, AdaptiveWithThreshold, ExecutionPolicy, Parallel, Sequential, WorkBytes,
@@ -48,6 +50,15 @@ fn a_unit_wider_than_a_task_runs_alone() {
     assert_eq!(units_per_task(UNIT_TASK_BYTES), 1);
     assert_eq!(units_per_task(0), UNIT_TASK_BYTES);
     assert_eq!(units_per_task(FOUR_UNITS), 4);
+}
+
+#[test]
+fn typed_unit_sizes_plan_like_the_byte_counts() {
+    use moirai_core::bytes::byte_size;
+
+    assert_eq!(unit_task_size(), byte_size(UNIT_TASK_BYTES));
+    assert_eq!(units_per_task_of(unit_task_size()), Ok(1));
+    assert_eq!(units_per_task_of(byte_size(FOUR_UNITS)), Ok(4));
 }
 
 #[test]

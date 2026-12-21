@@ -16,6 +16,7 @@ extern crate alloc;
 pub mod platform;
 
 // Core modules
+pub mod bytes;
 pub mod error;
 pub mod executor;
 pub mod memory;

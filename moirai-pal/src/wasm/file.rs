@@ -2,6 +2,8 @@
 
 use std::io;
 
+use moirai_core::bytes::{ByteSize, try_byte_size};
+
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
@@ -14,7 +16,6 @@ pub const MAX_READ_BYTES: usize = crate::file_policy::MAX_READ_BYTES;
 /// Owns a browser `File` and a validated sequential read cursor.
 pub struct WebFile {
     file_handle: web_sys::File,
-    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     size_bytes: u64,
     position: u64,
 }
@@ -99,6 +100,13 @@ impl WebFile {
     #[must_use]
     pub fn size(&self) -> u64 {
         self.size_bytes
+    }
+
+    /// Returns the validated browser file size as a typed size.
+    #[must_use]
+    pub fn byte_size(&self) -> ByteSize {
+        try_byte_size(self.size_bytes)
+            .expect("invariant: a browser file size is at most 2^53 bytes")
     }
 
     /// Returns the current sequential read cursor.

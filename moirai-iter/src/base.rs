@@ -303,15 +303,19 @@ pub struct PerformanceMetrics {
     pub total_items: usize,
     /// Total execution time.
     pub execution_time: Duration,
-    /// Approximate memory used.
-    ///
-    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
+    /// Approximate memory used, in bytes; [`Self::memory_used`] is the typed form.
     pub memory_used_bytes: usize,
     /// Name of the execution strategy that produced the metrics.
     pub strategy_used: String,
 }
 
 impl PerformanceMetrics {
+    /// Approximate memory used.
+    #[must_use]
+    pub fn memory_used(&self) -> moirai_core::bytes::ByteSize {
+        moirai_core::bytes::byte_size(self.memory_used_bytes)
+    }
+
     /// Return the throughput in items per second, or 0.0 when no time was recorded.
     ///
     /// The scale is one second expressed in nanoseconds, so the historical

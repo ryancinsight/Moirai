@@ -40,7 +40,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 # Permit rates. Wall-clock durations stay `std::time::Duration` (issue #781).
-aequitas = { version = "0.11.0", default-features = false }
+aequitas = { version = "0.12.0", default-features = false }
 
 # Internal dependencies
 moirai-core = { path = "moirai-core", version = "1.0.0-rc.1" }

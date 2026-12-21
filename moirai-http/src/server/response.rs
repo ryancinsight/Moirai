@@ -92,7 +92,6 @@ impl HttpResponse {
 
 pub(super) fn encode_response_head(
     response: &HttpResponse,
-    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     max_response_bytes: usize,
 ) -> io::Result<Vec<u8>> {
     let status = response.status;

@@ -7,9 +7,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
-/// Default maximum size of one browser WebSocket message.
-///
-/// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
+use moirai_core::bytes::{ByteSize, byte_count, byte_size};
+
+/// Default maximum size of one browser WebSocket message, in bytes.
 pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Default maximum number of messages retained per browser WebSocket.
@@ -18,7 +18,6 @@ pub const DEFAULT_MAX_QUEUED_MESSAGES: usize = 64;
 /// Limits applied before browser data is copied into Rust-owned memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WebSocketLimits {
-    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     max_message_bytes: usize,
     max_queued_messages: usize,
 }
@@ -41,6 +40,26 @@ impl WebSocketLimits {
             max_message_bytes,
             max_queued_messages,
         })
+    }
+
+    /// Construct limits with a typed message size and a non-zero queue bound.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] when `max_message_size` is not
+    /// a whole number of bytes, does not fit in `usize`, or is zero, or when
+    /// `max_queued_messages` is zero.
+    pub fn with_message_size(
+        max_message_size: ByteSize,
+        max_queued_messages: usize,
+    ) -> io::Result<Self> {
+        Self::new(byte_count(max_message_size)?, max_queued_messages)
+    }
+
+    /// Return the maximum size accepted in one message.
+    #[must_use]
+    pub fn max_message_size(self) -> ByteSize {
+        byte_size(self.max_message_bytes)
     }
 
     /// Return the maximum number of bytes accepted in one message.

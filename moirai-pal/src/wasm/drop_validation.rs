@@ -21,6 +21,14 @@ pub(crate) fn media_type(value: String) -> io::Result<String> {
     bounded_text(value, MAX_MEDIA_TYPE_BYTES, true, "media type")
 }
 
+/// The largest integer a JavaScript `Number` holds exactly (`2^53 - 1`).
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// A browser-reported size as an exact byte count.
+///
+/// Above `Number.MAX_SAFE_INTEGER` neighbouring integers share one `Number`,
+/// so the reported size is no longer the file's size and is rejected. Every
+/// accepted size also fits a `moirai_core::bytes::ByteSize`.
 pub(crate) fn parse_size(value: f64) -> io::Result<u64> {
     if !value.is_finite() || value.is_sign_negative() || value.fract() != 0.0 {
         return Err(io::Error::new(
@@ -28,12 +36,18 @@ pub(crate) fn parse_size(value: f64) -> io::Result<u64> {
             "Browser file size is not a finite non-negative integer",
         ));
     }
-    value.to_string().parse::<u64>().map_err(|_| {
-        io::Error::new(
+    if value > MAX_SAFE_INTEGER {
+        return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Browser file size cannot be represented",
-        )
-    })
+            "Browser file size cannot be represented exactly",
+        ));
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a non-negative integer at most 2^53 - 1 is an exact u64"
+    )]
+    Ok(value as u64)
 }
 
 pub(crate) fn validate_file_count(length: u32) -> io::Result<()> {
@@ -63,7 +77,9 @@ fn bounded_text(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_FILE_COUNT, file_name, media_type, parse_size, validate_file_count};
+    use super::{
+        MAX_FILE_COUNT, MAX_SAFE_INTEGER, file_name, media_type, parse_size, validate_file_count,
+    };
     use std::io::ErrorKind;
 
     #[test]
@@ -114,7 +130,18 @@ mod tests {
     fn file_size_requires_a_finite_integer_representable_by_u64() {
         assert_eq!(parse_size(0.0).expect("zero size"), 0);
         assert_eq!(parse_size(1024.0).expect("integer size"), 1024);
-        for value in [f64::NAN, f64::INFINITY, -1.0, 1.5, f64::MAX] {
+        assert_eq!(
+            parse_size(MAX_SAFE_INTEGER).expect("largest exact size"),
+            (1 << 53) - 1
+        );
+        for value in [
+            f64::NAN,
+            f64::INFINITY,
+            -1.0,
+            1.5,
+            f64::MAX,
+            9_007_199_254_740_992.0,
+        ] {
             assert_eq!(
                 parse_size(value)
                     .expect_err(

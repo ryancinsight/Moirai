@@ -96,7 +96,6 @@ pub async fn write_request<S: AsyncWrite + Unpin>(
 pub async fn read_response<S: AsyncReadExt + Unpin>(
     stream: &mut S,
     is_head: bool,
-    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     max_response_bytes: usize,
 ) -> io::Result<Response> {
     let mut r = ResponseBuffer::new(stream, max_response_bytes);
