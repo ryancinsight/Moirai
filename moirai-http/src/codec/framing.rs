@@ -127,7 +127,10 @@ pub(super) fn framing(
     minor_version: u8,
 ) -> (Framing, bool) {
     if bodyless {
-        (Framing::None, true)
+        (
+            Framing::None,
+            !(transfer_encoding_present && minor_version == 0),
+        )
     } else if transfer_encoding_present {
         let reusable = chunked_final && !content_length_present && minor_version >= 1;
         if chunked_final {
@@ -209,6 +212,7 @@ mod tests {
     fn framing_follows_rfc_9112_precedence() {
         let cases = [
             ((true, true, true, true, Some(3), 1), (Framing::None, true)),
+            ((true, true, true, false, None, 0), (Framing::None, false)),
             (
                 (false, true, true, false, None, 1),
                 (Framing::Chunked, true),
