@@ -54,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `moirai-runtime`: `Moirai` implements `TaskManager` (`cancel_task`,
+  `task_status`, `wait_for_task`, `task_stats`), delegating to its executor,
+  and the prelude re-exports `TaskManager` (ADR 0084, recovered from the held
+  `rescue/moirai-moirai-618-task-lifecycle` branch, #791).
 - `moirai-core`: `TaskHandle<T>` implements `Future` with
   `Output = Option<Result<T, TaskError>>`, the value `join` returns. An async
   parent awaits its children instead of blocking its worker, so a parent on a
@@ -129,6 +133,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `moirai-executor`: shutdown, `shutdown_timeout`, and executor drop cancel
+  live async tasks at their poll boundaries before draining. A task parked on
+  an event that never fires, or one whose future stored no waker, used to
+  leave its handle unresolved after shutdown. The executor now retains each
+  handle-bearing future between polls, so a future that stores no waker is no
+  longer destroyed and reported `Cancelled` before anyone cancelled it.
+  `shutdown_timeout` runs that cancellation on its helper thread and counts
+  setup time against the caller's bound (ADR 0084, recovered from the held
+  `rescue/moirai-moirai-618-task-lifecycle` branch, #791).
+- `moirai-executor`: every task publishes its result before running
+  `wait_for_task` waiters, so a woken waiter can collect it; a waiter used to
+  run first and could not even `join` the handle. A panicking waiter no longer
+  replaces the result with `Cancelled`, and a future whose destructor panics,
+  after `Ready` or on cancellation, reports `TaskError::Panicked` instead of
+  `Cancelled` or an unresolved handle. A cancelled closure's captures are
+  dropped before cancellation is published; a capture destructor panic reports
+  `Panicked` (ADR 0084, #791).
 - `moirai-core`, `moirai-async`: dropping a `TaskHandle` or `AsyncHandle`
   that was polled releases its waker. The result cell used to keep it, and with
   it the awaiting task, until the producer completed, then woke it for nothing.
