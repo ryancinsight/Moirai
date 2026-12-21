@@ -70,11 +70,9 @@ impl ExecutorBuilder {
     /// Create a new executor builder with default settings
     pub fn new() -> Self {
         Self {
-            worker_threads: themis::CpuTopology::detect()
-                .map(|topology| topology.logical_processors())
-                .or_else(|| std::thread::available_parallelism().ok().map(|n| n.get()))
-                .unwrap_or(4)
-                .max(1),
+            // Derived once per process: a topology probe on every builder
+            // allocates the whole NUMA and cache description to read one number.
+            worker_threads: moirai_core::executor::logical_parallelism(),
             async_threads: 4,
             worker_placement: moirai_core::executor::WorkerPlacement::default(),
         }
@@ -98,15 +96,43 @@ impl ExecutorBuilder {
         self
     }
 
-    /// Build the hybrid executor
+    /// Build the hybrid executor.
+    ///
+    /// The typed form, [`try_build`](Self::try_build), reports the same
+    /// failures as an [`ExecutorError`](moirai_core::error::ExecutorError).
+    ///
+    /// # Errors
+    ///
+    /// As [`try_build`](Self::try_build), boxed.
     pub fn build(self) -> Result<HybridExecutor, Box<dyn std::error::Error>> {
-        let config = moirai_core::executor::ExecutorConfig {
+        self.try_build()
+            .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
+    }
+
+    /// Build the hybrid executor, reporting failure as a typed error.
+    ///
+    /// ```
+    /// use moirai_core::error::ExecutorError;
+    /// use moirai_executor::ExecutorBuilder;
+    ///
+    /// let executor = ExecutorBuilder::new().worker_threads(2).try_build()?;
+    /// assert_eq!(executor.config().worker_threads, 2);
+    /// # Ok::<(), ExecutorError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`ExecutorError`](moirai_core::error::ExecutorError) that
+    /// [`HybridExecutor::new`] reports, such as an invalid configuration, a
+    /// worker thread that failed to start, or a worker that could not be
+    /// pinned under [`WorkerPlacement::Pinned`](moirai_core::executor::WorkerPlacement::Pinned).
+    pub fn try_build(self) -> Result<HybridExecutor, moirai_core::error::ExecutorError> {
+        HybridExecutor::new(moirai_core::executor::ExecutorConfig {
             worker_threads: self.worker_threads,
             async_threads: self.async_threads,
             worker_placement: self.worker_placement,
             ..moirai_core::executor::ExecutorConfig::default()
-        };
-        HybridExecutor::new(config).map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
+        })
     }
 }
 
