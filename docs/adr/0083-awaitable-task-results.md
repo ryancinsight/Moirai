@@ -38,12 +38,20 @@ producer owns result publication. After a borrowed await consumes the result,
 ## Verification
 
 Co-located handle tests cover ready and detached results, wakeup, replacement,
-sender cancellation, dropped consumers, and poll-to-join handoff. The tests
-exercise the production `ResultCell`; Loom bounds the producer/removal race and
-removal followed by check-register-recheck to four preemptions. Caller-owned
-destructors remain outside that finite-progress claim.
-The implementation is delivered through
-[PR 646](https://github.com/ryancinsight/Moirai/pull/646).
+sender cancellation, failed and panicked results, cross-thread completion,
+dropped consumers, a consumed handle that stays finished, and poll-to-join
+handoff. They exercise the production `ResultCell`, whose own tests cover
+`take_waiter` (reentrant and panicking waiter destructors, a completion racing
+removal) and `register_owned`. The `moirai-async` loom model covers the
+producer/removal race and removal followed by check-register-recheck. Caller-
+owned destructors remain outside that finite-progress claim. `moirai`'s hybrid
+test has a one-worker parent await its child, a panicking child surface as
+`TaskError::Panicked`, and a dropped child still run.
+
+The work was first drafted in October as PR 646 and held; it was recovered onto
+main under #791 for 1.0.0-rc.2. The recovery keeps the change additive: the
+cell gains `take_waiter` and `register_owned`, and its waiter machine is
+compiled once per waiter type rather than once per result type.
 
 ## Overturning evidence
 
