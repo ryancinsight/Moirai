@@ -58,8 +58,8 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
     ///
     /// The future registers a completion waker with the task registry and
     /// returns `Pending`; `mark_completed`/`mark_cancelled` wake it exactly
-    /// (no polling loop and no thread-blocking sleep). A positive timeout owns
-    /// one PAL timer, which wakes the same task when its deadline expires.
+    /// (no polling loop and no thread-blocking sleep). A timeout owns one PAL
+    /// timer, which wakes the same task when its deadline expires.
     /// Completion is observed before the deadline on every poll, so a task
     /// already published as complete wins a simultaneous timeout observation.
     fn wait_for_task(
@@ -72,7 +72,12 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
 
         std::future::poll_fn(move |context| {
             match registry.completion(id.0) {
-                Some(true) => return std::task::Poll::Ready(Ok(())),
+                Some(true) => {
+                    // Drop the timer now so its sleeper exits instead of
+                    // running to the deadline while the wait is kept.
+                    timer = None;
+                    return std::task::Poll::Ready(Ok(()));
+                }
                 Some(false) => {}
                 None => {
                     return std::task::Poll::Ready(Err(ExecutorError::SpawnFailed(
@@ -101,6 +106,7 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
             // before taking the waker, so a completion that raced ahead of the
             // registration is visible here and must not be lost.
             if registry.is_completed(id.0) {
+                timer = None;
                 return std::task::Poll::Ready(Ok(()));
             }
 

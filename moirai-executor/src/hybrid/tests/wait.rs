@@ -203,7 +203,7 @@ fn wait_for_task_positive_timeout_wakes_and_reports_timeout() {
 }
 
 #[test]
-fn wait_for_task_completion_precedes_unexpired_timeout_and_drop_cancels_timer() {
+fn wait_for_task_completion_precedes_unexpired_timeout() {
     use std::future::Future;
     use std::sync::Arc;
     use std::task::{Context, Poll, Waker};

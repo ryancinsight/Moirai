@@ -10,7 +10,7 @@ therefore requires an independent timer notification.
 
 ## Decision
 
-Each timed task wait owns one PAL timer, constructed once and polled with the
+Each task wait with a timeout owns one PAL timer, constructed once and polled with the
 completion waiter. The PAL already sits below the executor, avoiding an executor
 dependency on the higher-level async crate. Timer failures become typed task
 errors. Untimed waits allocate no timer. Dropping the wait cancels its timer and
@@ -20,9 +20,10 @@ Completion visible at a poll wins a simultaneous timeout observation. A timeout
 ends only the wait; it does not cancel the task. A separate cancellation request
 controls task execution.
 
-The existing PAL sleeper uses a cancellation-aware condition variable. It
-rechecks the deadline after every wake, including spurious notifications, and
-exits promptly when cancelled. Waker destruction and notification happen after
+The existing PAL sleeper parks with `thread::park_timeout`, and cancellation or
+completion unparks it; lifecycle bits decide when it stops. It rechecks the
+deadline after every wake, including spurious ones, and exits promptly when
+cancelled. Waker destruction and notification happen after
 releasing internal mutexes. Completion also clears a borrowed timer's waker.
 
 ## Alternatives
@@ -38,15 +39,15 @@ change establishes deadline and cancellation correctness; it does not establish
 high-fan-out timer efficiency or parity with a shared timer driver.
 The sleeper thread starts only when a timed wait is first polled pending, so
 waits that complete before their first pending poll, and untimed waits, cost no
-thread. A shared PAL timer driver is tracked in the 1.0 roadmap.
+thread. A shared PAL timer driver is tracked as backlog item
+`MOI-PAL-TIMER-FANOUT-001`. A completed wait drops its timer at once, so its
+sleeper exits instead of running to the deadline.
 
 ## Verification
 
 Executor tests assert a positive deadline's wake and typed timeout, completion
 before expiry, and the existing zero and unknown-task outcomes. PAL tests retain
-real pending/wake/ready coverage and assert cancellation and waker release. The
-obsolete benchmark-source assertion requiring `std::thread::sleep` is removed;
-the runtime tests establish behavior independent of that implementation spelling.
+real pending/wake/ready coverage and assert cancellation and waker release.
 
 ## Overturning evidence
 
