@@ -112,3 +112,27 @@ fn transfer_encoding_with_content_length_is_not_pooled() {
     assert_eq!(response.body, b"abc");
     assert!(!response.keep_alive);
 }
+
+#[test]
+fn chunked_with_a_malformed_or_conflicting_content_length_is_not_pooled() {
+    for content_length in [
+        "Content-Length: abc",
+        "Content-Length: 1\r\nContent-Length: 2",
+    ] {
+        let wire = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n{content_length}\r\n\r\n3\r\nabc\r\n0\r\n\r\n"
+        );
+        let response = parse(wire.as_bytes());
+        assert_eq!(response.body, b"abc", "Transfer-Encoding frames the body");
+        assert!(!response.keep_alive, "{content_length}");
+    }
+}
+
+#[test]
+fn http_1_0_with_transfer_encoding_is_not_pooled() {
+    let response = parse(
+        b"HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+    );
+    assert_eq!(response.body, b"abc");
+    assert!(!response.keep_alive);
+}

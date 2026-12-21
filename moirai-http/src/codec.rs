@@ -172,11 +172,14 @@ pub async fn read_response<S: AsyncReadExt + Unpin>(
     let persistence = framing::persistence(values("connection"));
     // Bodyless per RFC 9112: HEAD, 1xx (here only 101), 204, 304.
     let bodyless = is_head || status == 204 || status == 304 || (100..200).contains(&status);
+    let content_length_present = values("content-length").next().is_some();
     let (framing, framing_reusable) = framing::framing(
         bodyless,
         transfer_encoding_present,
         chunked_final,
+        content_length_present,
         content_length,
+        minor_version,
     );
 
     // `drained` is true when no byte past this response was read ahead.

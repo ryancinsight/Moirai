@@ -115,17 +115,21 @@ pub(super) fn chunked_is_final<'h>(values: impl Iterator<Item = &'h str>) -> boo
 ///
 /// Returns the framing and whether the framing itself permits reuse. A
 /// `Transfer-Encoding` whose final coding is not `chunked`, or one sent
-/// together with `Content-Length`, ends the connection after this response.
+/// together with any `Content-Length` field (valid or not), ends the
+/// connection after this response; so does `Transfer-Encoding` on an
+/// HTTP/1.0 message (RFC 9112 §6.1).
 pub(super) fn framing(
     bodyless: bool,
     transfer_encoding_present: bool,
     chunked_final: bool,
+    content_length_present: bool,
     content_length: Option<usize>,
+    minor_version: u8,
 ) -> (Framing, bool) {
     if bodyless {
         (Framing::None, true)
     } else if transfer_encoding_present {
-        let reusable = chunked_final && content_length.is_none();
+        let reusable = chunked_final && !content_length_present && minor_version >= 1;
         if chunked_final {
             (Framing::Chunked, reusable)
         } else {
@@ -203,24 +207,45 @@ mod tests {
 
     #[test]
     fn framing_follows_rfc_9112_precedence() {
-        assert_eq!(framing(true, true, true, Some(3)), (Framing::None, true));
-        assert_eq!(framing(false, true, true, None), (Framing::Chunked, true));
-        assert_eq!(
-            framing(false, true, true, Some(3)),
-            (Framing::Chunked, false)
-        );
-        assert_eq!(
-            framing(false, true, false, Some(3)),
-            (Framing::UntilClose, false)
-        );
-        assert_eq!(
-            framing(false, false, false, Some(3)),
-            (Framing::Length(3), true)
-        );
-        assert_eq!(
-            framing(false, false, false, None),
-            (Framing::UntilClose, false)
-        );
+        let cases = [
+            ((true, true, true, true, Some(3), 1), (Framing::None, true)),
+            (
+                (false, true, true, false, None, 1),
+                (Framing::Chunked, true),
+            ),
+            (
+                (false, true, true, true, Some(3), 1),
+                (Framing::Chunked, false),
+            ),
+            // A malformed Content-Length beside Transfer-Encoding still blocks reuse.
+            (
+                (false, true, true, true, None, 1),
+                (Framing::Chunked, false),
+            ),
+            // Transfer-Encoding on HTTP/1.0 is faulty framing (RFC 9112 §6.1).
+            (
+                (false, true, true, false, None, 0),
+                (Framing::Chunked, false),
+            ),
+            (
+                (false, true, false, true, Some(3), 1),
+                (Framing::UntilClose, false),
+            ),
+            (
+                (false, false, false, true, Some(3), 1),
+                (Framing::Length(3), true),
+            ),
+            (
+                (false, false, false, false, None, 1),
+                (Framing::UntilClose, false),
+            ),
+        ];
+        for ((bodyless, te, chunked, cl_present, cl, minor), expected) in cases {
+            assert_eq!(
+                framing(bodyless, te, chunked, cl_present, cl, minor),
+                expected
+            );
+        }
     }
 
     #[test]
