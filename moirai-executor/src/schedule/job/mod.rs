@@ -152,8 +152,10 @@ impl InlineJob {
 
     fn new_with<F: Send>(task: F, vtable: &'static JobVTable) -> Self {
         // Checked in release too: UB-critical precondition if `F` exceeds
-        // storage. Both operands are const so this folds away when `F` fits;
-        // a `const` assert cannot be used because both branches instantiate.
+        // storage. Both operands are const so this folds away when `F` fits.
+        // It stays a runtime assert: callers branch on `if const`, but
+        // skipping the untaken branch is a compiler optimisation, not a
+        // language guarantee, so a `const` assert could still fire there.
         assert!(inline_job_fits::<F>());
         let mut job = Self {
             storage: InlineJobStorage::new(),
