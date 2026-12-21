@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **#799**: Made `ChannelMerger` honor `FusableChannel::is_closed` with a
+  post-close drain pass, added non-blocking `ChannelMerger::try_next -> TryNext`,
+  implemented `FusedIterator`, separated `MergeStrategy::Priority` (always
+  preempts from index 0 with `recv_batch(1)`) from `FirstAvailable` (rotating
+  `recv_batch(64)`), added defaulted `FusableChannel::pending_len` so
+  `SplitStrategy::LoadBalanced` accounts for queued depth, and avoided the
+  final clone in `SplitStrategy::Broadcast`.
 - **#798**: Dispatched `MoiraiIterator::filter`, `ExecutionContext::execute_reduce`,
   and `MoiraiIterator::reduce_parallel` through `ParallelContext` and
   `HybridContext` using chunked index-ordered `owned_chunks` execution (preserving
