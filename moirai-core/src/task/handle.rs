@@ -156,8 +156,11 @@ impl<T> TaskResultSlot<T> {
 const DIAGNOSTIC_READY_VALUE: usize = 42;
 
 /// Diagnostic-only ready result-slot take path for benchmark attribution.
+///
+/// This and the other `diagnostic_result_slot_*` probes exist only with the
+/// `result-diagnostics` feature, which is unstable: not covered by semver and
+/// open to change in any release.
 #[cfg(all(feature = "std", feature = "result-diagnostics"))]
-#[doc(hidden)]
 pub fn diagnostic_result_slot_ready_take() -> usize {
     let slot = TaskResultSlot::new();
     slot.complete(Ok(DIAGNOSTIC_READY_VALUE));
@@ -169,7 +172,6 @@ pub fn diagnostic_result_slot_ready_take() -> usize {
 
 /// Diagnostic-only pending spin miss path for benchmark attribution.
 #[cfg(all(feature = "std", feature = "result-diagnostics"))]
-#[doc(hidden)]
 pub fn diagnostic_result_slot_spin_miss() -> usize {
     let slot = TaskResultSlot::<usize>::new();
     let mut misses = 0usize;
@@ -184,7 +186,6 @@ pub fn diagnostic_result_slot_spin_miss() -> usize {
 
 /// Diagnostic-only waiter registration path for benchmark attribution.
 #[cfg(all(feature = "std", feature = "result-diagnostics"))]
-#[doc(hidden)]
 pub fn diagnostic_result_slot_register_waiter() -> usize {
     let slot = TaskResultSlot::<usize>::new();
     // SAFETY: `slot` is local, so this call is its only consumer.
@@ -194,7 +195,6 @@ pub fn diagnostic_result_slot_register_waiter() -> usize {
 
 /// Diagnostic-only waiting-result completion path for benchmark attribution.
 #[cfg(all(feature = "std", feature = "result-diagnostics"))]
-#[doc(hidden)]
 pub fn diagnostic_result_slot_complete_waiting() -> usize {
     let slot = TaskResultSlot::new();
     // SAFETY: `slot` is local, so this call is its only consumer.

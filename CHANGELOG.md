@@ -78,6 +78,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `registry-diagnostics` and `result-diagnostics` benchmark probes are no
+  longer `#[doc(hidden)]`. They are documented, like the
+  `scheduler-diagnostics` probes, as unstable feature-gated hooks outside
+  semver.
 - **#914** `moirai-executor`: a scope whose scheduler starts shutting down
   after the body ran now runs the refused jobs on the calling thread, as it
   already did for a full admission queue. It used to drop them and report

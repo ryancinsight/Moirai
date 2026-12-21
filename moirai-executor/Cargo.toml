@@ -39,6 +39,7 @@ loom = { workspace = true }
 [features]
 default = ["metrics", "mnemosyne"]
 metrics = ["moirai-core/metrics"]
+# Unstable benchmark-attribution probes; not covered by semver.
 registry-diagnostics = []
 scheduler-diagnostics = []
 mnemosyne = ["dep:mnemosyne"]
