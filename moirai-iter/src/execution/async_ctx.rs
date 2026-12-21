@@ -3,7 +3,7 @@
 use super::base::ExecutionBase;
 use super::error::ExecutionError;
 use super::hybrid::owned_chunks;
-use moirai_core::error::ExecutorError;
+use moirai_core::error::{ExecutorError, TaskError};
 use moirai_executor::schedule::BlockingTask;
 use std::sync::Mutex;
 
@@ -50,10 +50,11 @@ impl AsyncContext {
     /// The items are split into batches of `batch_size`. When there is more
     /// than one batch and `max_concurrent` allows more than one, the batches
     /// run on the global executor's blocking lane, at most `max_concurrent`
-    /// at a time (and no more than the lane has threads), so a closure that
-    /// blocks on I/O never occupies a compute worker and several can wait at
-    /// once. A single batch, or `max_concurrent == 1`, runs on the caller.
-    /// A shutting-down executor runs the batches on the caller in order.
+    /// at a time and no more than the lane's one thread per worker, so a
+    /// closure that blocks on I/O never occupies a compute worker and several
+    /// can wait at once. The caller drains whatever batches are left when the
+    /// lanes finish, which is all of them when the executor is shutting down.
+    /// A single batch, or `max_concurrent == 1`, runs on the caller.
     ///
     /// # Panics
     ///
@@ -96,8 +97,8 @@ impl AsyncContext {
 /// lanes, returning results in input order.
 ///
 /// Each lane pulls the next unclaimed batch until none are left, so a slow
-/// batch delays only its own lane. Results land in one slot per
-/// batch and are joined in batch order afterwards.
+/// batch delays only its own lane. Results land in one slot per batch and are
+/// joined in batch order afterwards.
 fn map_batches_on_blocking_lane<T, R, F>(
     items: Vec<T>,
     batch_size: usize,
@@ -132,30 +133,48 @@ where
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(mapped);
         }
     };
-
-    let scheduled = moirai_executor::global().scope::<BlockingTask, _>(|scope| {
-        for _ in 0..lanes {
-            scope.spawn(|_| lane())?;
-        }
-        Ok(())
-    });
-    match scheduled {
-        Ok(()) => {}
-        // The executor refuses a shutting-down scope before its body runs, so
-        // no batch was claimed and the caller can drain them all.
-        Err(ExecutorError::ShuttingDown) => lane(),
-        Err(error) => panic!("AsyncContext::execute_iter: a mapped batch failed ({error})"),
-    }
+    run_lanes(lanes, &lane);
 
     let mut output = Vec::with_capacity(item_count);
     for slot in results {
         output.extend(
             slot.into_inner()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .expect("invariant: a completed scope mapped every batch"),
+                .expect("invariant: every batch was mapped by a lane or the caller"),
         );
     }
     output
+}
+
+/// Run `lane` on up to `lanes` blocking-lane jobs, then once on the caller.
+///
+/// Non-generic, so the scheduling code exists once whatever the item types.
+/// The caller's final run drains whatever the executor did not: everything
+/// when it refused the scope before the body ran, or the rest when it stopped
+/// scheduling partway (for example, failing to start the blocking lane). It
+/// returns at once when the lanes already took every batch.
+///
+/// # Panics
+///
+/// Panics if a lane panicked, after every other batch has run.
+fn run_lanes(lanes: usize, lane: &(dyn Fn() + Sync)) {
+    // The blocking lane has one thread per worker; jobs past that would only
+    // find the batches gone.
+    let executor = moirai_executor::global();
+    let lanes = lanes.min(executor.config().worker_threads.max(1));
+    let scheduled = executor.scope::<BlockingTask, _>(|scope| {
+        for _ in 0..lanes {
+            scope.spawn(move |_| lane())?;
+        }
+        Ok(())
+    });
+    lane();
+    // Lanes are interchangeable, so a job that never ran (shutdown, a lane
+    // that failed to start) left nothing undone once the caller drained the
+    // rest. Only a panicking batch leaves a hole.
+    if let Err(error @ ExecutorError::SpawnFailed(TaskError::Panicked)) = scheduled {
+        panic!("AsyncContext::execute_iter: a mapped batch panicked ({error})");
+    }
 }
 
 impl ExecutionBase for AsyncContext {
