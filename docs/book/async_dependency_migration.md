@@ -20,10 +20,10 @@ subscription with `try_recv` and check `dropped_events` when complete capture
 matters. Only one reader may hold a subscription at a time. When the queue
 fills the driver drops the new observation and continues waking timers.
 
-The default `tracing-compat` feature also emits to existing tracing subscribers.
-If the dependency disables default features, explicitly enable `tracing-compat`
-where those diagnostics matter. The QUIC load probe recognizes the
-`moirai_async::timer::driver` target and the `lateness_ns` field.
+The driver is `moirai-pal`'s native timer service, shared by PAL and async
+timers, and it also emits to existing tracing subscribers whatever
+`moirai-async`'s `tracing-compat` feature is set to. The QUIC load probe
+recognizes the `moirai_pal::timer::driver` target and the `lateness_ns` field.
 
 ## Atlas adoption order
 

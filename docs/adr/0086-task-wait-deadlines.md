@@ -20,11 +20,14 @@ Completion visible at a poll wins a simultaneous timeout observation. A timeout
 ends only the wait; it does not cancel the task. A separate cancellation request
 controls task execution.
 
-The existing PAL sleeper parks with `thread::park_timeout`, and cancellation or
-completion unparks it; lifecycle bits decide when it stops. It rechecks the
-deadline after every wake, including spurious ones, and exits promptly when
-cancelled. Waker destruction and notification happen after
-releasing internal mutexes. Completion also clears a borrowed timer's waker.
+A timed wait registers one entry on the PAL's shared timer driver: one
+process-wide deadline heap served by a single worker thread (backlog item
+`MOI-PAL-TIMER-FANOUT-001`). The worker sleeps until the earliest deadline,
+and a new entry wakes it only when it becomes that earliest deadline.
+Cancelling an entry releases its waker before the drop returns, unless the
+worker is already firing it, in which case the worker wakes and drops it once.
+Waker destruction and notification happen after releasing internal mutexes.
+Completion also clears a borrowed timer's waker.
 
 ## Alternatives
 
@@ -34,14 +37,12 @@ timer's heap implementation creates two owners of the same protocol.
 
 ## Consequences
 
-The current PAL provider retains one sleeper thread per pending timer. This
-change establishes deadline and cancellation correctness; it does not establish
-high-fan-out timer efficiency or parity with a shared timer driver.
-The sleeper thread starts only when a timed wait is first polled pending, so
-waits that complete before their first pending poll, and untimed waits, cost no
-thread. A shared PAL timer driver is tracked as backlog item
-`MOI-PAL-TIMER-FANOUT-001`. A completed wait drops its timer at once, so its
-sleeper exits instead of running to the deadline.
+Every pending timed wait shares the one driver thread, so timed waits add no
+thread per wait. The worker starts on the first pending poll of any PAL timer;
+waits that complete before their first pending poll, and untimed waits,
+register nothing. A completed wait drops its timer at once, so its heap entry
+is cancelled instead of staying until the deadline, and cancelled entries are
+compacted before their deadlines.
 
 ## Verification
 

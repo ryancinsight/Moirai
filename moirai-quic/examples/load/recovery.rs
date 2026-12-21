@@ -164,7 +164,7 @@ fn selected(target: &str) -> bool {
         target,
         "quinn_proto::connection"
             | "quinn_proto::connection::streams::state"
-            | "moirai_async::timer::driver"
+            | "moirai_pal::timer::driver"
     ) || target == engine::TARGET
         || target.starts_with("quic_load::load")
 }
@@ -228,7 +228,7 @@ impl<S: Subscriber> Layer<S> for Recovery {
         let mut fields = Fields::default();
         event.record(&mut fields);
         let protocol = target.starts_with("quinn_proto::connection");
-        let timer = target == "moirai_async::timer::driver"
+        let timer = target == "moirai_pal::timer::driver"
             && fields.message == "timer driver wakes registration";
         let phase = target.starts_with("quic_load::load") && fields.message == "load probe phase";
         if !protocol && !timer && !phase {
@@ -316,8 +316,8 @@ mod tests {
             tracing::trace!(target: "quinn_proto::connection", in_flight = 12_000_u64, count = 2_u32, space = ?"Handshake", "PTO fired");
             tracing::trace!(target: "quinn_proto::connection", in_flight = 2_400_u64, count = 0_u32, space = ?"Data", "PTO fired");
             // 2^4+1 and 2^5-1 distinguish sum from maximum at binary boundaries.
-            tracing::trace!(target: "moirai_async::timer::driver", lateness_ns = 17_u128, "timer driver wakes registration");
-            tracing::trace!(target: "moirai_async::timer::driver", lateness_ns = 31_u128, "timer driver wakes registration");
+            tracing::trace!(target: "moirai_pal::timer::driver", lateness_ns = 17_u128, "timer driver wakes registration");
+            tracing::trace!(target: "moirai_pal::timer::driver", lateness_ns = 31_u128, "timer driver wakes registration");
             tracing::trace!(target: "quinn_proto::connection::streams::state", "DATA_BLOCKED");
             tracing::trace!(target: "quinn_proto::connection::streams::state", "STREAM_DATA_BLOCKED");
             tracing::trace!(target: "quinn_proto::connection", "established");
@@ -357,7 +357,7 @@ mod tests {
         {
             let _act = tracing::info_span!("act").entered();
             tracing::trace!(target: "quinn_proto::connection", "blocked by pacing");
-            tracing::trace!(target: "moirai_async::timer::driver", lateness_ns = 31_u128, "timer driver wakes registration");
+            tracing::trace!(target: "moirai_pal::timer::driver", lateness_ns = 31_u128, "timer driver wakes registration");
         }
         let _assert = tracing::info_span!("assert").entered();
         assert_eq!(recovery.snapshot("test").counts, Counts::default());

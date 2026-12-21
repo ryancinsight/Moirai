@@ -82,7 +82,9 @@ fn timer_wheel_cancellation_is_real_and_lazy() {
 #[test]
 fn pal_timer_future_waits_until_deadline() {
     let timer = read_benchmark("../moirai-pal/src/timer.rs");
+    let driver = read_benchmark("../moirai-pal/src/timer/driver.rs");
     let timer_tests = read_benchmark("../moirai-pal/src/timer/tests.rs");
+    let async_timer = read_benchmark("../moirai-async/src/timer.rs");
     let audit = read_benchmark("../docs/rayon_tokio_gap_audit.md");
 
     for required in [
@@ -108,10 +110,46 @@ fn pal_timer_future_waits_until_deadline() {
         "Poll::Ready(Ok(()))",
         "pal_timer_zero_duration_completes_immediately",
         "sleep(Duration::ZERO)",
+        "pal_timer_pending_fanout_starts_one_driver_worker",
+        "assert_eq!(super::driver::workers_started(), 1);",
+        "pal_timer_spawn_failure_preserves_error_and_releases_the_waker",
     ] {
         assert!(
             timer_tests.contains(required),
             "PAL timer tests must retain deadline behavior {required}"
+        );
+    }
+
+    // Pending timers share one lazily, fallibly started driver worker with
+    // compaction of cancelled entries; no future spawns a thread per timer.
+    for required in [
+        "static DRIVER: OnceLock<TimerDriver>",
+        "fn ensure_worker(",
+        "spawn(self)?;",
+        "fn compact(&mut self)",
+        "if state.dead > state.timers.len() / 2",
+    ] {
+        assert!(
+            driver.contains(required),
+            "PAL timer driver must retain shared-worker contract {required}"
+        );
+    }
+    for prohibited in ["spawn_sleeper", "park_timeout", "thread::Builder"] {
+        assert!(
+            !timer.contains(prohibited),
+            "PAL timer future must not reintroduce per-timer worker {prohibited}"
+        );
+    }
+
+    // The async layer reuses the PAL driver instead of owning a second one.
+    assert!(
+        async_timer.contains("use moirai_pal::timer::Timer;"),
+        "async Delay must be built on the PAL timer"
+    );
+    for prohibited in ["struct TimerDriver", "fn timer_driver(", "BinaryHeap<ScheduledTimer>"] {
+        assert!(
+            !async_timer.contains(prohibited),
+            "async timers must not keep a second timer driver {prohibited}"
         );
     }
 

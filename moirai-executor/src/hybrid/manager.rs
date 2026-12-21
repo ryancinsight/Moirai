@@ -67,8 +67,9 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
         std::future::poll_fn(move |context| {
             match registry.completion(id.0) {
                 Some(true) => {
-                    // Drop the timer now so its sleeper exits instead of
-                    // running to the deadline while the wait is kept.
+                    // Drop the timer now so its driver entry is cancelled
+                    // instead of staying until the deadline while the wait
+                    // is kept.
                     timer = None;
                     return std::task::Poll::Ready(Ok(()));
                 }

@@ -1,126 +1,100 @@
 use std::time::Instant;
 
-use super::super::{SleeperEvent, TimerState, sleep};
+#[cfg(loom)]
+use super::super::driver::TimerDriver;
 use super::*;
 
-const SLEEPER_DEADLINE: Duration = Duration::from_secs(60);
-const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(not(loom))]
+const PENDING_DEADLINE: Duration = Duration::from_secs(60);
 
-fn receive_until(receiver: &std::sync::mpsc::Receiver<SleeperEvent>, expected: SleeperEvent) {
-    loop {
-        let event = receiver
-            .recv_timeout(EVENT_TIMEOUT)
-            .expect("sleeper must publish the expected event");
-        if event == expected {
-            return;
-        }
-        assert_eq!(
-            event,
-            SleeperEvent::Waiting,
-            "only a spurious wake may precede the expected event"
-        );
-    }
+/// Polls `timer` once on the process-wide driver with `waker`.
+#[cfg(not(loom))]
+fn poll_pending(timer: &mut std::pin::Pin<Box<Timer>>, waker: &std::task::Waker) {
+    let mut context = Context::from_waker(waker);
+    assert!(matches!(timer.as_mut().poll(&mut context), Poll::Pending));
 }
 
-fn observe_sleeper(state: &TimerState) -> std::sync::mpsc::Receiver<SleeperEvent> {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(8);
-    state
-        .observe_sleeper_with(sender)
-        .expect("invariant: each timer test installs one sleeper observer");
-    receiver
-}
-
+#[cfg(not(loom))]
 #[test]
 fn pal_timer_cancellation_before_wait_releases_the_waker() {
-    let timer = sleep(SLEEPER_DEADLINE);
-    let deadline = timer.deadline;
-    let state = Arc::clone(&timer.state);
-    let events = observe_sleeper(&state);
-    let probe = Arc::new(CallbackProbe::new(Arc::clone(&state)));
+    // Cancelling an entry the worker has not reached yet hands the waker
+    // back to the owner, who drops it outside every lock.
+    let driver = owned_driver();
+    let probe = Arc::new(CallbackProbe::observing(driver));
     let task_waker = callback_waker(&probe);
-
-    state.register_waker(&task_waker);
-    assert!(registered_waker_matches(&state, &task_waker));
+    let entry = TimerEntry::schedule(driver, Instant::now() + PENDING_DEADLINE, &task_waker);
+    probe.observe_registration(entry.registration_arc());
     drop(task_waker);
-    drop(timer);
     assert_eq!(Arc::strong_count(&probe), 2);
 
-    state
-        .spawn_sleeper(deadline)
-        .expect("real sleeper must spawn after pre-cancellation");
-    receive_until(&events, SleeperEvent::Exited);
+    let released = entry
+        .cancel()
+        .expect("an unfired entry still holds its waker");
+    drop(released);
+
     assert_eq!(Arc::strong_count(&probe), 1);
+    assert_eq!(probe.counts().wakes, 0);
     assert_eq!(probe.counts().drops, 2);
+    assert_eq!(driver.scheduled_len(), 0);
 }
 
+#[cfg(not(loom))]
 #[test]
-fn pal_timer_drop_during_wait_is_nonblocking() {
-    let mut timer = Box::pin(sleep(SLEEPER_DEADLINE));
-    let state = Arc::clone(&timer.state);
-    let events = observe_sleeper(&state);
-    let probe = Arc::new(CallbackProbe::new(Arc::clone(&state)));
+fn pal_timer_drop_during_wait_releases_the_waker_promptly() {
+    let mut timer = Box::pin(sleep(PENDING_DEADLINE));
+    let probe = Arc::new(CallbackProbe::new());
     let task_waker = callback_waker(&probe);
-    let mut context = Context::from_waker(&task_waker);
-
-    assert!(matches!(timer.as_mut().poll(&mut context), Poll::Pending));
-    receive_until(&events, SleeperEvent::Waiting);
+    poll_pending(&mut timer, &task_waker);
+    probe.observe_registration(
+        timer
+            .entry
+            .as_ref()
+            .expect("pending timer is scheduled")
+            .registration_arc(),
+    );
     drop(task_waker);
     assert_eq!(Arc::strong_count(&probe), 2);
 
-    let registry = state
-        .waker
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let (dropped_tx, dropped_rx) = std::sync::mpsc::sync_channel(0);
-    let dropper = std::thread::spawn(move || {
-        drop(timer);
-        dropped_tx
-            .send(())
-            .expect("drop observer must remain connected");
-    });
-    dropped_rx
-        .recv_timeout(EVENT_TIMEOUT)
-        .expect("timer drop must not wait for the waker registry");
-    drop(registry);
-    dropper.join().expect("timer drop thread must exit");
-    receive_until(&events, SleeperEvent::Exited);
-    assert_eq!(Arc::strong_count(&probe), 1);
-}
-
-#[test]
-fn pal_timer_spurious_unpark_reparks_the_sleeper() {
-    let mut timer = Box::pin(sleep(SLEEPER_DEADLINE));
-    let state = Arc::clone(&timer.state);
-    let events = observe_sleeper(&state);
-    let mut context = Context::from_waker(std::task::Waker::noop());
-
-    assert!(matches!(timer.as_mut().poll(&mut context), Poll::Pending));
-    receive_until(&events, SleeperEvent::Waiting);
-    state
-        .sleeper_thread
-        .get()
-        .expect("invariant: waiting follows sleeper publication")
-        .unpark();
-    receive_until(&events, SleeperEvent::Waiting);
-    assert!(!state.is_completed());
-
+    // The waker is gone when `drop` returns: no worker hand-off remains.
     drop(timer);
-    receive_until(&events, SleeperEvent::Exited);
+
+    assert_eq!(Arc::strong_count(&probe), 1);
+    assert_eq!(probe.counts().wakes, 0);
 }
 
+#[cfg(not(loom))]
+#[test]
+fn pal_timer_spurious_driver_wakeups_do_not_fire_early() {
+    let driver = owned_driver();
+    let worker = std::thread::spawn(move || driver.run());
+    let entry = TimerEntry::schedule(
+        driver,
+        Instant::now() + PENDING_DEADLINE,
+        std::task::Waker::noop(),
+    );
+
+    for _ in 0..16 {
+        driver.notify_driver();
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(
+        entry.replace_waker(std::task::Waker::noop()),
+        WakerSlot::Registered,
+        "a notification without an elapsed deadline must not fire the timer"
+    );
+
+    driver.close();
+    worker.join().expect("test-owned timer worker must exit");
+    assert!(entry.cancel().is_some());
+}
+
+#[cfg(not(loom))]
 #[test]
 fn pal_timer_repeated_ready_polls_release_the_waker() {
-    let mut timer = Box::pin(sleep(SLEEPER_DEADLINE));
-    let state = Arc::clone(&timer.state);
-    let events = observe_sleeper(&state);
-    let probe = Arc::new(CallbackProbe::new(Arc::clone(&state)));
+    let mut timer = Box::pin(sleep(PENDING_DEADLINE));
+    let probe = Arc::new(CallbackProbe::new());
     let task_waker = callback_waker(&probe);
-
-    {
-        let mut context = Context::from_waker(&task_waker);
-        assert!(matches!(timer.as_mut().poll(&mut context), Poll::Pending));
-    }
-    receive_until(&events, SleeperEvent::Waiting);
+    poll_pending(&mut timer, &task_waker);
     drop(task_waker);
     assert_eq!(Arc::strong_count(&probe), 2);
 
@@ -132,59 +106,148 @@ fn pal_timer_repeated_ready_polls_release_the_waker() {
             Poll::Ready(Ok(()))
         ));
     }
-    receive_until(&events, SleeperEvent::Exited);
+    assert!(timer.entry.is_none());
     assert_eq!(Arc::strong_count(&probe), 1);
-    assert_eq!(registered_waker_count(&state), 0);
+}
+
+#[cfg(not(loom))]
+#[test]
+fn pal_timer_cancellation_racing_the_worker_wakes_at_most_once() {
+    // Real-thread companion of the loom model below: drop timers whose
+    // deadlines fall due while the shared worker fires them.
+    for round in 0..64_u64 {
+        let probe = Arc::new(CallbackProbe::new());
+        let task_waker = callback_waker(&probe);
+        let mut timer = Box::pin(sleep(Duration::from_micros(round % 8 * 50 + 1)));
+        let mut context = Context::from_waker(&task_waker);
+        if timer.as_mut().poll(&mut context).is_pending() {
+            std::thread::sleep(Duration::from_micros(round % 5 * 40));
+        }
+        drop(task_waker);
+        drop(timer);
+        assert!(probe.counts().wakes <= 1);
+        assert_eq!(
+            Arc::strong_count(&probe),
+            1,
+            "round {round} retained the waker"
+        );
+    }
+}
+
+/// Counts wakes; optionally closes a model driver from inside the wake, so
+/// the worker can exit only if it was actually woken to fire.
+#[cfg(loom)]
+struct ModelWake {
+    wakes: std::sync::atomic::AtomicUsize,
+    close: Option<Arc<TimerDriver>>,
+}
+
+#[cfg(loom)]
+impl std::task::Wake for ModelWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.wakes.fetch_add(1, Ordering::Relaxed);
+        if let Some(driver) = &self.close {
+            driver.close();
+        }
+    }
+}
+
+#[cfg(loom)]
+fn model_waker(close: Option<Arc<TimerDriver>>) -> (Arc<ModelWake>, std::task::Waker) {
+    let wake = Arc::new(ModelWake {
+        wakes: std::sync::atomic::AtomicUsize::new(0),
+        close,
+    });
+    let waker = std::task::Waker::from(Arc::clone(&wake));
+    (wake, waker)
 }
 
 #[cfg(loom)]
 #[test]
 fn loom_timer_cancellation_publication_has_no_lost_wakeup() {
+    // Owner cancellation races the worker firing an elapsed entry: the waker
+    // is handed off exactly once (woken by the worker or returned to the
+    // owner), never retained, and the heap accounting returns to empty.
     let mut model = loom::model::Builder::new();
-    model.preemption_bound = Some(4);
+    model.preemption_bound = Some(3);
     model.check(|| {
-        let state = Arc::new(TimerState::new());
-        state.register_waker(std::task::Waker::noop());
-        let worker_state = Arc::clone(&state);
-        let deadline = Instant::now()
-            .checked_add(SLEEPER_DEADLINE)
-            .expect("invariant: one minute fits in the platform instant range");
-        let worker = loom::thread::spawn(move || worker_state.run_sleeper(deadline));
+        let driver = Arc::new(TimerDriver::new());
+        let worker_driver = Arc::clone(&driver);
+        let worker = loom::thread::spawn(move || worker_driver.run());
+        let (wake, waker) = model_waker(None);
+        let registration = TimerRegistration::new(waker);
 
-        state.cancel();
-        worker
-            .join()
-            .expect("timer worker must observe cancellation");
+        driver.schedule(Instant::now(), Arc::clone(&registration));
+        let returned = driver.cancel(&registration);
+        let returned_count = usize::from(returned.is_some());
+        drop(returned);
+        driver.close();
+        worker.join().expect("model timer worker must exit");
 
-        assert_eq!(
-            super::super::lifecycle(state.status.load(loom::sync::atomic::Ordering::Acquire)),
-            super::super::TIMER_CANCELLED
-        );
-        assert_eq!(registered_waker_count(&state), 0);
+        assert_eq!(wake.wakes.load(Ordering::Relaxed) + returned_count, 1);
+        assert!(!registration.holds_waker());
+        assert_eq!(driver.scheduled_len(), 0);
+        assert_eq!(driver.dead_len(), 0);
+    });
+}
+
+#[cfg(loom)]
+#[test]
+fn loom_timer_schedule_wakes_an_idle_worker() {
+    // The worker may be waiting on an empty heap when an elapsed entry is
+    // scheduled. Only the firing wake closes the driver, so a lost
+    // scheduling notification leaves the worker waiting forever, which
+    // loom reports as a deadlock.
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = Some(3);
+    model.check(|| {
+        let driver = Arc::new(TimerDriver::new());
+        let worker_driver = Arc::clone(&driver);
+        let worker = loom::thread::spawn(move || worker_driver.run());
+        let (wake, waker) = model_waker(Some(Arc::clone(&driver)));
+        let registration = TimerRegistration::new(waker);
+
+        driver.schedule(Instant::now(), Arc::clone(&registration));
+        worker.join().expect("model timer worker must exit");
+
+        assert_eq!(wake.wakes.load(Ordering::Relaxed), 1);
+        assert!(!registration.holds_waker());
+        assert_eq!(driver.scheduled_len(), 0);
     });
 }
 
 #[cfg(loom)]
 #[test]
 fn loom_timer_completion_and_registration_release_the_waker() {
+    // A poll replacing the waker races the worker firing the entry: either
+    // the poll observes completion, or the replacement waker is the one the
+    // worker wakes. No waker is lost or left behind.
     let mut model = loom::model::Builder::new();
     model.preemption_bound = Some(4);
     model.check(|| {
-        let state = Arc::new(TimerState::new());
-        let registering = Arc::clone(&state);
-        let completing = Arc::clone(&state);
-        let register = loom::thread::spawn(move || {
-            registering.register_waker(std::task::Waker::noop());
-            if registering.is_completed() {
-                registering.clear_waker();
-            }
-        });
-        let complete = loom::thread::spawn(move || completing.complete());
+        let (first, first_waker) = model_waker(None);
+        let (second, second_waker) = model_waker(None);
+        let registration = TimerRegistration::new(first_waker);
+        let registering = Arc::clone(&registration);
+        let firing = Arc::clone(&registration);
+        let register = loom::thread::spawn(move || registering.replace_waker(&second_waker));
+        let fire = loom::thread::spawn(move || firing.wake());
 
-        register.join().expect("registration must finish");
-        complete.join().expect("completion must finish");
+        let slot = register.join().expect("registration must finish");
+        fire.join().expect("completion must finish");
 
-        assert!(state.is_completed());
-        assert_eq!(registered_waker_count(&state), 0);
+        let first_wakes = first.wakes.load(Ordering::Relaxed);
+        let second_wakes = second.wakes.load(Ordering::Relaxed);
+        assert_eq!(first_wakes + second_wakes, 1);
+        if slot == WakerSlot::Registered {
+            assert_eq!(second_wakes, 1);
+        } else {
+            assert_eq!(first_wakes, 1);
+        }
+        assert!(!registration.holds_waker());
     });
 }

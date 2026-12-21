@@ -1,91 +1,67 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use crate::timer::clamped_deadline;
-use crate::timer::driver::timer_driver;
-use crate::timer::registration::{TimerRegistration, WakerSlot};
+use moirai_pal::timer::Timer;
 
 /// A future that completes after a specified duration
+///
+/// A thin adapter over [`moirai_pal::timer::Timer`]: every delay is an entry
+/// in the PAL's process-wide timer driver, which one worker thread serves.
 pub struct Delay {
-    deadline: Instant,
-    registration: Option<Arc<TimerRegistration>>,
+    timer: Timer,
 }
 
 impl Delay {
     /// Create a new delay that will complete after the specified duration
     pub fn new(duration: Duration) -> Self {
         Self {
-            deadline: clamped_deadline(Instant::now(), duration),
-            registration: None,
+            timer: Timer::new(duration),
         }
     }
 
     /// Create a delay that completes at a specific instant
     pub fn until(deadline: Instant) -> Self {
         Self {
-            deadline,
-            registration: None,
+            timer: Timer::until(deadline),
         }
     }
 
     /// Get the deadline for this delay
     pub fn deadline(&self) -> Instant {
-        self.deadline
+        self.timer.deadline()
     }
 
     /// Reset the delay to a new duration from now
+    ///
+    /// A registered waker is woken so the awaiting task re-polls against the
+    /// new deadline.
     pub fn reset(&mut self, duration: Duration) {
-        self.deadline = clamped_deadline(Instant::now(), duration);
-        if let Some(registration) = self.registration.take()
-            && let Some(waker) = timer_driver().cancel(&registration)
-        {
-            waker.wake();
-        }
+        self.timer.reset(duration);
     }
 }
 
 impl Future for Delay {
     type Output = ();
 
+    /// # Panics
+    ///
+    /// Panics if the process-wide timer driver's worker thread cannot be
+    /// started; `Delay` has no error channel. [`moirai_pal::timer::Timer`]
+    /// reports the same failure as an `io::Error`.
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if Instant::now() >= self.deadline {
-            if let Some(registration) = self.registration.take() {
-                drop(timer_driver().cancel(&registration));
-            }
-            Poll::Ready(())
-        } else {
-            match &self.registration {
-                Some(registration) => {
-                    if matches!(registration.replace_waker(cx.waker()), WakerSlot::Consumed) {
-                        self.registration = None;
-                        return Poll::Ready(());
-                    }
-                }
-                None => {
-                    let registration = TimerRegistration::new(cx.waker().clone());
-                    timer_driver().schedule(self.deadline, Arc::clone(&registration));
-                    self.registration = Some(registration);
-                }
-            }
-            Poll::Pending
-        }
-    }
-}
-
-impl Drop for Delay {
-    fn drop(&mut self) {
-        if let Some(registration) = self.registration.take() {
-            drop(timer_driver().cancel(&registration));
+        match Pin::new(&mut self.timer).poll(cx) {
+            Poll::Ready(Ok(())) => Poll::Ready(()),
+            Poll::Ready(Err(error)) => panic!("failed to start Moirai timer driver: {error}"),
+            Poll::Pending => Poll::Pending,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Delay, TimerRegistration};
+    use super::Delay;
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::Arc;
@@ -142,19 +118,5 @@ mod tests {
 
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
         assert!(Pin::new(&mut delay).poll(&mut context).is_ready());
-    }
-
-    #[test]
-    fn consumed_registration_completes_pending_poll() {
-        let registration = TimerRegistration::new(Waker::noop().clone());
-        drop(registration.take_waker());
-        let mut delay = Delay {
-            deadline: std::time::Instant::now() + Duration::from_secs(60),
-            registration: Some(registration),
-        };
-        let mut context = Context::from_waker(Waker::noop());
-
-        assert!(Pin::new(&mut delay).poll(&mut context).is_ready());
-        assert!(delay.registration.is_none());
     }
 }

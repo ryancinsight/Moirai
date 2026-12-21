@@ -468,7 +468,7 @@ jobs:
   #     temporary directory and the measuring host is Windows.
   #   moirai-async executor:: starts no thread and passes both borrow models,
   #     so it runs in the foundation suite. timer:: has the same exit failure
-  #     from its detached driver thread (docs on `timer_driver`); its step
+  #     from the detached PAL driver thread (docs on `driver::global`); its step
   #     disables the leak check, which is the check that reports it.
   #   moirai-iter parallel::sorting nested_sorts_complete_from_scheduler_
   #     workers (2,710 s), the deep_* tests, and cache::tests::zero_copy_for_
