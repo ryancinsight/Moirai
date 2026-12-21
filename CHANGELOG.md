@@ -39,8 +39,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **#796**: Removed unused placeholder `moirai_iter::windows::WindowsMut`
   (overlapping mutable slices cannot soundly implement `Iterator`).
 
+### Added
+
+- `moirai-parallel`: fallible `try_` forms of the element-wise, reduction,
+  collect and scope operators (`try_for_each_with`, `try_for_each_mut_with`,
+  `try_enumerate_with`, `try_enumerate_mut_with`, `try_for_each_index_with`,
+  `try_map_reduce_with`, `try_fold_reduce_with`, `try_reduce_index_with`,
+  `try_map_collect_with`, `try_map_collect_index_with`,
+  `try_map_collect_mut_with`, `try_scope`). They return the executor's error,
+  chiefly `SpawnFailed(Panicked)` for a panicking closure, where the plain
+  forms panic; the plain forms now say so under `# Panics`.
+
 ### Fixed
 
+- `moirai-parallel`: every data-parallel operator, and `scope`, now runs its
+  work on the calling thread when the global executor is shutting down, as
+  `join_with` already did, instead of panicking through `expect`. The executor
+  only reports that refusal before any item ran, so nothing runs twice; errors
+  raised after work started are still reported.
 - **#779**: The `ipc_layout` fuzz target now covers the full `usize` range,
   counts placed at the multiplication-overflow boundary, and alignments up to
   twice the header alignment. It checks every result against a 128-bit oracle,

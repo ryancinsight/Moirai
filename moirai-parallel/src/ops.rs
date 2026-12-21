@@ -11,7 +11,8 @@
 //! executor contract makes every such access sound, and each per-site `SAFETY`
 //! comment appeals to it:
 //!
-//! - **Disjoint partition.** `global().for_each_indexed(count, f)` invokes `f`
+//! - **Disjoint partition.** The indexed dispatch (`global().for_each_indexed`,
+//!   or the caller when the executor is shutting down) invokes `f`
 //!   with each index in `0..count` exactly once — the same guarantee
 //!   `ParChunks::get_unchecked_chunk` requires of its caller. The operators map
 //!   that index (or a `chunk_size`-strided range derived from it) to a
@@ -25,14 +26,14 @@
 //!   the same initialized allocation in index order.
 
 use crate::policy::ExecutionPolicy;
-use melinoe::MelinoeCell;
-use melinoe::region::WriterShard;
 use moirai_core::error::ExecutorError;
 use moirai_executor::{HybridExecutor, SyncTask, global};
 use std::sync::Mutex;
 
 mod chunks;
 mod collect;
+pub(crate) mod dispatch;
+mod indexed;
 mod scope;
 mod shards;
 mod unit_tasks;
@@ -42,8 +43,16 @@ pub use chunks::{
     for_each_chunk_pair_mut_enumerated_with, for_each_chunk_quad_mut_enumerated_with,
     for_each_chunk_triple_mut_enumerated_with,
 };
-pub use collect::{map_collect_index_with, map_collect_mut_with, map_collect_with};
-pub use scope::{Scope, scope};
+pub use collect::{
+    map_collect_index_with, map_collect_mut_with, map_collect_with, try_map_collect_index_with,
+    try_map_collect_mut_with, try_map_collect_with,
+};
+use dispatch::completed;
+pub use indexed::{
+    try_enumerate_mut_with, try_enumerate_with, try_fold_reduce_with, try_for_each_index_with,
+    try_for_each_mut_with, try_for_each_with, try_map_reduce_with, try_reduce_index_with,
+};
+pub use scope::{Scope, scope, try_scope};
 pub use unit_tasks::{
     UNIT_TASK_BYTES, for_each_unit_task_many_mut_with, for_each_unit_task_mut_with,
     for_each_unit_task_pair_mut_with, for_each_unit_task_range_with,
@@ -216,24 +225,20 @@ where
 }
 
 /// Apply `f` to every element of `data`, scheduled by policy `P`.
+///
+/// # Panics
+///
+/// Panics if `f` panicked; [`try_for_each_with`] reports that as an error.
 pub fn for_each_with<P, T, F>(data: &[T], f: F)
 where
     P: ExecutionPolicy,
     T: Sync,
     F: Fn(&T) + Send + Sync,
 {
-    let n = data.len();
-    if n == 0 {
-        return;
-    }
-    if !P::parallelize(n) {
-        data.iter().for_each(f);
-        return;
-    }
-    let f = &f;
-    global()
-        .for_each_indexed::<SyncTask, _>(n, move |i| f(&data[i]))
-        .expect("moirai global executor: for_each_with");
+    completed(
+        try_for_each_with::<P, _, _>(data, f),
+        "moirai global executor: for_each_with",
+    );
 }
 
 /// Partition width for an indexed region: about one worker-sized chunk per task.
@@ -249,94 +254,55 @@ fn worker_chunk_size(len: usize) -> usize {
 }
 
 /// Apply `f` to every element of `data` in place, scheduled by policy `P`.
+///
+/// # Panics
+///
+/// Panics if `f` panicked; [`try_for_each_mut_with`] reports that as an error.
 pub fn for_each_mut_with<P, T, F>(data: &mut [T], f: F)
 where
     P: ExecutionPolicy,
     T: Send,
     F: Fn(&mut T) + Send + Sync,
 {
-    let n = data.len();
-    if n == 0 {
-        return;
-    }
-    if !P::parallelize(n) {
-        data.iter_mut().for_each(f);
-        return;
-    }
-    let partitions =
-        WriterShard::new(MelinoeCell::from_mut_slice(data)).par_chunks(worker_chunk_size(n));
-    let tasks = partitions.len();
-    let f = &f;
-    global()
-        .for_each_indexed::<SyncTask, _>(tasks, move |c| {
-            // SAFETY: the scheduler visits each index in `0..tasks` exactly once,
-            // which is the contract `get_unchecked_chunk` documents; distinct
-            // partitions name disjoint element ranges, so no two tasks form a
-            // `&mut` to the same element. `data` is branded for the whole
-            // joined call, so the view cannot outlive it.
-            let mut shard = unsafe { partitions.get_unchecked_chunk(c) };
-            for element in shard.iter_mut() {
-                f(element);
-            }
-        })
-        .expect("moirai global executor: for_each_mut_with");
+    completed(
+        try_for_each_mut_with::<P, _, _>(data, f),
+        "moirai global executor: for_each_mut_with",
+    );
 }
 
 /// Apply `f(index, &element)` to every element of `data`, scheduled by policy `P`.
+///
+/// # Panics
+///
+/// Panics if `f` panicked; [`try_enumerate_with`] reports that as an error.
 pub fn enumerate_with<P, T, F>(data: &[T], f: F)
 where
     P: ExecutionPolicy,
     T: Sync,
     F: Fn(usize, &T) + Send + Sync,
 {
-    let n = data.len();
-    if n == 0 {
-        return;
-    }
-    if !P::parallelize(n) {
-        data.iter().enumerate().for_each(|(i, x)| f(i, x));
-        return;
-    }
-    let f = &f;
-    global()
-        .for_each_indexed::<SyncTask, _>(n, move |i| f(i, &data[i]))
-        .expect("moirai global executor: enumerate_with");
+    completed(
+        try_enumerate_with::<P, _, _>(data, f),
+        "moirai global executor: enumerate_with",
+    );
 }
 
 /// Apply `f(index, &mut element)` to every element of `data` in place,
 /// scheduled by policy `P`.
+///
+/// # Panics
+///
+/// Panics if `f` panicked; [`try_enumerate_mut_with`] reports that as an error.
 pub fn enumerate_mut_with<P, T, F>(data: &mut [T], f: F)
 where
     P: ExecutionPolicy,
     T: Send,
     F: Fn(usize, &mut T) + Send + Sync,
 {
-    let n = data.len();
-    if n == 0 {
-        return;
-    }
-    if !P::parallelize(n) {
-        data.iter_mut().enumerate().for_each(|(i, x)| f(i, x));
-        return;
-    }
-    let chunk_size = worker_chunk_size(n);
-    let partitions = WriterShard::new(MelinoeCell::from_mut_slice(data)).par_chunks(chunk_size);
-    let tasks = partitions.len();
-    let f = &f;
-    global()
-        .for_each_indexed::<SyncTask, _>(tasks, move |c| {
-            // Partition `c` covers the elements `[c * chunk_size, …)`.
-            let start = c * chunk_size;
-            // SAFETY: each index in `0..tasks` is visited exactly once; distinct
-            // partitions are disjoint element ranges, so the element at absolute
-            // index `start + offset` is touched by exactly one task. See
-            // `for_each_mut_with`.
-            let mut shard = unsafe { partitions.get_unchecked_chunk(c) };
-            for (offset, element) in shard.iter_mut().enumerate() {
-                f(start + offset, element);
-            }
-        })
-        .expect("moirai global executor: enumerate_mut_with");
+    completed(
+        try_enumerate_mut_with::<P, _, _>(data, f),
+        "moirai global executor: enumerate_mut_with",
+    );
 }
 
 /// Apply `f` to every index in `0..len` in parallel, scheduled by policy `P`.
@@ -344,28 +310,30 @@ where
 /// Synchronous equivalent of rayon's `(0..len).into_par_iter().for_each(f)`. Use
 /// when the work is keyed by index and writes through external disjoint state
 /// (atomics, per-index channels) rather than returning a value.
+///
+/// # Panics
+///
+/// Panics if `f` panicked; [`try_for_each_index_with`] reports that as an error.
 pub fn for_each_index_with<P, F>(len: usize, f: F)
 where
     P: ExecutionPolicy,
     F: Fn(usize) + Send + Sync,
 {
-    if len == 0 {
-        return;
-    }
-    if !P::parallelize(len) {
-        (0..len).for_each(f);
-        return;
-    }
-    let f = &f;
-    global()
-        .for_each_indexed::<SyncTask, _>(len, f)
-        .expect("moirai global executor: for_each_index_with");
+    completed(
+        try_for_each_index_with::<P, _>(len, f),
+        "moirai global executor: for_each_index_with",
+    );
 }
 
 /// Map-reduce over `data`, scheduled by policy `P`.
 ///
 /// `reduce` must be associative and `identity` its neutral element, since chunk
 /// boundaries and combination order are unspecified.
+///
+/// # Panics
+///
+/// Panics if `map` or `reduce` panicked; [`try_map_reduce_with`] reports that
+/// as an error.
 pub fn map_reduce_with<P, T, R, M, Rd>(data: &[T], identity: R, map: M, reduce: Rd) -> R
 where
     P: ExecutionPolicy,
@@ -374,21 +342,10 @@ where
     M: Fn(&T) -> R + Send + Sync,
     Rd: Fn(R, R) -> R + Send + Sync,
 {
-    let n = data.len();
-    if n == 0 || !P::parallelize(n) {
-        let mut acc = identity;
-        for item in data {
-            acc = reduce(acc, map(item));
-        }
-        return acc;
-    }
-    let map = &map;
-    let reduce = &reduce;
-    // The executor folds each worker chunk locally (seeded by `identity`) then
-    // combines chunk results, so `map` is per-element and `reduce` per-pair.
-    global()
-        .map_reduce_indexed::<SyncTask, _, _, _>(n, identity, move |i| map(&data[i]), reduce)
-        .expect("moirai global executor: map_reduce_with")
+    completed(
+        try_map_reduce_with::<P, _, _, _, _>(data, identity, map, reduce),
+        "moirai global executor: map_reduce_with",
+    )
 }
 
 /// Parallel fold-reduce over the index domain `0..len`, scheduled by policy `P`.
@@ -399,6 +356,11 @@ where
 /// per chunk (no per-element temporary), which is the efficient shape for
 /// accumulating into a collection — e.g. grouping entries into a `HashMap`.
 /// `reduce` must be associative; `init()` must yield its neutral element.
+///
+/// # Panics
+///
+/// Panics if `init` or `fold` panicked on a scheduled lane;
+/// [`try_fold_reduce_with`] reports that as an error.
 pub fn fold_reduce_with<P, A, Init, Fold, Red>(len: usize, init: Init, fold: Fold, reduce: Red) -> A
 where
     P: ExecutionPolicy,
@@ -407,49 +369,10 @@ where
     Fold: Fn(A, usize) -> A + Send + Sync,
     Red: Fn(A, A) -> A,
 {
-    if len == 0 {
-        return init();
-    }
-    if !P::parallelize(len) {
-        let mut acc = init();
-        for i in 0..len {
-            acc = fold(acc, i);
-        }
-        return acc;
-    }
-    let workers = moirai_core::executor::logical_parallelism().max(1);
-    let chunks = workers.min(len).max(1);
-    let chunk = len.div_ceil(chunks);
-    let mut slots: Vec<Option<A>> = (0..chunks).map(|_| None).collect();
-    let partitions =
-        WriterShard::new(MelinoeCell::from_mut_slice(slots.as_mut_slice())).par_chunks(1);
-    let init_ref = &init;
-    let fold_ref = &fold;
-    global()
-        .for_each_indexed::<SyncTask, _>(chunks, move |ci| {
-            let start = ci * chunk;
-            if start >= len {
-                return;
-            }
-            let end = (start + chunk).min(len);
-            let mut acc = init_ref();
-            for i in start..end {
-                acc = fold_ref(acc, i);
-            }
-            // SAFETY: each `ci` in `0..chunks` is visited exactly once, and
-            // partition `ci` is exactly slot `ci` (one cell per partition), so
-            // every slot is written exactly once and no two tasks alias.
-            let mut shard = unsafe { partitions.get_unchecked_chunk(ci) };
-            if let Some(slot) = shard.get_mut(0) {
-                *slot = Some(acc);
-            }
-        })
-        .expect("moirai global executor: fold_reduce_with");
-    slots
-        .into_iter()
-        .flatten()
-        .reduce(reduce)
-        .unwrap_or_else(init)
+    completed(
+        try_fold_reduce_with::<P, _, _, _, _>(len, init, fold, reduce),
+        "moirai global executor: fold_reduce_with",
+    )
 }
 
 /// Parallel reduction over the index domain `0..len`, scheduled by policy `P`.
@@ -459,6 +382,11 @@ where
 /// element). Use this for index-aligned reductions over multiple slices that
 /// [`map_reduce_with`] cannot express — e.g. a dot product
 /// `reduce_index_with::<Adaptive>(n, T::zero(), |i| a[i] * b[i], |x, y| x + y)`.
+///
+/// # Panics
+///
+/// Panics if `map` or `reduce` panicked; [`try_reduce_index_with`] reports that
+/// as an error.
 pub fn reduce_index_with<P, R, Map, Red>(len: usize, identity: R, map: Map, reduce: Red) -> R
 where
     P: ExecutionPolicy,
@@ -466,14 +394,8 @@ where
     Map: Fn(usize) -> R + Send + Sync,
     Red: Fn(R, R) -> R + Send + Sync,
 {
-    if len == 0 || !P::parallelize(len) {
-        let mut acc = identity;
-        for i in 0..len {
-            acc = reduce(acc, map(i));
-        }
-        return acc;
-    }
-    global()
-        .map_reduce_indexed::<SyncTask, _, _, _>(len, identity, map, reduce)
-        .expect("moirai global executor: reduce_index_with")
+    completed(
+        try_reduce_index_with::<P, _, _, _>(len, identity, map, reduce),
+        "moirai global executor: reduce_index_with",
+    )
 }

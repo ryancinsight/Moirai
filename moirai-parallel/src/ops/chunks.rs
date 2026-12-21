@@ -6,11 +6,11 @@
 //! [`crate::ops::shards::drive_chunks`]; the operators below are thin wrappers
 //! that name their buffer set and adapt their closure.
 
+use crate::ops::dispatch::{completed, indexed};
 use crate::ops::shards::{BufferArray, chunk_shards, drive_chunks};
 use crate::policy::ExecutionPolicy;
 use melinoe::MelinoeCell;
 use melinoe::region::WriterShard;
-use moirai_executor::{SyncTask, global};
 
 #[cfg(test)]
 mod tests;
@@ -140,8 +140,8 @@ pub fn for_each_chunk_mut_with_state<P, T, S, Init, F>(
     let partitions = WriterShard::new(MelinoeCell::from_mut_slice(data)).par_chunks(chunk_size);
     let init = &init;
     let f = &f;
-    global()
-        .for_each_indexed::<SyncTask, _>(workers, move |worker| {
+    completed(
+        indexed(workers, move |worker| {
             let first_chunk = worker * chunks_per_worker;
             let last_chunk = ((worker + 1) * chunks_per_worker).min(num_chunks);
             if first_chunk >= last_chunk {
@@ -155,8 +155,9 @@ pub fn for_each_chunk_mut_with_state<P, T, S, Init, F>(
                 let chunk = unsafe { partitions.get_unchecked_chunk(chunk_index) }.into_mut_slice();
                 f(&mut state, chunk);
             }
-        })
-        .expect("moirai global executor: for_each_chunk_mut_with_state");
+        }),
+        "moirai global executor: for_each_chunk_mut_with_state",
+    );
 }
 
 /// Apply `f(index, chunks)` to matching chunks from a fixed set of distinct

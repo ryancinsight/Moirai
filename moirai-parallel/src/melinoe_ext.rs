@@ -17,10 +17,11 @@
 use std::{iter, num::NonZeroUsize};
 
 use super::policy::{ExecutionPolicy, Parallel};
+use crate::ops::dispatch::{completed, indexed};
 use melinoe::cell::MelinoeCell;
 use melinoe::region::WriterShard;
 use moirai_core::memory::MapOutput;
-use moirai_executor::{SyncTask, global, initialize};
+use moirai_executor::initialize;
 
 /// Split `cells` into disjoint shards of `chunk_size` and run `f` on each in parallel.
 ///
@@ -85,16 +86,17 @@ pub fn par_partition_for_each_with_policy<'brand, P, T, F>(
     initialize();
     let partitions = WriterShard::new(cells).par_chunks(chunk_size);
     let f = &f;
-    global()
-        .for_each_indexed::<SyncTask, _>(num_chunks, move |c| {
+    completed(
+        indexed(num_chunks, move |c| {
             // SAFETY: `for_each_indexed(num_chunks, _)` visits each chunk index
             // exactly once — the contract `get_unchecked_chunk` documents — and
             // distinct indices name disjoint element ranges, so no two tasks
             // alias.
             let shard = unsafe { partitions.get_unchecked_chunk(c) };
             f(c * chunk_size, shard);
-        })
-        .expect("moirai global executor: par_partition_for_each");
+        }),
+        "moirai global executor: par_partition_for_each",
+    );
 }
 
 /// Split `cells` into disjoint shards of `chunk_size`, run `f` on each in parallel,
@@ -158,15 +160,16 @@ where
     let mut output = MapOutput::new(num_chunks, NonZeroUsize::MIN);
     let chunks = output.chunks();
     let cells_partitions = WriterShard::new(cells).par_chunks(chunk_size);
-    global()
-        .for_each_indexed::<SyncTask, _>(num_chunks, |index| {
+    completed(
+        indexed(num_chunks, |index| {
             // SAFETY: each indexed job owns a disjoint input shard.
             let shard = unsafe { cells_partitions.get_unchecked_chunk(index) };
             let value = iter::once_with(|| f(index * chunk_size, shard));
             // SAFETY: each input shard owns one distinct output slot, and
             // every indexed job joins before the parent takes the output.
             unsafe { chunks.write_chunk(index, value) };
-        })
-        .expect("invariant: partition map collection completed");
+        }),
+        "moirai global executor: par_partition_map",
+    );
     output.into_vec()
 }
