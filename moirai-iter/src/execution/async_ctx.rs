@@ -1,6 +1,7 @@
 //! Async execution context.
 
 use super::base::ExecutionBase;
+use super::error::ExecutionError;
 use super::hybrid::owned_chunks;
 
 /// Async execution context for I/O-bound work
@@ -42,11 +43,7 @@ impl AsyncContext {
 
 impl AsyncContext {
     /// Execute an iterator operation with async processing
-    pub fn execute_iter<T, F, R>(
-        &self,
-        items: Vec<T>,
-        func: F,
-    ) -> Result<Vec<R>, Box<dyn std::error::Error + Send + Sync>>
+    pub fn execute_iter<T, F, R>(&self, items: Vec<T>, func: F) -> Result<Vec<R>, ExecutionError>
     where
         T: Send + 'static,
         F: Fn(T) -> R + Send + Sync + 'static,
@@ -65,7 +62,7 @@ impl AsyncContext {
     }
 
     /// Execute a closure with the context
-    pub fn execute<F, R>(&self, func: F) -> Result<R, Box<dyn std::error::Error + Send + Sync>>
+    pub fn execute<F, R>(&self, func: F) -> Result<R, ExecutionError>
     where
         F: FnOnce() -> R + Send,
         R: Send,
