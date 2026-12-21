@@ -289,11 +289,11 @@ pub use moirai_async::executor::{AsyncExecutor, AsyncHandle};
 #[cfg(feature = "iter")]
 pub use moirai_iter::{
     AsyncContext, AsyncIterator, AsyncParallelIterator, ExecutionBase, ExecutionContext,
-    ExecutionStrategy, HybridConfig, HybridContext, IndexedParallelIterator, IntoAsyncIterator,
-    IntoParallelIterator, IntoParallelRefIterator, MoiraiIterator, ParallelContext, ParallelExtend,
-    ParallelIterator, PerformanceHistory, RangeParIter, VecParIter, VecRefParIter, async_range,
-    moirai_iter, moirai_iter_async, moirai_iter_hybrid, moirai_iter_parallel, par_range, pipeline,
-    stream,
+    ExecutionError, ExecutionStrategy, HybridConfig, HybridContext, IndexedParallelIterator,
+    IntoAsyncIterator, IntoParallelIterator, IntoParallelRefIterator, MoiraiIterator,
+    ParallelContext, ParallelExtend, ParallelIterator, PerformanceHistory, RangeParIter,
+    VecParIter, VecRefParIter, async_range, moirai_iter, moirai_iter_async, moirai_iter_hybrid,
+    moirai_iter_parallel, par_range, pipeline, stream,
 };
 
 // Re-export GPU functionality

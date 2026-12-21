@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- **0.14.3 roadmap step**: `moirai_iter` execution contexts (`ExecutionContext`,
+  `ParallelContext`, `AsyncContext`, `HybridContext`) return
+  `Result<_, ExecutionError>` instead of `Result<_, Box<dyn Error + Send + Sync>>`.
+  None of them can fail today, so `ExecutionError` has no variants (the
+  `Result` is the size of its value and needs no allocation). It is
+  `#[non_exhaustive]`, so match `Err` with a wildcard arm. The
+  `MoiraiIterator` combinators no longer carry `expect` calls for errors that
+  cannot occur.
+
 - **#801** (ADR 0018 accepted): `AsyncIterator` is poll-driven.
   `into_vec` is replaced by the required
   `poll_next(self: Pin<&mut Self>, cx) -> Poll<Option<Item>>`, with

@@ -1,6 +1,7 @@
 //! Parallel execution context.
 
 use super::base::ExecutionBase;
+use super::error::ExecutionError;
 use super::hybrid::owned_chunks;
 use crate::base::SendPtr;
 use std::fmt::Debug;
@@ -86,11 +87,7 @@ impl ParallelContext {
     }
 
     /// Execute an iterator operation with parallel processing
-    pub fn execute_iter<T, F, R>(
-        &self,
-        items: Vec<T>,
-        func: F,
-    ) -> Result<Vec<R>, Box<dyn std::error::Error + Send + Sync>>
+    pub fn execute_iter<T, F, R>(&self, items: Vec<T>, func: F) -> Result<Vec<R>, ExecutionError>
     where
         T: Send + 'static,
         F: Fn(T) -> R + Send + Sync + 'static,
@@ -123,7 +120,7 @@ impl ParallelContext {
         &self,
         items: Vec<T>,
         predicate: F,
-    ) -> Result<Vec<T>, Box<dyn std::error::Error + Send + Sync>>
+    ) -> Result<Vec<T>, ExecutionError>
     where
         T: Send + 'static,
         F: Fn(&T) -> bool + Send + Sync + 'static,
@@ -151,11 +148,7 @@ impl ParallelContext {
     }
 
     /// Execute a chunked parallel reduction while combining partials in index order.
-    pub fn execute_reduce<T, F>(
-        &self,
-        items: Vec<T>,
-        func: F,
-    ) -> Result<Option<T>, Box<dyn std::error::Error + Send + Sync>>
+    pub fn execute_reduce<T, F>(&self, items: Vec<T>, func: F) -> Result<Option<T>, ExecutionError>
     where
         T: Send + 'static,
         F: Fn(T, T) -> T + Send + Sync + 'static,
@@ -175,7 +168,7 @@ impl ParallelContext {
     }
 
     /// Execute a closure with the context
-    pub fn execute<F, R>(&self, func: F) -> Result<R, Box<dyn std::error::Error + Send + Sync>>
+    pub fn execute<F, R>(&self, func: F) -> Result<R, ExecutionError>
     where
         F: FnOnce() -> R + Send,
         R: Send,

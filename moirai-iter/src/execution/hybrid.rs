@@ -1,5 +1,6 @@
 //! Hybrid execution context.
 
+use super::error::ExecutionError;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -292,11 +293,7 @@ impl HybridContext {
     }
 
     /// Execute an iterator operation with hybrid processing
-    pub fn execute_iter<T, F, R>(
-        &self,
-        items: Vec<T>,
-        func: F,
-    ) -> Result<Vec<R>, Box<dyn std::error::Error + Send + Sync>>
+    pub fn execute_iter<T, F, R>(&self, items: Vec<T>, func: F) -> Result<Vec<R>, ExecutionError>
     where
         T: Send + 'static,
         F: Fn(T) -> R + Send + Sync + 'static,
@@ -320,7 +317,7 @@ impl HybridContext {
         &self,
         items: Vec<T>,
         predicate: F,
-    ) -> Result<Vec<T>, Box<dyn std::error::Error + Send + Sync>>
+    ) -> Result<Vec<T>, ExecutionError>
     where
         T: Send + 'static,
         F: Fn(&T) -> bool + Send + Sync + 'static,
@@ -341,11 +338,7 @@ impl HybridContext {
     }
 
     /// Execute a reduction with adaptive strategy selection, preserving index order.
-    pub fn execute_reduce<T, F>(
-        &self,
-        items: Vec<T>,
-        func: F,
-    ) -> Result<Option<T>, Box<dyn std::error::Error + Send + Sync>>
+    pub fn execute_reduce<T, F>(&self, items: Vec<T>, func: F) -> Result<Option<T>, ExecutionError>
     where
         T: Send + 'static,
         F: Fn(T, T) -> T + Send + Sync + 'static,
@@ -364,7 +357,7 @@ impl HybridContext {
     }
 
     /// Execute a closure with the context
-    pub fn execute<F, R>(&self, func: F) -> Result<R, Box<dyn std::error::Error + Send + Sync>>
+    pub fn execute<F, R>(&self, func: F) -> Result<R, ExecutionError>
     where
         F: FnOnce() -> R + Send,
         R: Send,

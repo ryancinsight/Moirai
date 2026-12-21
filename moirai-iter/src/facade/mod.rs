@@ -38,9 +38,7 @@ impl<T: Send + 'static> MoiraiIterator<T> {
         R: Send + 'static,
     {
         let Self { data, context } = self;
-        let results = context
-            .execute_iter(data, func)
-            .expect("iterator map execution must not fail");
+        let results = crate::execution::infallible(context.execute_iter(data, func));
 
         MoiraiIterator::new(results, context)
     }
@@ -53,10 +51,7 @@ impl<T: Send + 'static> MoiraiIterator<T> {
         R: Send + 'static,
     {
         let Self { data, context } = self;
-        let results = context
-            .execute_async_iter(data, func)
-            .await
-            .expect("async iterator map execution must not fail");
+        let results = crate::execution::infallible(context.execute_async_iter(data, func).await);
 
         MoiraiIterator::new(results, context)
     }
@@ -67,9 +62,7 @@ impl<T: Send + 'static> MoiraiIterator<T> {
         F: Fn(&T) -> bool + Send + Sync + 'static,
     {
         let Self { data, context } = self;
-        let filtered = context
-            .execute_filter(data, predicate)
-            .expect("iterator filter execution must not fail");
+        let filtered = crate::execution::infallible(context.execute_filter(data, predicate));
 
         MoiraiIterator::new(filtered, context)
     }
@@ -81,10 +74,8 @@ impl<T: Send + 'static> MoiraiIterator<T> {
         Fut: std::future::Future<Output = bool> + Send + 'static,
     {
         let Self { data, context } = self;
-        let results = context
-            .execute_async_filter(data, predicate)
-            .await
-            .expect("async iterator filter execution must not fail");
+        let results =
+            crate::execution::infallible(context.execute_async_filter(data, predicate).await);
 
         MoiraiIterator::new(results, context)
     }
@@ -112,10 +103,7 @@ impl<T: Send + 'static> MoiraiIterator<T> {
     where
         F: Fn(T, T) -> T + Send + Sync + 'static,
     {
-        self.context
-            .execute_reduce(self.data, func)
-            .await
-            .expect("iterator reduce execution must not fail")
+        crate::execution::infallible(self.context.execute_reduce(self.data, func).await)
     }
 
     /// For each operation with side effects.
@@ -123,9 +111,7 @@ impl<T: Send + 'static> MoiraiIterator<T> {
     where
         F: Fn(T) + Send + Sync + 'static,
     {
-        self.context
-            .execute_iter(self.data, func)
-            .expect("iterator for_each execution must not fail");
+        crate::execution::infallible(self.context.execute_iter(self.data, func));
     }
 
     /// Async for each operation.
@@ -134,10 +120,7 @@ impl<T: Send + 'static> MoiraiIterator<T> {
         F: Fn(T) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
-        self.context
-            .execute_async_for_each(self.data, func)
-            .await
-            .expect("async iterator for_each execution must not fail");
+        crate::execution::infallible(self.context.execute_async_for_each(self.data, func).await);
     }
 
     /// Convert to async stream for streaming processing.
