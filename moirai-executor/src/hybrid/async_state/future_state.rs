@@ -6,14 +6,15 @@ use std::{
     mem::MaybeUninit,
     ptr,
     sync::{Arc, atomic::AtomicU8},
+    task::Waker,
 };
 
-use moirai_core::task::TaskResultSender;
+use moirai_core::{error::ExecutorResult, task::TaskResultSender};
 
 use super::{
-    cancel::AsyncCancelWakers,
     lifecycle::AsyncLifecycle,
     phase::{ASYNC_COMPLETED, ASYNC_IDLE},
+    tasks::{AsyncTasks, Registration},
 };
 use crate::{
     metrics::ExecutorMetrics,
@@ -32,7 +33,9 @@ where
     pub(super) metrics: Arc<ExecutorMetrics>,
     pub(super) state: AtomicU8,
     pub(super) future_present: UnsafeCell<bool>,
-    pub(super) cancel_registration: Option<(u64, Arc<AsyncCancelWakers>)>,
+    /// Link to the executor table that retains this task between polls;
+    /// `None` for detached futures, which only their wakers keep alive.
+    pub(super) registration: Option<Registration>,
     // Must remain last: production lifecycle leases borrow storage retained by
     // the scheduler, so every lease must retire before scheduler destruction.
     pub(super) scheduler: S,
@@ -81,22 +84,37 @@ where
         Self::new_inner(scheduler, future, lifecycle, result_sender, metrics, None)
     }
 
-    pub(crate) fn new_cancellable(
+    /// Create a task retained by `tasks` until its settlement completes.
+    ///
+    /// # Errors
+    /// Returns `ShuttingDown` when shutdown already closed the table; the
+    /// unpolled future is dropped and its lifecycle records cancellation.
+    pub(crate) fn new_tracked(
         scheduler: S,
         future: F,
         lifecycle: TaskLifecycleToken<L>,
         result_sender: Option<TaskResultSender<F::Output>>,
         metrics: Arc<ExecutorMetrics>,
-        cancel_registration: (u64, Arc<AsyncCancelWakers>),
-    ) -> Arc<Self> {
-        Self::new_inner(
+        tasks: &Arc<AsyncTasks>,
+        id: u64,
+    ) -> ExecutorResult<Arc<Self>> {
+        let state = Self::new_inner(
             scheduler,
             future,
             lifecycle,
             result_sender,
             metrics,
-            Some(cancel_registration),
-        )
+            Some(Registration::new(tasks, id)),
+        );
+        tasks.register(id, Waker::from(Arc::clone(&state)))?;
+        Ok(state)
+    }
+
+    /// Release executor retention of a task whose first admission failed.
+    pub(crate) fn untrack(&self) {
+        if let Some(registration) = self.registration.as_ref() {
+            registration.remove();
+        }
     }
 
     fn new_inner(
@@ -105,7 +123,7 @@ where
         lifecycle: TaskLifecycleToken<L>,
         result_sender: Option<TaskResultSender<F::Output>>,
         metrics: Arc<ExecutorMetrics>,
-        cancel_registration: Option<(u64, Arc<AsyncCancelWakers>)>,
+        registration: Option<Registration>,
     ) -> Arc<Self> {
         Arc::new(Self {
             lifecycle: UnsafeCell::new(AsyncLifecycle::Registered(lifecycle)),
@@ -114,7 +132,7 @@ where
             metrics,
             state: AtomicU8::new(ASYNC_IDLE),
             future_present: UnsafeCell::new(true),
-            cancel_registration,
+            registration,
             scheduler,
         })
     }
@@ -126,10 +144,13 @@ where
     L: StateLease,
 {
     fn drop(&mut self) {
+        // Settlement removes a completed task's entry. An unsettled task
+        // reaches here only when its admission was refused or the executor
+        // table is gone; removal is then a no-op or releases a stale entry.
         if *self.state.get_mut() != ASYNC_COMPLETED
-            && let Some((task_id, registry)) = self.cancel_registration.as_ref()
+            && let Some(registration) = self.registration.as_ref()
         {
-            registry.remove(*task_id);
+            registration.remove();
         }
         if *self.future_present.get_mut() {
             // SAFETY: `Drop` has exclusive access to the state because the last

@@ -13,6 +13,11 @@ pub(crate) struct TaskCompletion {
 }
 
 impl TaskCompletion {
+    /// Execution time recorded by the published terminal state.
+    pub(crate) fn duration(&self) -> Duration {
+        self.elapsed
+    }
+
     pub(crate) fn notify(self) -> Duration {
         if let Some(waker) = self.waker {
             waker.wake();

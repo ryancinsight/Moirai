@@ -37,33 +37,27 @@ pub trait ExecutorControl: Send + Sync + 'static {
     /// - Suitable for event loops requiring non-blocking progress
     fn try_run(&self) -> bool;
 
-    /// Shutdown the executor gracefully.
+    /// Stop admission and settle async work at poll boundaries.
     ///
     /// # Behavior Guarantees
-    /// - Allows running tasks to complete naturally
     /// - Prevents new tasks from being spawned
+    /// - Cancels pending async work at its next poll boundary, including work
+    ///   whose event source never wakes it again; a poll already returning
+    ///   its value may complete instead
+    /// - Running synchronous and blocking closures continue until they return
     /// - Idempotent operation - safe to call multiple times
-    /// - Blocks until all worker threads have stopped
-    /// - Releases all resources and thread handles
-    ///
-    /// # Performance Characteristics
-    /// - Shutdown time: Depends on longest running task
-    /// - Resource cleanup: All memory and handles released
-    /// - Thread coordination: Uses efficient signaling
+    /// - External callers block until the worker threads have stopped; a call
+    ///   from a worker initiates shutdown without joining itself
     fn shutdown(&self);
 
-    /// Shutdown the executor with a timeout.
+    /// Bound the caller's wait for shutdown.
     ///
     /// # Behavior Guarantees
-    /// - Attempts graceful shutdown first
-    /// - Forces termination after timeout expires
-    /// - May result in task cancellation or abortion
-    /// - Guarantees executor stops within timeout + small overhead
-    ///
-    /// # Performance Characteristics
-    /// - Graceful phase: Same as `shutdown()`
-    /// - Forced phase: Immediate thread termination
-    /// - Timeout accuracy: ±10ms typical variance
+    /// - Performs the same cancellation and drain as `shutdown()`
+    /// - Returns once that drain completes or `timeout` elapses
+    /// - Running closures and non-yielding polls are not forcibly
+    ///   terminated: after the timeout they keep draining in the background,
+    ///   and executor destruction joins them
     fn shutdown_timeout(&self, timeout: core::time::Duration);
 
     /// Check if the executor is shutting down.
