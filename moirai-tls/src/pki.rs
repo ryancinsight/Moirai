@@ -3,8 +3,9 @@
 use std::fmt;
 
 use futures_rustls::rustls::RootCertStore;
-use rustls_pki_types::pem::PemObject;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+use rustls_pki_types::pem::{PemObject, SectionKind};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{TlsError, TlsErrorKind};
 
@@ -160,6 +161,12 @@ impl From<TlsCertificate> for CertificateDer<'static> {
 /// [`into_rustls`](Self::into_rustls) and the `From` impls convert both ways.
 /// `Debug` never prints key material.
 ///
+/// The key bytes are overwritten with zeros when the value is dropped, and so
+/// is every clone; [`into_rustls`](Self::into_rustls) hands them to `rustls`
+/// without wiping them. Buffers decoded while loading a key are wiped too,
+/// except the base64 scratch buffer internal to `rustls-pki-types`' PEM
+/// reader.
+///
 /// ```
 /// use moirai_tls::TlsPrivateKey;
 ///
@@ -188,9 +195,27 @@ impl TlsPrivateKey {
     /// );
     /// ```
     pub fn from_pem(pem: &[u8]) -> Result<Self, TlsError> {
-        PrivateKeyDer::from_pem_slice(pem)
-            .map(Self)
-            .map_err(|error| TlsError::pem(TlsErrorKind::InvalidPrivateKey, error))
+        // Walk every section ourselves rather than through
+        // `PrivateKeyDer::from_pem_slice`, so each decoded section that is not
+        // the key is wiped before it is freed.
+        for section in <(SectionKind, Vec<u8>)>::pem_slice_iter(pem) {
+            let (kind, mut der) =
+                section.map_err(|error| TlsError::pem(TlsErrorKind::InvalidPrivateKey, error))?;
+            let key = match kind {
+                SectionKind::RsaPrivateKey => PrivateKeyDer::Pkcs1(der.into()),
+                SectionKind::EcPrivateKey => PrivateKeyDer::Sec1(der.into()),
+                SectionKind::PrivateKey => PrivateKeyDer::Pkcs8(der.into()),
+                _ => {
+                    der.zeroize();
+                    continue;
+                }
+            };
+            return Ok(Self(key));
+        }
+        Err(TlsError::pem(
+            TlsErrorKind::InvalidPrivateKey,
+            rustls_pki_types::pem::Error::NoItemsFound,
+        ))
     }
 
     /// DER bytes whose form (PKCS#1, SEC1 or PKCS#8) is detected from their
@@ -198,7 +223,7 @@ impl TlsPrivateKey {
     ///
     /// # Errors
     /// Returns [`TlsErrorKind::InvalidPrivateKey`] when the bytes are none of
-    /// these forms.
+    /// these forms; `der` is wiped before it is freed.
     ///
     /// ```
     /// use moirai_tls::{TlsErrorKind, TlsPrivateKey};
@@ -208,10 +233,26 @@ impl TlsPrivateKey {
     ///     TlsErrorKind::InvalidPrivateKey
     /// );
     /// ```
-    pub fn from_der(der: Vec<u8>) -> Result<Self, TlsError> {
-        PrivateKeyDer::try_from(der)
-            .map(Self)
-            .map_err(TlsError::key_der)
+    pub fn from_der(mut der: Vec<u8>) -> Result<Self, TlsError> {
+        // Detect the form on a borrow so a rejected buffer is still ours to wipe.
+        let wrap: fn(Vec<u8>) -> PrivateKeyDer<'static> =
+            match PrivateKeyDer::try_from(der.as_slice()) {
+                Ok(PrivateKeyDer::Pkcs1(_)) => |der| PrivateKeyDer::Pkcs1(der.into()),
+                Ok(PrivateKeyDer::Sec1(_)) => |der| PrivateKeyDer::Sec1(der.into()),
+                Ok(PrivateKeyDer::Pkcs8(_)) => |der| PrivateKeyDer::Pkcs8(der.into()),
+                Ok(_) => {
+                    der.zeroize();
+                    return Err(TlsError::detail(
+                        TlsErrorKind::InvalidPrivateKey,
+                        "unsupported private key form",
+                    ));
+                }
+                Err(error) => {
+                    der.zeroize();
+                    return Err(TlsError::detail(TlsErrorKind::InvalidPrivateKey, error));
+                }
+            };
+        Ok(Self(wrap(der)))
     }
 
     /// The DER bytes of the key.
@@ -244,7 +285,9 @@ impl TlsPrivateKey {
         Self(key)
     }
 
-    /// Unwrap the `rustls` private key.
+    /// Unwrap the `rustls` private key. Ownership of the key bytes moves to
+    /// the returned value unwiped; `PrivateKeyDer` itself does not wipe them
+    /// on drop.
     ///
     /// ```
     /// use moirai_tls::TlsPrivateKey;
@@ -255,17 +298,30 @@ impl TlsPrivateKey {
     /// assert_eq!(key.into_rustls().secret_der(), der.as_slice());
     /// ```
     #[must_use]
-    pub fn into_rustls(self) -> PrivateKeyDer<'static> {
-        self.0
+    pub fn into_rustls(mut self) -> PrivateKeyDer<'static> {
+        // Leave an empty key behind (no allocation) for `Drop` to wipe.
+        std::mem::replace(
+            &mut self.0,
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(Vec::new())),
+        )
     }
 }
 
-/// Copies the key material.
+/// Copies the key material; the copy is wiped when it is dropped.
 impl Clone for TlsPrivateKey {
     fn clone(&self) -> Self {
         Self(self.0.clone_key())
     }
 }
+
+/// Overwrites the key bytes with zeros.
+impl Drop for TlsPrivateKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for TlsPrivateKey {}
 
 impl fmt::Debug for TlsPrivateKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -303,7 +359,7 @@ impl From<PrivateKeyDer<'static>> for TlsPrivateKey {
 /// ```
 impl From<TlsPrivateKey> for PrivateKeyDer<'static> {
     fn from(key: TlsPrivateKey) -> Self {
-        key.0
+        key.into_rustls()
     }
 }
 

@@ -20,7 +20,7 @@ use crate::{
 /// ```
 /// use moirai_tls::{TlsClientConfig, TlsConnector};
 ///
-/// let config = TlsClientConfig::with_webpki_roots().with_alpn_protocols(&[b"http/1.1"]);
+/// let config = TlsClientConfig::with_webpki_roots().with_alpn_protocols(&[b"http/1.1"]).unwrap();
 /// let _connector = TlsConnector::from_client_config(config);
 /// ```
 #[derive(Clone, Debug)]
@@ -58,18 +58,28 @@ impl TlsClientConfig {
     }
 
     /// Offer `protocols` through ALPN, most preferred first, replacing any
-    /// earlier list. A configuration shared with clones is copied first.
+    /// earlier list. A configuration shared with clones is copied first. An
+    /// empty list turns ALPN off.
+    ///
+    /// # Errors
+    /// Returns [`TlsErrorKind::InvalidAlpnProtocol`] when a protocol name is
+    /// empty or longer than 255 bytes, or when the encoded list (each name
+    /// plus its one-byte length) exceeds 65,535 bytes.
     ///
     /// ```
-    /// use moirai_tls::TlsClientConfig;
+    /// use moirai_tls::{TlsClientConfig, TlsErrorKind};
     ///
-    /// let config = TlsClientConfig::with_webpki_roots().with_alpn_protocols(&[b"h2", b"http/1.1"]);
+    /// let config = TlsClientConfig::with_webpki_roots()
+    ///     .with_alpn_protocols(&[b"h2", b"http/1.1"])
+    ///     .unwrap();
     /// assert!(config.alpn_protocols().eq([&b"h2"[..], b"http/1.1"]));
+    ///
+    /// let error = config.with_alpn_protocols(&[b""]).unwrap_err();
+    /// assert_eq!(error.kind(), TlsErrorKind::InvalidAlpnProtocol);
     /// ```
-    #[must_use]
-    pub fn with_alpn_protocols(mut self, protocols: &[&[u8]]) -> Self {
-        Arc::make_mut(&mut self.0).alpn_protocols = alpn_list(protocols);
-        self
+    pub fn with_alpn_protocols(mut self, protocols: &[&[u8]]) -> Result<Self, TlsError> {
+        Arc::make_mut(&mut self.0).alpn_protocols = alpn_list(protocols)?;
+        Ok(self)
     }
 
     /// The ALPN protocols offered, most preferred first.
@@ -103,7 +113,7 @@ impl TlsClientConfig {
     /// ```
     /// use moirai_tls::TlsClientConfig;
     ///
-    /// let raw = TlsClientConfig::with_webpki_roots().with_alpn_protocols(&[b"h2"]).into_rustls();
+    /// let raw = TlsClientConfig::with_webpki_roots().with_alpn_protocols(&[b"h2"]).unwrap().into_rustls();
     /// assert_eq!(raw.alpn_protocols, [b"h2".to_vec()]);
     /// ```
     #[must_use]
@@ -212,21 +222,32 @@ impl TlsServerConfig {
     }
 
     /// Accept `protocols` through ALPN, most preferred first, replacing any
-    /// earlier list. A configuration shared with clones is copied first.
+    /// earlier list. A configuration shared with clones is copied first. An
+    /// empty list turns ALPN off.
+    ///
+    /// # Errors
+    /// Returns [`TlsErrorKind::InvalidAlpnProtocol`] when a protocol name is
+    /// empty or longer than 255 bytes, or when the encoded list (each name
+    /// plus its one-byte length) exceeds 65,535 bytes.
     ///
     /// ```
-    /// use moirai_tls::{TlsCertificate, TlsPrivateKey, TlsServerConfig};
+    /// use moirai_tls::{TlsCertificate, TlsErrorKind, TlsPrivateKey, TlsServerConfig};
     ///
     /// let fixture = |name: &str| std::fs::read(format!("{}/../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     /// let chain = TlsCertificate::chain_from_pem(&fixture("localhost-cert.pem")).unwrap();
     /// let key = TlsPrivateKey::from_pem(&fixture("localhost-key.pem")).unwrap();
-    /// let config = TlsServerConfig::new(chain, key).unwrap().with_alpn_protocols(&[b"http/1.1"]);
+    /// let config = TlsServerConfig::new(chain, key)
+    ///     .unwrap()
+    ///     .with_alpn_protocols(&[b"http/1.1"])
+    ///     .unwrap();
     /// assert!(config.alpn_protocols().eq([&b"http/1.1"[..]]));
+    ///
+    /// let error = config.with_alpn_protocols(&[&[b'x'; 256]]).unwrap_err();
+    /// assert_eq!(error.kind(), TlsErrorKind::InvalidAlpnProtocol);
     /// ```
-    #[must_use]
-    pub fn with_alpn_protocols(mut self, protocols: &[&[u8]]) -> Self {
-        Arc::make_mut(&mut self.0).alpn_protocols = alpn_list(protocols);
-        self
+    pub fn with_alpn_protocols(mut self, protocols: &[&[u8]]) -> Result<Self, TlsError> {
+        Arc::make_mut(&mut self.0).alpn_protocols = alpn_list(protocols)?;
+        Ok(self)
     }
 
     /// The ALPN protocols accepted, most preferred first.
@@ -269,7 +290,7 @@ impl TlsServerConfig {
     /// let fixture = |name: &str| std::fs::read(format!("{}/../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     /// let chain = TlsCertificate::chain_from_pem(&fixture("localhost-cert.pem")).unwrap();
     /// let key = TlsPrivateKey::from_pem(&fixture("localhost-key.pem")).unwrap();
-    /// let raw = TlsServerConfig::new(chain, key).unwrap().with_alpn_protocols(&[b"h2"]).into_rustls();
+    /// let raw = TlsServerConfig::new(chain, key).unwrap().with_alpn_protocols(&[b"h2"]).unwrap().into_rustls();
     /// assert_eq!(raw.alpn_protocols, [b"h2".to_vec()]);
     /// ```
     #[must_use]
@@ -330,6 +351,37 @@ impl From<TlsServerConfig> for Arc<ServerConfig> {
     }
 }
 
-fn alpn_list(protocols: &[&[u8]]) -> Vec<Vec<u8>> {
-    protocols.iter().map(|protocol| protocol.to_vec()).collect()
+/// The longest ALPN protocol name: its length travels in one byte.
+const MAX_ALPN_PROTOCOL_LEN: usize = u8::MAX as usize;
+
+/// The longest encoded ALPN protocol list: its length travels in two bytes.
+const MAX_ALPN_LIST_LEN: usize = u16::MAX as usize;
+
+/// Copy `protocols` after checking them against RFC 7301's wire limits, which
+/// `rustls` assumes rather than checks: an empty name panics its encoder in
+/// debug builds and an oversized one corrupts the `ClientHello`.
+fn alpn_list(protocols: &[&[u8]]) -> Result<Vec<Vec<u8>>, TlsError> {
+    let mut encoded_len = 0usize;
+    for protocol in protocols {
+        if protocol.is_empty() {
+            return Err(TlsError::detail(
+                TlsErrorKind::InvalidAlpnProtocol,
+                "empty protocol name",
+            ));
+        }
+        if protocol.len() > MAX_ALPN_PROTOCOL_LEN {
+            return Err(TlsError::detail(
+                TlsErrorKind::InvalidAlpnProtocol,
+                "protocol name longer than 255 bytes",
+            ));
+        }
+        encoded_len += 1 + protocol.len();
+    }
+    if encoded_len > MAX_ALPN_LIST_LEN {
+        return Err(TlsError::detail(
+            TlsErrorKind::InvalidAlpnProtocol,
+            "protocol list longer than 65,535 bytes",
+        ));
+    }
+    Ok(protocols.iter().map(|protocol| protocol.to_vec()).collect())
 }

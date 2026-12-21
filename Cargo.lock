@@ -1542,6 +1542,7 @@ dependencies = [
  "moirai-runtime",
  "rustls-pki-types",
  "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]

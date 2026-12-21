@@ -22,6 +22,9 @@ moirai-crypto = { workspace = true }
 futures-rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
 webpki-roots = { workspace = true }
+# Wipes private key bytes on drop (`TlsPrivateKey`). Same requirement as
+# moirai-crypto; `rustls-pki-types` implements `Zeroize` for its key types.
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 moirai = { package = "moirai-runtime", path = "../moirai", default-features = false, features = ["async"] }

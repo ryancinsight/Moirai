@@ -112,7 +112,9 @@ fn certificates_keys_and_roots_round_trip_through_rustls() {
 
 #[test]
 fn configs_and_acceptor_round_trip_through_rustls() {
-    let client = TlsClientConfig::with_roots(fixture_roots()).with_alpn_protocols(&[HTTP_1_1]);
+    let client = TlsClientConfig::with_roots(fixture_roots())
+        .with_alpn_protocols(&[HTTP_1_1])
+        .expect("valid ALPN");
     let raw = client.clone().into_rustls();
     assert!(Arc::ptr_eq(&raw, &Arc::<_>::from(client.clone())));
     assert_eq!(raw.alpn_protocols, [HTTP_1_1.to_vec()]);
@@ -123,11 +125,16 @@ fn configs_and_acceptor_round_trip_through_rustls() {
     let owned = TlsClientConfig::from(Arc::unwrap_or_clone(Arc::clone(&raw)));
     assert!(owned.alpn_protocols().eq([HTTP_1_1]));
     // Changing a shared config copies it, leaving the clone untouched.
-    let changed = client.clone().with_alpn_protocols(&[b"h2"]);
+    let changed = client
+        .clone()
+        .with_alpn_protocols(&[b"h2"])
+        .expect("valid ALPN");
     assert!(changed.alpn_protocols().eq([&b"h2"[..]]));
     assert!(client.alpn_protocols().eq([HTTP_1_1]));
 
-    let server = server_config().with_alpn_protocols(&[HTTP_1_1]);
+    let server = server_config()
+        .with_alpn_protocols(&[HTTP_1_1])
+        .expect("valid ALPN");
     let raw = server.clone().into_rustls();
     assert!(Arc::ptr_eq(&raw, &Arc::<_>::from(server.clone())));
     assert_eq!(raw.alpn_protocols, [HTTP_1_1.to_vec()]);
@@ -160,9 +167,15 @@ fn server_config_rejects_an_empty_chain_and_an_unloadable_key() {
 #[test]
 fn moirai_typed_server_and_client_complete_a_handshake() {
     let rt = runtime();
-    let acceptor = TlsAcceptor::from(server_config().with_alpn_protocols(&[HTTP_1_1]));
+    let acceptor = TlsAcceptor::from(
+        server_config()
+            .with_alpn_protocols(&[HTTP_1_1])
+            .expect("valid ALPN"),
+    );
     let connector = TlsConnector::from(
-        TlsClientConfig::with_roots(fixture_roots()).with_alpn_protocols(&[HTTP_1_1]),
+        TlsClientConfig::with_roots(fixture_roots())
+            .with_alpn_protocols(&[HTTP_1_1])
+            .expect("valid ALPN"),
     );
 
     let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
@@ -171,6 +184,7 @@ fn moirai_typed_server_and_client_complete_a_handshake() {
     let server = rt.spawn_async(async move {
         let (socket, _peer) = listener.accept().await.expect("accept");
         let mut tls = acceptor.accept(socket).await.expect("server handshake");
+        assert!(tls.peer_certificates().is_none(), "no client auth");
         let negotiated = (
             tls.alpn_protocol().map(<[u8]>::to_vec),
             tls.server_name().map(str::to_owned),
@@ -193,6 +207,11 @@ fn moirai_typed_server_and_client_complete_a_handshake() {
             .expect("client handshake");
         assert_eq!(tls.get_ref().peer_addr().expect("peer"), addr);
         let client_alpn = tls.alpn_protocol().map(<[u8]>::to_vec);
+        let presented = tls.peer_certificates().expect("server chain");
+        assert_eq!(
+            presented,
+            TlsCertificate::chain_from_pem(CHAIN_PEM).expect("fixture chain")
+        );
         // The raw alias round-trip keeps the live session.
         let mut tls = TlsClientStream::from(tls.into_rustls());
         tls.write_all(b"hello").await.expect("client write");
@@ -245,4 +264,110 @@ fn moirai_typed_client_rejects_an_untrusted_server() {
             .is_err(),
         "server sees the client's rejection"
     );
+}
+
+/// ALPN lists that `rustls` would panic on or mis-encode are refused up
+/// front, and a refused list leaves the configuration untouched.
+#[test]
+fn alpn_lists_outside_the_wire_limits_are_rejected() {
+    let client = TlsClientConfig::with_roots(fixture_roots())
+        .with_alpn_protocols(&[HTTP_1_1])
+        .expect("valid ALPN");
+    let server = server_config()
+        .with_alpn_protocols(&[HTTP_1_1])
+        .expect("valid ALPN");
+
+    let longest = [b'x'; 255];
+    let too_long = [b'x'; 256];
+    // 257 names of 255 bytes encode to 257 * 256 = 65,792 bytes.
+    let oversized_list = vec![&longest[..]; 257];
+    // 255 names of 255 bytes encode to 255 * 256 = 65,280 bytes.
+    let largest_list = vec![&longest[..]; 255];
+
+    for invalid in [
+        &[&b""[..]][..],
+        &[HTTP_1_1, b""][..],
+        &[&too_long[..]][..],
+        &oversized_list[..],
+    ] {
+        let error = client
+            .clone()
+            .with_alpn_protocols(invalid)
+            .expect_err("client must reject");
+        assert_eq!(error.kind(), TlsErrorKind::InvalidAlpnProtocol);
+        assert!(error.to_string().starts_with("invalid ALPN protocol: "));
+        assert_eq!(io::Error::from(error).kind(), io::ErrorKind::InvalidInput);
+        let error = server
+            .clone()
+            .with_alpn_protocols(invalid)
+            .expect_err("server must reject");
+        assert_eq!(error.kind(), TlsErrorKind::InvalidAlpnProtocol);
+    }
+    assert!(client.alpn_protocols().eq([HTTP_1_1]));
+    assert!(server.alpn_protocols().eq([HTTP_1_1]));
+
+    let client = client
+        .with_alpn_protocols(&largest_list)
+        .expect("255-byte names within the list limit");
+    assert_eq!(client.alpn_protocols().len(), 255);
+    let server = server
+        .with_alpn_protocols(&[&longest[..]])
+        .expect("a 255-byte name");
+    assert_eq!(server.alpn_protocols().len(), 1);
+    assert_eq!(
+        TlsClientConfig::with_webpki_roots()
+            .with_alpn_protocols(&[])
+            .expect("ALPN off")
+            .alpn_protocols()
+            .len(),
+        0
+    );
+}
+
+/// Private keys wipe themselves on drop. What memory holds after a free
+/// cannot be inspected soundly, so this checks the contract: the type is
+/// `ZeroizeOnDrop`, every path that creates or drops key bytes runs, and no
+/// path prints them.
+#[test]
+fn private_keys_wipe_on_drop_and_never_print() {
+    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    assert_zeroize_on_drop::<TlsPrivateKey>();
+
+    let key = TlsPrivateKey::from_pem(KEY_PEM).expect("fixture key");
+    let der = key.secret_der().to_vec();
+    assert_eq!(format!("{key:?}"), "TlsPrivateKey { .. }");
+    assert_eq!(format!("{key:#?}"), "TlsPrivateKey { .. }");
+
+    // A clone owns its own copy and wipes it independently.
+    let clone = key.clone();
+    drop(key);
+    assert_eq!(clone.secret_der(), der.as_slice());
+
+    // `into_rustls` hands the bytes over intact; the shell it leaves behind
+    // is dropped (and wiped) without touching them.
+    let raw = clone.into_rustls();
+    assert_eq!(raw.secret_der(), der.as_slice());
+    let wrapped = TlsPrivateKey::from(raw);
+    assert_eq!(PrivateKeyDer::from(wrapped).secret_der(), der.as_slice());
+
+    // A rejected DER buffer is wiped and freed on the error path.
+    let mut corrupt = der.clone();
+    corrupt[0] = 0x00;
+    let error = TlsPrivateKey::from_der(corrupt).expect_err("not a SEQUENCE");
+    assert_eq!(error.kind(), TlsErrorKind::InvalidPrivateKey);
+    assert!(!format!("{error:?}").contains(&format!("{:?}", &der[..8])));
+    assert_eq!(
+        TlsPrivateKey::from_der(Vec::new())
+            .expect_err("empty")
+            .kind(),
+        TlsErrorKind::InvalidPrivateKey
+    );
+
+    // PEM documents mixing certificates and a key still yield the key.
+    let mut bundle = CHAIN_PEM.to_vec();
+    bundle.extend_from_slice(KEY_PEM);
+    let key = TlsPrivateKey::from_pem(&bundle).expect("key after certificates");
+    assert_eq!(key.secret_der(), der.as_slice());
+    let error = TlsPrivateKey::from_pem(CHAIN_PEM).expect_err("certificates only");
+    assert_eq!(error.kind(), TlsErrorKind::InvalidPrivateKey);
 }

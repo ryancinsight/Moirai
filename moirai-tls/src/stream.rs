@@ -6,10 +6,23 @@ use std::task::{Context, Poll};
 
 use moirai_async::io::{AsyncRead, AsyncWrite};
 
-use crate::{TlsServerConfig, TlsStream, ToFuturesIo, ToMoiraiIo};
+use crate::{TlsCertificate, TlsServerConfig, TlsStream, ToFuturesIo, ToMoiraiIo};
 
 /// The raw server stream that [`TlsServerStream`] wraps.
 type RawServerStream<S> = ToMoiraiIo<futures_rustls::server::TlsStream<ToFuturesIo<S>>>;
+
+/// Copy a negotiated peer chain into Moirai certificates.
+fn certificates(
+    chain: Option<&[rustls_pki_types::CertificateDer<'static>]>,
+) -> Option<Vec<TlsCertificate>> {
+    chain.map(|chain| {
+        chain
+            .iter()
+            .cloned()
+            .map(TlsCertificate::from_rustls)
+            .collect()
+    })
+}
 
 /// Delegate Moirai async I/O to the wrapped raw stream (field `0`).
 macro_rules! delegate_async_io {
@@ -121,6 +134,21 @@ impl<S> TlsClientStream<S> {
     #[must_use]
     pub fn alpn_protocol(&self) -> Option<&[u8]> {
         self.0.0.get_ref().1.alpn_protocol()
+    }
+
+    /// The certificate chain the server presented, leaf first, as copies of
+    /// the DER bytes.
+    ///
+    /// ```no_run
+    /// # fn example(tls: moirai_tls::TlsClientStream<moirai_async::net::TcpStream>) {
+    /// if let Some(chain) = tls.peer_certificates() {
+    ///     let _leaf = chain.first().map(moirai_tls::TlsCertificate::as_der);
+    /// }
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn peer_certificates(&self) -> Option<Vec<TlsCertificate>> {
+        certificates(self.0.0.get_ref().1.peer_certificates())
     }
 
     /// Wrap the raw stream that [`TlsConnector::connect`](crate::TlsConnector::connect) returns.
@@ -248,6 +276,20 @@ impl<S> TlsServerStream<S> {
     #[must_use]
     pub fn server_name(&self) -> Option<&str> {
         self.0.0.get_ref().1.server_name()
+    }
+
+    /// The certificate chain the client presented, leaf first, as copies of
+    /// the DER bytes. `None` unless the configuration asks for client
+    /// certificates, which [`TlsServerConfig::new`] does not.
+    ///
+    /// ```no_run
+    /// # fn example(tls: moirai_tls::TlsServerStream<moirai_async::net::TcpStream>) {
+    /// assert!(tls.peer_certificates().is_none());
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn peer_certificates(&self) -> Option<Vec<TlsCertificate>> {
+        certificates(self.0.0.get_ref().1.peer_certificates())
     }
 
     /// Wrap a raw `futures-rustls` server stream.

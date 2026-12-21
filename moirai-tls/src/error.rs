@@ -29,6 +29,9 @@ pub enum TlsErrorKind {
     /// The TLS stack refused the configuration, for example a key that does
     /// not match its certificate.
     Config,
+    /// An ALPN protocol name is empty or longer than 255 bytes, or the list
+    /// does not fit the 65,535-byte ALPN extension.
+    InvalidAlpnProtocol,
 }
 
 impl TlsErrorKind {
@@ -38,6 +41,7 @@ impl TlsErrorKind {
             Self::InvalidCertificate => "invalid TLS certificate",
             Self::InvalidPrivateKey => "invalid TLS private key",
             Self::Config => "invalid TLS configuration",
+            Self::InvalidAlpnProtocol => "invalid ALPN protocol",
         }
     }
 }
@@ -74,7 +78,7 @@ enum Cause {
     DnsName(InvalidDnsNameError),
     IpAddress(AddrParseError),
     Pem(pem::Error),
-    KeyDer(&'static str),
+    Detail(&'static str),
     Rustls(rustls::Error),
 }
 
@@ -104,10 +108,10 @@ impl TlsError {
         }
     }
 
-    pub(crate) const fn key_der(error: &'static str) -> Self {
+    pub(crate) const fn detail(kind: TlsErrorKind, detail: &'static str) -> Self {
         Self {
-            kind: TlsErrorKind::InvalidPrivateKey,
-            cause: Some(Cause::KeyDer(error)),
+            kind,
+            cause: Some(Cause::Detail(detail)),
         }
     }
 
@@ -119,6 +123,14 @@ impl TlsError {
     }
 
     /// What was rejected.
+    ///
+    /// ```
+    /// use moirai_tls::{TlsErrorKind, TlsPrivateKey};
+    ///
+    /// let error = TlsPrivateKey::from_pem(b"").unwrap_err();
+    /// assert_eq!(error.kind(), TlsErrorKind::InvalidPrivateKey);
+    /// assert_ne!(error.kind(), TlsErrorKind::InvalidCertificate);
+    /// ```
     #[must_use]
     pub const fn kind(&self) -> TlsErrorKind {
         self.kind
@@ -133,7 +145,7 @@ impl fmt::Display for TlsError {
             Some(Cause::DnsName(error)) => write!(formatter, ": {error}"),
             Some(Cause::IpAddress(error)) => write!(formatter, ": {error}"),
             Some(Cause::Pem(error)) => write!(formatter, ": {error}"),
-            Some(Cause::KeyDer(error)) => write!(formatter, ": {error}"),
+            Some(Cause::Detail(detail)) => write!(formatter, ": {detail}"),
             Some(Cause::Rustls(error)) => write!(formatter, ": {error}"),
         }
     }
@@ -145,7 +157,7 @@ impl Error for TlsError {
             Cause::DnsName(error) => Some(error),
             Cause::IpAddress(error) => Some(error),
             Cause::Pem(error) => Some(error),
-            Cause::KeyDer(_) => None,
+            Cause::Detail(_) => None,
             Cause::Rustls(error) => Some(error),
         }
     }
