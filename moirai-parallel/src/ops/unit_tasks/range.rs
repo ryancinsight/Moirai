@@ -2,8 +2,8 @@
 //! range of unit indices, so only the task width comes from the runtime.
 
 use super::layout::{UnitTaskPlan, plan_unit_tasks};
+use crate::ops::dispatch::{completed, indexed};
 use crate::policy::ExecutionPolicy;
-use moirai_executor::{SyncTask, global};
 
 /// Apply `f(state, first_unit, units)` to consecutive runs of whole units of a
 /// pass that addresses its own data, each run sized to about
@@ -81,11 +81,12 @@ pub fn for_each_unit_task_range_with<P, S, Init, F>(
         return;
     }
     let (init, f) = (&init, &f);
-    global()
-        .for_each_indexed::<SyncTask, _>(tasks, move |task| {
+    completed(
+        indexed(tasks, move |task| {
             let (first, count) = run_of(task);
             let mut state = init();
             f(&mut state, first, count);
-        })
-        .expect("moirai global executor: for_each_unit_task_range_with");
+        }),
+        "moirai global executor: for_each_unit_task_range_with",
+    );
 }

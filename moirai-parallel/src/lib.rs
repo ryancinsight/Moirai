@@ -50,6 +50,10 @@ pub use policy::{
     Sequential, WorkBytes,
 };
 
+/// The executor error the `try_` operators return, re-exported so callers can
+/// name it without depending on `moirai-core`.
+pub use moirai_core::error::{ExecutorError, ExecutorResult, TaskError};
+
 use core::marker::PhantomData;
 
 /// Synchronous data-parallel operators and free functions.
@@ -64,7 +68,9 @@ pub use ops::{
     for_each_unit_task_pair_mut_with, for_each_unit_task_range_with,
     for_each_unit_task_triple_mut_with, for_each_with, join, join_with, map_collect_index_with,
     map_collect_mut_with, map_collect_with, map_reduce_with, reduce_index_with, scope,
-    units_per_task,
+    try_enumerate_mut_with, try_enumerate_with, try_fold_reduce_with, try_for_each_index_with,
+    try_for_each_mut_with, try_for_each_with, try_map_collect_index_with, try_map_collect_mut_with,
+    try_map_collect_with, try_map_reduce_with, try_reduce_index_with, try_scope, units_per_task,
 };
 
 // ---------------------------------------------------------------------------

@@ -8,9 +8,9 @@
 //! private to this module tree.
 
 use super::layout::{assert_whole_units, plan_unit_tasks};
+use crate::ops::dispatch::{completed, indexed};
 use crate::ops::shards::ChunkShards;
 use crate::policy::ExecutionPolicy;
-use moirai_executor::{SyncTask, global};
 
 /// Drive a byte-sized unit-task pass over one buffer set.
 ///
@@ -48,8 +48,8 @@ pub(super) fn drive_unit_tasks<P, B, S, Init, F>(
         return;
     }
     let (init, f) = (&init, &f);
-    global()
-        .for_each_indexed::<SyncTask, _>(plan.tasks, move |task| {
+    completed(
+        indexed(plan.tasks, move |task| {
             // SAFETY: `for_each_indexed(plan.tasks, _)` visits each index in
             // `0..plan.tasks` exactly once — the contract `get_unchecked_chunk`
             // documents — and the plan divides the equal-length buffers into
@@ -60,6 +60,7 @@ pub(super) fn drive_unit_tasks<P, B, S, Init, F>(
             let chunk = unsafe { B::chunk(&views, task) };
             let mut state = init();
             f(&mut state, task * plan.per_task, chunk);
-        })
-        .expect(context);
+        }),
+        context,
+    );
 }

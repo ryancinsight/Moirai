@@ -18,9 +18,9 @@
 //! tuple of distinct `&mut [_]` arguments, so distinct indices name disjoint
 //! element ranges in each buffer and no two tasks form `&mut` to one element.
 
+use crate::ops::dispatch::{completed, indexed};
 use melinoe::MelinoeCell;
 use melinoe::region::{ParChunks, WriterShard};
-use moirai_executor::{SyncTask, global};
 
 use crate::policy::ExecutionPolicy;
 
@@ -258,8 +258,8 @@ where
         return;
     }
     let f = &f;
-    global()
-        .for_each_indexed::<SyncTask, _>(tasks, move |index| {
+    completed(
+        indexed(tasks, move |index| {
             // SAFETY: `for_each_indexed(tasks, _)` visits each index in
             // `0..tasks` exactly once — the contract `get_unchecked_chunk`
             // documents — and `tasks` is at most every buffer's partition count,
@@ -269,6 +269,7 @@ where
             // `&mut` to one element.
             let chunk = unsafe { B::chunk(&views, index) };
             f(index, chunk);
-        })
-        .expect(context);
+        }),
+        context,
+    );
 }
