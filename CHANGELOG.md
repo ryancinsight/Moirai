@@ -380,6 +380,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `collect` shrinks its result when over half of the source capacity is
   unused, as the copying `collect` did, so a short `take`/`skip` window does
   not hold the whole source allocation.
+- `moirai-utils` (code size): the `oneshot` channel's waker machine
+  (registration, waker clearing, unlock, the lock CAS, the peer-waker take and
+  the value-free sender drop) is a set of free functions over the state word
+  and waker slots, with the half's bit roles as const parameters, instead of
+  `Channel<T>` methods. It is generated once per half rather than once per
+  payload type, and the channel layout is unchanged. A probe instantiating
+  five payload types drops from about 1,290 to about 760 oneshot LLVM lines per
+  type (6,473 to 4,873 in all, release without LTO); paired criterion runs of
+  send/try-recv, register/send/poll, poll-closed/drop-receiver and
+  register/drop-sender (before vs after, six, two, two and two rounds) read
+  40.1 vs 40.6 ns, 71.3 vs 71.7 ns, 62.1 vs 59.8 ns and 58.4 vs 58.0 ns.
 
 ### Fixed
 
