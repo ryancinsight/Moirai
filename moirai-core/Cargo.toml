@@ -14,6 +14,8 @@ rust-version.workspace = true
 description = "Core abstractions and traits for the Moirai concurrency library"
 
 [dependencies]
+# Byte budgets as exact integer `Information` (`moirai_core::bytes`).
+aequitas = { workspace = true }
 moirai-utils = { workspace = true, default-features = false }
 mnemosyne = { workspace = true, optional = true }
 themis = { workspace = true, optional = true }

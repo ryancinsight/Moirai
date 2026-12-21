@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- The workspace moves to aequitas 0.12.0, the first release with the `Byte`
+  unit and exact integer construction. `moirai-async`'s `RateLimiter::new`
+  takes the aequitas 0.12 `Frequency`, so its callers move to aequitas 0.12
+  too.
 - **0.14.3 roadmap step**: `moirai_iter` execution contexts (`ExecutionContext`,
   `ParallelContext`, `AsyncContext`, `HybridContext`) return
   `Result<_, ExecutionError>` instead of `Result<_, Box<dyn Error + Send + Sync>>`.
@@ -50,6 +54,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Typed byte budgets (aequitas#223). `moirai_core::bytes` adds `ByteSize`,
+  aequitas `Information` stored as an exact integer bit count, with
+  `byte_size`/`try_byte_size` and `byte_count`/`byte_count_u64`. Every public
+  byte budget now has a typed form beside its raw count: `ServerConfig` and
+  `WebSocketConfig` `max_*_size` getters and `with_max_*_size` setters,
+  `HttpClient::set_max_response_size`/`max_response_size`,
+  `codec::read_response_within`,
+  `ShardedResourcePool::with_byte_budget`/`byte_budget`,
+  `PerformanceMetrics::memory_used`, `units_per_task_of` and
+  `unit_task_size`, `WebSocketLimits::with_message_size`/`max_message_size`,
+  `WebLocation::parameter_within`, `WebFile::byte_size` and `DroppedFile::size`.
+  Getters return `Result`, since a raw `usize::MAX` "no limit" is above
+  `MAX_BYTES` on 64-bit targets. The raw forms stay undeprecated until
+  0.15.0, so a downstream `-D warnings` build does not break on a patch
+  update.
 - `moirai-executor`: `HybridExecutor::map_collect_chunks_or_inline` collects
   ordered parallel output straight into one allocation, running each chunk
   closure exactly once. `moirai-parallel` (`map_collect_*`,
@@ -98,6 +117,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `moirai-pal`: a browser file size above `Number.MAX_SAFE_INTEGER` is
+  rejected, since the browser can no longer report it exactly.
 - `ThreadScheduler::join` no longer returns while work is still queued. Its
   quiescence check read the pending and active counters one at a time, so a
   running job that admitted a child and then finished could pass between the

@@ -172,11 +172,7 @@ impl HttpRequest {
     }
 }
 
-fn request_body_length(
-    head: &HttpRequestHead,
-    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
-    max_body_bytes: usize,
-) -> io::Result<usize> {
+fn request_body_length(head: &HttpRequestHead, max_body_bytes: usize) -> io::Result<usize> {
     if head.header("transfer-encoding").is_some() {
         return Err(invalid_data(
             "transfer-encoded HTTP request bodies are not supported",
@@ -236,10 +232,9 @@ mod tests {
         wire.extend_from_slice(&bytes);
         wire.push(b'x');
         let mut reader = Reader(&wire);
-        let config = ServerConfig {
-            max_body_bytes: bytes.len(),
-            ..ServerConfig::default()
-        };
+        let config = ServerConfig::default()
+            .with_max_body_size(moirai_core::bytes::byte_size(bytes.len()))
+            .expect("a whole byte count");
         let request = moirai::block_on(read_request_inner(&mut reader, &config))
             .expect("read a body that spans the header prefetch and multiple read windows");
         assert_eq!(request.body(), bytes);
@@ -260,10 +255,9 @@ mod tests {
                 io::ErrorKind::InvalidData,
             ),
         ] {
-            let config = ServerConfig {
-                max_body_bytes: 1_048_576,
-                ..ServerConfig::default()
-            };
+            let config = ServerConfig::default()
+                .with_max_body_size(moirai_core::bytes::byte_size(1_048_576))
+                .expect("a whole byte count");
             let err = moirai::block_on(read_request_inner(&mut Reader(wire), &config))
                 .expect_err("body framing must fail");
             assert_eq!(err.kind(), expected);

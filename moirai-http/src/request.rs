@@ -61,7 +61,6 @@ impl HttpRequestHead {
 /// Read one bounded HTTP request head and preserve bytes after its delimiter.
 pub(crate) async fn read_request_head<S: AsyncReadExt + Unpin>(
     stream: &mut S,
-    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     max_header_bytes: usize,
     max_header_count: usize,
 ) -> io::Result<(HttpRequestHead, Vec<u8>)> {

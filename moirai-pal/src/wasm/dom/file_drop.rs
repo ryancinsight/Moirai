@@ -3,6 +3,7 @@
 use super::super::WebFile;
 use super::WebEvent;
 use crate::drop_validation::{file_name, media_type, parse_size, validate_file_count};
+use moirai_core::bytes::{ByteSize, try_byte_size};
 use std::io;
 use wasm_bindgen::JsCast;
 use web_sys::{DragEvent, File, FileList, HtmlInputElement, MouseEvent};
@@ -12,7 +13,6 @@ use web_sys::{DragEvent, File, FileList, HtmlInputElement, MouseEvent};
 pub struct DroppedFile {
     name: String,
     media_type: String,
-    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     size_bytes: u64,
 }
 
@@ -49,6 +49,13 @@ impl DroppedFile {
     pub const fn size_bytes(&self) -> u64 {
         self.size_bytes
     }
+
+    /// Returns the browser-provided file size as a typed size.
+    #[must_use]
+    pub fn size(&self) -> ByteSize {
+        try_byte_size(self.size_bytes)
+            .expect("invariant: a browser file size is at most 2^53 bytes")
+    }
 }
 
 /// Owns one browser-selected file and its validated display metadata.
@@ -80,6 +87,12 @@ impl DroppedFileAccess {
     #[must_use]
     pub const fn size_bytes(&self) -> u64 {
         self.metadata.size_bytes()
+    }
+
+    /// Returns the browser-provided file size as a typed size.
+    #[must_use]
+    pub fn size(&self) -> ByteSize {
+        self.metadata.size()
     }
 
     /// Reads the next bounded chunk into a caller-provided buffer.

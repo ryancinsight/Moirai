@@ -17,6 +17,7 @@ categories = ["network-programming", "web-programming::http-client", "web-progra
 # gated zero cfg sites and were removed.
 
 [dependencies]
+moirai-core = { workspace = true }
 moirai-async = { workspace = true }
 moirai-crypto = { workspace = true }
 moirai-tls = { workspace = true }

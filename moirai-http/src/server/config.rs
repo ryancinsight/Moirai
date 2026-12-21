@@ -3,6 +3,8 @@
 use std::io;
 use std::time::Duration;
 
+use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count, try_byte_size_usize};
+
 use crate::request::MAX_HEADER_SLOTS;
 
 /// Default maximum number of accepted connections tracked by the listener.
@@ -24,18 +26,12 @@ pub struct ServerConfig {
     /// Maximum number of concurrent accepted connections.
     pub max_connections: usize,
     /// Maximum bytes read while parsing one request head.
-    ///
-    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub max_header_bytes: usize,
     /// Maximum request and response header count.
     pub max_header_count: usize,
     /// Maximum request body size.
-    ///
-    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub max_body_bytes: usize,
     /// Maximum logical response size, including the response body.
-    ///
-    /// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     pub max_response_bytes: usize,
     /// Deadline for one complete request read or response write.
     pub request_timeout: Duration,
@@ -81,6 +77,63 @@ impl ServerConfig {
         Ok(config)
     }
 
+    /// Maximum size of one request head.
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the raw limit is above
+    /// [`moirai_core::bytes::MAX_BYTES`], such as a `usize::MAX` "no limit".
+    pub fn max_header_size(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size_usize(self.max_header_bytes)
+    }
+
+    /// Maximum size of one request body.
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the raw limit is above
+    /// [`moirai_core::bytes::MAX_BYTES`], such as a `usize::MAX` "no limit".
+    pub fn max_body_size(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size_usize(self.max_body_bytes)
+    }
+
+    /// Maximum logical size of one response, including its body.
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the raw limit is above
+    /// [`moirai_core::bytes::MAX_BYTES`], such as a `usize::MAX` "no limit".
+    pub fn max_response_size(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size_usize(self.max_response_bytes)
+    }
+
+    /// Set the maximum size of one request head.
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError`] when `size` is not a whole number of bytes or
+    /// does not fit in `usize`.
+    pub fn with_max_header_size(mut self, size: ByteSize) -> Result<Self, ByteSizeError> {
+        self.max_header_bytes = byte_count(size)?;
+        Ok(self)
+    }
+
+    /// Set the maximum size of one request body.
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError`] when `size` is not a whole number of bytes or
+    /// does not fit in `usize`.
+    pub fn with_max_body_size(mut self, size: ByteSize) -> Result<Self, ByteSizeError> {
+        self.max_body_bytes = byte_count(size)?;
+        Ok(self)
+    }
+
+    /// Set the maximum logical size of one response, including its body.
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError`] when `size` is not a whole number of bytes or
+    /// does not fit in `usize`.
+    pub fn with_max_response_size(mut self, size: ByteSize) -> Result<Self, ByteSizeError> {
+        self.max_response_bytes = byte_count(size)?;
+        Ok(self)
+    }
+
     /// Validate this configuration before allocating or binding sockets.
     ///
     /// # Errors
@@ -110,6 +163,46 @@ fn invalid_input(message: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_sizes_round_trip_and_reject_partial_bytes() {
+        use moirai_core::bytes::{Byte, ByteSize, ByteSizeError, byte_size};
+
+        let config = ServerConfig::default()
+            .with_max_header_size(byte_size(8 * 1024))
+            .and_then(|config| config.with_max_body_size(byte_size(2 * 1024 * 1024)))
+            .and_then(|config| config.with_max_response_size(byte_size(3 * 1024 * 1024)))
+            .expect("whole byte counts");
+        assert_eq!(config.max_header_size(), Ok(byte_size(8 * 1024)));
+        assert_eq!(config.max_body_size(), Ok(byte_size(2 * 1024 * 1024)));
+        assert_eq!(config.max_response_size(), Ok(byte_size(3 * 1024 * 1024)));
+        let unbounded = ServerConfig::new(
+            1,
+            usize::MAX,
+            4,
+            usize::MAX,
+            usize::MAX,
+            Duration::from_secs(1),
+        )
+        .expect("usize::MAX is a valid raw limit");
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(unbounded.max_body_size(), Err(ByteSizeError::TooLarge));
+        #[cfg(not(target_pointer_width = "64"))]
+        assert!(unbounded.max_body_size().is_ok());
+        config.validate().expect("typed limits stay valid");
+
+        // One and a half bytes.
+        let partial = ByteSize::from_base(
+            ByteSize::try_from_unit::<Byte>(1)
+                .expect("one byte")
+                .into_base()
+                + 4,
+        );
+        assert_eq!(
+            ServerConfig::default().with_max_body_size(partial),
+            Err(ByteSizeError::NotWholeBytes)
+        );
+    }
 
     #[test]
     fn configuration_rejects_unbounded_values() {

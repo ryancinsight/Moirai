@@ -462,6 +462,25 @@ fn test_sharded_resource_pool_basic() {
 }
 
 #[test]
+fn test_sharded_resource_pool_typed_byte_budget() {
+    use moirai_core::bytes::{ByteSizeError, MAX_BYTES, byte_size};
+
+    let pool =
+        ShardedResourcePool::<TestResource>::with_byte_budget(16, byte_size(1024)).expect("bytes");
+    assert_eq!(pool.byte_budget(), Ok(byte_size(1024)));
+    pool.recycle(TestResource { id: 1, size: 100 });
+    assert_eq!(pool.take_at_least(100).map(|resource| resource.id), Some(1));
+
+    let unbounded = ShardedResourcePool::<TestResource>::new(16, u64::MAX);
+    assert_eq!(unbounded.byte_budget(), Err(ByteSizeError::TooLarge));
+    assert!(
+        ShardedResourcePool::<TestResource>::new(16, MAX_BYTES)
+            .byte_budget()
+            .is_ok()
+    );
+}
+
+#[test]
 fn test_sharded_resource_pool_zero_count_retains_nothing() {
     let pool = ShardedResourcePool::<TestResource>::new(0, 1024);
 

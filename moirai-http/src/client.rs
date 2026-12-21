@@ -4,6 +4,7 @@ use std::io;
 use std::time::Duration;
 
 use moirai_async::timer::timeout;
+use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count, try_byte_size_usize};
 use moirai_tls::TlsConnector;
 
 use crate::codec::{DEFAULT_MAX_RESPONSE_BYTES, read_response, write_request};
@@ -25,7 +26,6 @@ pub struct HttpClient {
     idle_timeout: Duration,
     max_redirects: usize,
     request_timeout: Duration,
-    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     max_response_bytes: usize,
 }
 
@@ -74,6 +74,28 @@ impl HttpClient {
     /// rejected with [`io::ErrorKind::InvalidData`].
     pub fn set_max_response_bytes(&mut self, bytes: usize) {
         self.max_response_bytes = bytes;
+    }
+
+    /// Set the maximum size buffered while parsing one response.
+    ///
+    /// The limit includes response headers and body. A peer exceeding it is
+    /// rejected with [`io::ErrorKind::InvalidData`].
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError`] when `size` is not a whole number of bytes or
+    /// does not fit in `usize`; the limit is unchanged.
+    pub fn set_max_response_size(&mut self, size: ByteSize) -> Result<(), ByteSizeError> {
+        self.max_response_bytes = byte_count(size)?;
+        Ok(())
+    }
+
+    /// The maximum size buffered while parsing one response.
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the raw limit is above
+    /// [`moirai_core::bytes::MAX_BYTES`], such as a `usize::MAX` "no limit".
+    pub fn max_response_size(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size_usize(self.max_response_bytes)
     }
 
     /// Set the maximum idle connections retained per origin.

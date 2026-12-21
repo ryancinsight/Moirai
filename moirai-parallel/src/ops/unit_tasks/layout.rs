@@ -1,6 +1,8 @@
 //! Unit-task planning: the bytes-per-task arithmetic shared by the
 //! [`for_each_unit_task_*`](self) operators (ADR 0059).
 
+use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count, byte_size};
+
 use crate::policy::ExecutionPolicy;
 
 /// Bytes of work one scheduled task carries.
@@ -12,7 +14,12 @@ use crate::policy::ExecutionPolicy;
 /// 2026-09-09), and leto-ops' batched transpose settled on the same width. It
 /// stays inside one core's L2.
 pub const UNIT_TASK_BYTES: usize = 64 * 1024;
-// TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
+
+/// [`UNIT_TASK_BYTES`] as a typed size.
+#[must_use]
+pub fn unit_task_size() -> ByteSize {
+    byte_size(UNIT_TASK_BYTES)
+}
 
 /// Units one task carries when each unit moves `unit_bytes`, never fewer than
 /// one: a unit at or above [`UNIT_TASK_BYTES`] is a task on its own.
@@ -20,6 +27,16 @@ pub const UNIT_TASK_BYTES: usize = 64 * 1024;
 pub const fn units_per_task(unit_bytes: usize) -> usize {
     let per_task = UNIT_TASK_BYTES / if unit_bytes == 0 { 1 } else { unit_bytes };
     if per_task == 0 { 1 } else { per_task }
+}
+
+/// [`units_per_task`] for a unit that moves `unit_size`.
+///
+/// # Errors
+///
+/// Returns [`ByteSizeError`] when `unit_size` is not a whole number of bytes
+/// or does not fit in `usize`.
+pub fn units_per_task_of(unit_size: ByteSize) -> Result<usize, ByteSizeError> {
+    byte_count(unit_size).map(units_per_task)
 }
 
 /// Task layout of a unit-task pass over `len` elements.

@@ -81,6 +81,20 @@ pub async fn write_request<S: AsyncWrite + Unpin>(
     write_head_and_body(stream, &req, body.unwrap_or_default()).await
 }
 
+/// [`read_response`] with a typed response limit.
+///
+/// # Errors
+/// As [`read_response`], and `InvalidInput` when `max_response_size` is not a
+/// whole number of bytes or does not fit in `usize`.
+pub async fn read_response_within<S: AsyncReadExt + Unpin>(
+    stream: &mut S,
+    is_head: bool,
+    max_response_size: moirai_core::bytes::ByteSize,
+) -> io::Result<Response> {
+    let max_response_bytes = moirai_core::bytes::byte_count(max_response_size)?;
+    read_response(stream, is_head, max_response_bytes).await
+}
+
 /// Parse a full HTTP response from `stream`. `is_head` suppresses body reading.
 ///
 /// Interim `1xx` responses other than `101` are read and discarded until the
@@ -96,7 +110,6 @@ pub async fn write_request<S: AsyncWrite + Unpin>(
 pub async fn read_response<S: AsyncReadExt + Unpin>(
     stream: &mut S,
     is_head: bool,
-    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     max_response_bytes: usize,
 ) -> io::Result<Response> {
     let mut r = ResponseBuffer::new(stream, max_response_bytes);
@@ -340,6 +353,27 @@ mod tests {
 
     pub(super) fn read(data: Vec<u8>, max: usize) -> io::Result<Response> {
         moirai::block_on(read_response(&mut MockReader::new(data), false, max))
+    }
+
+    #[test]
+    fn typed_response_limit_reads_like_the_byte_count() {
+        use moirai_core::bytes::byte_size;
+
+        let wire = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec();
+        let response = moirai::block_on(read_response_within(
+            &mut MockReader::new(wire.clone()),
+            false,
+            byte_size(wire.len()),
+        ))
+        .expect("a response within its typed limit");
+        assert_eq!(response.body, b"ok");
+        let err = moirai::block_on(read_response_within(
+            &mut MockReader::new(wire.clone()),
+            false,
+            byte_size(wire.len() - 1),
+        ))
+        .expect_err("one byte over the typed limit");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

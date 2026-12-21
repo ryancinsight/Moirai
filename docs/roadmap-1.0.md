@@ -52,9 +52,10 @@ These items would each force a 2.0 if they shipped in 1.0 unchanged.
    `Box<dyn Error>` from `HybridExecutorBuilder::build` (not `Send + Sync`)
    and from every `moirai-iter` execution context.
 3. **Raw unit integers (#781).** Durations and rates as `*_us`, `*_ns`,
-   `permits_per_second`; byte budgets as `max_*_bytes` (23 `TODO(aequitas#223)`
-   sites). Byte budgets need the `Byte` unit and integer construction in
-   aequitas#223 first.
+   `permits_per_second`; byte budgets as `max_*_bytes`. aequitas 0.12.0
+   shipped #223 (`Byte` and exact integer construction), and 0.14.10 adds a
+   typed `ByteSize` form beside each budget; the raw forms are deprecated in
+   0.15.0.
 4. **Public ties to 0.x crates.**
    - First-party Moirai crates still on `0.12`: `moirai-stream` (re-exported
      by `moirai-iter`), `moirai-async-macros` (re-exported `main`),
@@ -62,7 +63,8 @@ These items would each force a 2.0 if they shipped in 1.0 unchanged.
      Unix and Windows).
    - Third-party 0.x: `rustls 0.23` and `futures-rustls 0.26` types in
      `moirai-tls`, `moirai-quic` and `moirai-http::conn::Conn`.
-   - Atlas providers: `aequitas 0.11`, `0.12` from 0.14.0 (`RateLimiter::new`), `melinoe 0.10`
+   - Atlas providers: `aequitas 0.11`, `0.12` from 0.14.0 (`RateLimiter::new`,
+     and `moirai_core::bytes` re-exports `Information` and `Byte`), `melinoe 0.10`
      (`moirai_parallel::melinoe_ext`, default facade feature),
      `themis-topology 0.11` and `mnemosyne-memory-core 0.4` (`moirai-gpu`).
      The same rule applies to aequitas: a 1.0 Moirai that exposes aequitas
@@ -107,7 +109,7 @@ row says so.
 | 0.14.7 | core, executor, iter | Documented replacements for cross-crate `#[doc(hidden)] pub` items (`MapOutput`, `MapOutputChunks`, `diagnostic_*`). `MapOutput`: `HybridExecutor::map_collect_chunks_or_inline` replaces it in every consumer, and the hidden type is deprecated, moving into the executor in 0.15.0. `diagnostic_*`: documented as unstable feature-gated benchmark probes outside semver, like the scheduler probes; no longer hidden. The `cfg(fuzzing)` IPC layout hooks stay hidden, since only the separate fuzz workspace builds them. | No workspace crate needs a hidden item. |
 | 0.14.8 | http, tests, fuzz | #766: 1xx interim responses, `Connection` token list, HTTP/1.0 keep-alive. #779: `ipc_layout` fuzz reaches its overflow branches; vacuous ordering assertions replaced. | Regression tests; overflow branches covered. |
 | 0.14.9 | pal, crypto | #787 via draft #789; #810 via drafts #812/#813. Finish the existing drafts rather than opening competing PRs. | Issues closed by those PRs. |
-| 0.14.10 | aequitas (provider), then http, sync, iter, parallel, pal, quic | Root fix aequitas#223 (`Byte` unit, integer construction), shipped as an additive aequitas `0.12.x` patch so Moirai can take it in a patch; add typed byte-budget forms for the `TODO(aequitas#223)` sites (except webview, which leaves in 0.15.0) and the QUIC sites from #831; deprecate the raw forms. If #223 needs an aequitas minor, this step moves into 0.15.0. | Every byte budget has a typed form. |
+| 0.14.10 | aequitas (provider), then core, http, sync, iter, parallel, pal | Root fix aequitas#223 shipped in aequitas 0.12.0 (`Byte`, exact `Quantity<u64>`/`Quantity<usize>` construction). That is an aequitas minor, so the bump rides in 0.14.0 while 0.14.0 is unpublished. `moirai_core::bytes::ByteSize` plus a typed form beside every public byte budget (webview excepted, as it leaves in 0.15.0; QUIC follows #831 with the Atlas release task). Raw forms are deprecated in 0.15.0 rather than here, so a downstream `-D warnings` build does not break on a patch. | Every byte budget has a typed form. |
 | 0.14.11 | tls, quic, http | Moirai-owned newtypes for the rustls/futures-rustls types on the public surface; raw re-exports stay, to move behind `rustls-compat` in 0.15.0. | Every public rustls use has a newtype path. |
 | 0.14.12 | pal | #848 step 1: the event-wait seam Métis needs (no presentation types), after #789 and #833 as #848 asks. | Métis builds on the seam. |
 | 0.14.13 | executor, iter, scheduler | Monomorphization from a `cargo llvm-lines` pass, internal only. Known target: chunk orchestration in `for_each_indexed`/`map_reduce_indexed` (one copy per scheduler class and closure pair) moved into a non-generic inner function. Done for `for_each_indexed`, `map_reduce_indexed` and `ThreadScheduler::scope` (54,687 to 37,132 LLVM lines on a probe binary), and for `moirai_parallel::scope` (about 460 to 170 lines per body); the iter contexts are the next target. | llvm-lines, size and bench deltas; no `benchmark_contracts` regression. |

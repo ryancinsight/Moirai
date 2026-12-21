@@ -62,9 +62,9 @@ dependencies = [
 
 [[package]]
 name = "aequitas"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6e3faed630fb2e7b938e5aea5164ac71cfb2a562ee6935e810d930ac2e18c7a"
+checksum = "fe41f8003444281beb1724a105e7e98b991978a581474588614d9fb23fa4fff8"
 dependencies = [
  "eunomia",
  "typenum",
@@ -1286,6 +1286,7 @@ dependencies = [
 name = "moirai-core"
 version = "1.0.0-rc.1"
 dependencies = [
+ "aequitas",
  "bytemuck",
  "criterion",
  "libc",
@@ -1351,6 +1352,7 @@ dependencies = [
  "http",
  "httparse",
  "moirai-async",
+ "moirai-core",
  "moirai-crypto",
  "moirai-runtime",
  "moirai-tls",

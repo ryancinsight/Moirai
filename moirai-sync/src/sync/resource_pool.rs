@@ -2,6 +2,8 @@ use std::collections::{VecDeque, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count_u64, try_byte_size};
+
 use crate::sync::spin_lock::SpinLock;
 
 const SHARD_COUNT: usize = 4;
@@ -104,7 +106,6 @@ impl<T> Shard<T> {
 pub struct ShardedResourcePool<T> {
     shards: [Shard<T>; SHARD_COUNT],
     max_buffers: usize,
-    // TODO(aequitas#223): integer byte count until `Information` can be built in `Byte` exactly.
     max_bytes: u64,
     #[cfg(test)]
     test_hook: test_support::Hook,
@@ -126,9 +127,9 @@ impl<T> std::fmt::Debug for ShardedResourcePool<T> {
 impl<T: SizeBounded> ShardedResourcePool<T> {
     /// Construct a new pool with the given capacity limits.
     ///
-    /// `max_bytes` stays a `u64` byte count.
-    /// TODO(aequitas#223): integer `Information` in `Byte` is not constructible yet.
-    /// The checked atomic reservation below keeps that exact `u64`.
+    /// `max_bytes` is a `u64` byte count; [`Self::with_byte_budget`] takes it
+    /// as a typed [`ByteSize`]. The checked atomic reservation below keeps the
+    /// exact `u64`.
     #[must_use]
     pub fn new(max_buffers: usize, max_bytes: u64) -> Self {
         Self {
@@ -138,6 +139,30 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
             #[cfg(test)]
             test_hook: test_support::Hook::new(),
         }
+    }
+
+    /// Construct a new pool whose retained resources total at most `max_size`.
+    ///
+    /// A typed size holds at most [`moirai_core::bytes::MAX_BYTES`]; an
+    /// unbounded `u64::MAX` budget goes through [`Self::new`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ByteSizeError::NotWholeBytes`] when `max_size` is not a whole
+    /// number of bytes.
+    pub fn with_byte_budget(max_buffers: usize, max_size: ByteSize) -> Result<Self, ByteSizeError> {
+        Ok(Self::new(max_buffers, byte_count_u64(max_size)?))
+    }
+
+    /// The byte budget shared by every shard.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ByteSizeError::TooLarge`] when the pool was built with
+    /// [`Self::new`] and a `max_bytes` above [`moirai_core::bytes::MAX_BYTES`],
+    /// such as `u64::MAX` for an unbounded budget.
+    pub fn byte_budget(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.max_bytes)
     }
 
     /// Retrieve the thread-local shard index.
