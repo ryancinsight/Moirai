@@ -1,45 +1,72 @@
 //! Core async iterator traits.
 
 use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use super::adapters::{
     AsyncEnumerate, AsyncFilter, AsyncMap, AsyncParallelAdapter, AsyncSkip, AsyncTake, AsyncZip,
 };
-use super::consumers::{AsyncCollect, AsyncFold, AsyncForEach, AsyncReduce};
+use super::consumers::{AsyncCollect, AsyncFold, AsyncForEach, AsyncNext, AsyncReduce};
 use super::parallel::{self, ParAsyncFilter, ParAsyncMap};
 
-/// Core async iterator trait for async/await compatible iteration
+/// A lazily evaluated, poll-driven sequence of values (ADR 0018).
+///
+/// Every adapter and terminal advances only when polled. A user future
+/// returned by a closure is polled in place by the adapter that created it, so
+/// `Pending` propagates to the caller's waker and no thread is parked: a
+/// pipeline can be driven from inside `join!` alongside the futures that
+/// complete its items. Prefix adapters such as [`take`](Self::take) stop
+/// polling their upstream once satisfied, so unneeded items are never
+/// produced.
 pub trait AsyncIterator: Send {
     /// The type of items yielded by this async iterator
     type Item: Send;
 
-    /// Materialize the iterator into its logical item sequence.
-    fn into_vec(self) -> Vec<Self::Item>
+    /// Attempt to pull the next item.
+    ///
+    /// Returns `Poll::Ready(Some(item))` for the next item, `Poll::Ready(None)`
+    /// when the sequence is exhausted, and `Poll::Pending` after registering
+    /// `cx`'s waker when the next item is not ready yet. Behaviour after
+    /// `Ready(None)` is implementation-defined; the provided sources and
+    /// adapters keep returning `Ready(None)`.
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>>;
+
+    /// Bounds on the number of items left, as for [`Iterator::size_hint`].
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, None)
+    }
+
+    /// Future resolving to the next item, for `while let Some(x) = it.next().await`.
+    fn next(&mut self) -> AsyncNext<'_, Self>
     where
-        Self: Sized;
+        Self: Sized + Unpin,
+    {
+        AsyncNext::new(self)
+    }
 
     /// Async map operation that transforms each element
-    fn map<F, Fut, R>(self, map_fn: F) -> AsyncMap<Self, F>
+    fn map<F, Fut>(self, map_fn: F) -> AsyncMap<Self, F, Fut>
     where
         Self: Sized,
-        F: Fn(Self::Item) -> Fut + Send + Sync,
-        Fut: Future<Output = R> + Send,
-        R: Send,
+        F: FnMut(Self::Item) -> Fut + Send,
+        Fut: Future + Send,
+        Fut::Output: Send,
     {
         AsyncMap::new(self, map_fn)
     }
 
     /// Async filter operation
-    fn filter<F, Fut>(self, filter_fn: F) -> AsyncFilter<Self, F>
+    fn filter<F, Fut>(self, filter_fn: F) -> AsyncFilter<Self, F, Fut>
     where
         Self: Sized,
-        F: Fn(&Self::Item) -> Fut + Send + Sync,
+        F: FnMut(&Self::Item) -> Fut + Send,
         Fut: Future<Output = bool> + Send,
     {
         AsyncFilter::new(self, filter_fn)
     }
 
-    /// Retain at most `count` items from the logical async stream prefix.
+    /// Yield at most `count` items; the upstream is not polled after that.
     fn take(self, count: usize) -> AsyncTake<Self>
     where
         Self: Sized,
@@ -73,10 +100,10 @@ pub trait AsyncIterator: Send {
     }
 
     /// Async for_each operation with side effects
-    fn for_each<F, Fut>(self, func: F) -> AsyncForEach<Self, F>
+    fn for_each<F, Fut>(self, func: F) -> AsyncForEach<Self, F, Fut>
     where
         Self: Sized,
-        F: Fn(Self::Item) -> Fut + Send + Sync,
+        F: FnMut(Self::Item) -> Fut + Send,
         Fut: Future<Output = ()> + Send,
     {
         AsyncForEach::new(self, func)
@@ -86,16 +113,16 @@ pub trait AsyncIterator: Send {
     fn collect<C>(self) -> AsyncCollect<Self, C>
     where
         Self: Sized,
-        C: Default + Extend<Self::Item> + Send,
+        C: FromIterator<Self::Item>,
     {
         AsyncCollect::new(self)
     }
 
     /// Fold operation with async function
-    fn fold<T, F, Fut>(self, init: T, fold_fn: F) -> AsyncFold<Self, T, F>
+    fn fold<T, F, Fut>(self, init: T, fold_fn: F) -> AsyncFold<Self, T, F, Fut>
     where
         Self: Sized,
-        F: Fn(T, Self::Item) -> Fut + Send + Sync,
+        F: FnMut(T, Self::Item) -> Fut + Send,
         Fut: Future<Output = T> + Send,
         T: Send,
     {
@@ -103,10 +130,10 @@ pub trait AsyncIterator: Send {
     }
 
     /// Reduce operation for async iterators
-    fn reduce<F, Fut>(self, reduce_fn: F) -> AsyncReduce<Self, F>
+    fn reduce<F, Fut>(self, reduce_fn: F) -> AsyncReduce<Self, F, Fut>
     where
         Self: Sized,
-        F: Fn(Self::Item, Self::Item) -> Fut + Send + Sync,
+        F: FnMut(Self::Item, Self::Item) -> Fut + Send,
         Fut: Future<Output = Self::Item> + Send,
     {
         AsyncReduce::new(self, reduce_fn)
@@ -121,24 +148,39 @@ pub trait AsyncIterator: Send {
     }
 }
 
+impl<I> AsyncIterator for &mut I
+where
+    I: AsyncIterator + Unpin + ?Sized,
+{
+    type Item = I::Item;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut **self.get_mut()).poll_next(cx)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (**self).size_hint()
+    }
+}
+
 /// Parallel async iterator for CPU+async hybrid workloads
 pub trait AsyncParallelIterator: AsyncIterator {
-    /// Execute async operations in parallel with controlled concurrency
-    fn par_map<F, Fut, R>(self, concurrency: usize, map_fn: F) -> ParAsyncMap<Self, F>
+    /// Map with at most `concurrency` item futures in flight, yielding in input order.
+    fn par_map<F, Fut>(self, concurrency: usize, map_fn: F) -> ParAsyncMap<Self, F>
     where
         Self: Sized,
-        F: Fn(Self::Item) -> Fut + Send + Sync,
-        Fut: Future<Output = R> + Send,
-        R: Send,
+        F: FnMut(Self::Item) -> Fut + Send,
+        Fut: Future + Send,
+        Fut::Output: Send,
     {
         ParAsyncMap::new(self, concurrency, map_fn)
     }
 
-    /// Parallel async filter with concurrency control
+    /// Filter with at most `concurrency` predicate futures in flight, in input order.
     fn par_filter<F, Fut>(self, concurrency: usize, filter_fn: F) -> ParAsyncFilter<Self, F>
     where
         Self: Sized,
-        F: Fn(&Self::Item) -> Fut + Send + Sync,
+        F: FnMut(&Self::Item) -> Fut + Send,
         Fut: Future<Output = bool> + Send,
     {
         ParAsyncFilter::new(self, concurrency, filter_fn)
@@ -151,7 +193,7 @@ pub trait AsyncParallelIterator: AsyncIterator {
     fn par_for_each<F, Fut>(self, concurrency: usize, func: F) -> impl Future<Output = ()> + Send
     where
         Self: Sized,
-        F: Fn(Self::Item) -> Fut + Send + Sync,
+        F: FnMut(Self::Item) -> Fut + Send,
         Fut: Future<Output = ()> + Send,
     {
         parallel::for_each(self, concurrency, func)

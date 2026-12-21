@@ -11,7 +11,7 @@ mod ordered;
 mod unordered;
 mod wake;
 
-pub(crate) use ordered::retained_buffered;
+pub(crate) use ordered::{RetainedBuffered, retained_buffered};
 pub(crate) use unordered::retained_unordered;
 
 use wake::WakeBlock;

@@ -568,12 +568,13 @@ jobs:
           --skip ipc::
           -Zunstable-options --report-time --test-threads=1
 
-      - name: Interpret the iterator slot, adapter, and sorting tests
+      - name: Interpret the iterator slot, adapter, sorting, and async collect tests
         if: matrix.suite == 'foundation'
         run: >-
           cargo miri test --locked -p moirai-iter --lib --
           stream::slots parallel::adapters
           parallel::sorting::tests::merge_interleaves_two_sorted_runs_stably
+          async_iter::async_iter_tests::collect_
           -Zunstable-options --report-time --test-threads=1
 
       - name: Interpret the async synchronization tests
@@ -667,11 +668,12 @@ jobs:
           --skip ipc::
           -Zunstable-options --report-time --test-threads=1
 
-      - name: Interpret the iterator slot, adapter, and sorting tests
+      - name: Interpret the iterator slot, adapter, sorting, and async collect tests
         run: >-
           cargo miri test --locked -p moirai-iter --lib --
           stream::slots parallel::adapters
           parallel::sorting::tests::merge_interleaves_two_sorted_runs_stably
+          async_iter::async_iter_tests::collect_
           -Zunstable-options --report-time --test-threads=1
 
   # The one job the branch protection requires. A job that fails in this

@@ -1,106 +1,121 @@
 //! Consumer futures driving async iterators to completion.
 //!
-//! Each terminal drives the per-item user futures *cooperatively*: it holds the
-//! materialized item list plus the currently in-flight user future as state, and
-//! on every [`Future::poll`] it polls that in-flight future. On `Ready` it folds
-//! the result and advances to the next item; on `Pending` it returns `Pending`
-//! so the outer waker propagates. No terminal blocks the executor.
-//!
-//! The user closures return unnameable `impl Future` types, so the in-flight
-//! future is type-erased into a `Pin<Box<dyn Future>>` — one allocation per item.
-//! The alternative (threading a generic future type through the trait surface)
-//! would churn every caller; boxing keeps the public shape stable.
+//! Each terminal pulls items through [`AsyncIterator::poll_next`] and polls the
+//! in-flight user future in place. On `Pending` it returns `Pending`, so the
+//! outer waker propagates and no terminal blocks the executor. Nothing runs
+//! until the terminal is first polled, and a terminal dropped unpolled runs no
+//! user code. The in-flight future is stored inline, so a terminal allocates
+//! nothing per item. Like `futures-util`, a terminal keeps pulling while its
+//! upstream stays ready; it has no cooperative budget of its own.
 
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
+
+use pin_project_lite::pin_project;
 
 use super::traits::AsyncIterator;
 
-/// Type-erased in-flight user future.
-type ItemFuture<O> = Pin<Box<dyn Future<Output = O> + Send>>;
-
-/// Async for_each operation.
-pub struct AsyncForEach<I, F>
-where
-    I: AsyncIterator,
-{
-    /// Remaining items in forward order, consumed from the back for O(1) pops.
-    items: Option<Vec<I::Item>>,
-    func: F,
-    in_flight: Option<ItemFuture<()>>,
+/// Future returned by [`AsyncIterator::next`].
+#[must_use = "futures do nothing unless polled"]
+pub struct AsyncNext<'a, I: ?Sized> {
+    iter: &'a mut I,
 }
 
-impl<I, F> AsyncForEach<I, F>
+impl<'a, I: ?Sized> AsyncNext<'a, I> {
+    pub(super) fn new(iter: &'a mut I) -> Self {
+        Self { iter }
+    }
+}
+
+impl<I> Future for AsyncNext<'_, I>
 where
-    I: AsyncIterator,
+    I: AsyncIterator + Unpin + ?Sized,
 {
-    pub(super) fn new(iter: I, func: F) -> Self
-    where
-        I: Sized,
-    {
-        let mut items = iter.into_vec();
-        // Reverse once so `pop` yields items in original order.
-        items.reverse();
+    type Output = Option<I::Item>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut *self.get_mut().iter).poll_next(cx)
+    }
+}
+
+pin_project! {
+    /// Future returned by [`AsyncIterator::for_each`].
+    #[must_use = "futures do nothing unless polled"]
+    pub struct AsyncForEach<I, F, Fut> {
+        #[pin]
+        iter: I,
+        func: F,
+        #[pin]
+        in_flight: Option<Fut>,
+    }
+}
+
+impl<I, F, Fut> AsyncForEach<I, F, Fut> {
+    pub(super) fn new(iter: I, func: F) -> Self {
         Self {
-            items: Some(items),
+            iter,
             func,
             in_flight: None,
         }
     }
 }
 
-impl<I, F, Fut> Future for AsyncForEach<I, F>
+impl<I, F, Fut> Future for AsyncForEach<I, F, Fut>
 where
     I: AsyncIterator,
-    F: Fn(I::Item) -> Fut + Send + Sync,
-    Fut: Future<Output = ()> + Send + 'static,
-    I: Unpin,
-    F: Unpin,
-    I::Item: Unpin,
+    F: FnMut(I::Item) -> Fut,
+    Fut: Future<Output = ()>,
 {
     type Output = ();
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.as_mut().get_mut();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut this = self.project();
         loop {
-            if let Some(fut) = this.in_flight.as_mut() {
-                match fut.as_mut().poll(cx) {
-                    Poll::Ready(()) => this.in_flight = None,
-                    Poll::Pending => return Poll::Pending,
-                }
+            if let Some(fut) = this.in_flight.as_mut().as_pin_mut() {
+                ready!(fut.poll(cx));
+                this.in_flight.set(None);
             }
-            let items = this
-                .items
-                .as_mut()
-                .expect("async for_each polled after completion");
-            match items.pop() {
-                Some(item) => this.in_flight = Some(Box::pin((this.func)(item))),
-                None => {
-                    this.items = None;
-                    return Poll::Ready(());
-                }
+            match ready!(this.iter.as_mut().poll_next(cx)) {
+                Some(item) => this.in_flight.set(Some((this.func)(item))),
+                None => return Poll::Ready(()),
             }
         }
     }
 }
 
-/// Async collect operation.
-///
-/// `collect` performs no per-item async work — items are materialized by the
-/// source and extended into the target collection — so it completes in a single
-/// poll without blocking.
-pub struct AsyncCollect<I, C> {
-    iter: Option<I>,
-    _phantom: PhantomData<C>,
+pin_project! {
+    /// Future returned by [`AsyncIterator::collect`].
+    ///
+    /// Items are buffered in a `Vec` sized from the upstream size hint (the
+    /// lower bound, as `Vec::from_iter` uses, or a known upper bound of at most
+    /// 16 MiB) and turned into the target with `FromIterator` at the end, so a
+    /// `Vec` target takes the buffer without a copy. Other targets see every
+    /// item only once the upstream ends: a `HashSet` or `String` briefly holds
+    /// both, and a `Result<Vec<_>, E>` target does not stop the upstream at
+    /// the first `Err`. Use `fold` or `for_each` to stop early.
+    #[must_use = "futures do nothing unless polled"]
+    pub struct AsyncCollect<I, C>
+    where
+        I: AsyncIterator,
+    {
+        #[pin]
+        iter: I,
+        buffer: Option<Vec<I::Item>>,
+        _target: PhantomData<fn() -> C>,
+    }
 }
 
-impl<I, C> AsyncCollect<I, C> {
+impl<I, C> AsyncCollect<I, C>
+where
+    I: AsyncIterator,
+{
     pub(super) fn new(iter: I) -> Self {
         Self {
-            iter: Some(iter),
-            _phantom: PhantomData,
+            iter,
+            buffer: None,
+            _target: PhantomData,
         }
     }
 }
@@ -108,45 +123,120 @@ impl<I, C> AsyncCollect<I, C> {
 impl<I, C> Future for AsyncCollect<I, C>
 where
     I: AsyncIterator,
-    C: Default + Extend<I::Item> + Send,
-    I: Unpin,
-    C: Unpin,
+    C: FromIterator<I::Item>,
 {
     type Output = C;
 
-    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.as_mut().get_mut();
-        let mut collection = C::default();
-        if let Some(iter) = this.iter.take() {
-            collection.extend(iter.into_vec());
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut this = self.project();
+        let mut buffer = match this.buffer.take() {
+            Some(buffer) => buffer,
+            None => Vec::with_capacity(presize::<I::Item>(this.iter.size_hint())),
+        };
+        loop {
+            match fill_spare(&mut buffer, this.iter.as_mut(), cx) {
+                Fill::Full => {}
+                Fill::Done => {
+                    // An upper-bound presize can leave much of the buffer
+                    // unused after a filter; give that memory back in place.
+                    if buffer.capacity() / 2 > buffer.len() {
+                        buffer.shrink_to_fit();
+                    }
+                    return Poll::Ready(buffer.into_iter().collect());
+                }
+                Fill::Pending => {
+                    *this.buffer = Some(buffer);
+                    return Poll::Pending;
+                }
+            }
         }
-        Poll::Ready(collection)
     }
 }
 
-/// Async fold operation.
-pub struct AsyncFold<I, T, F>
-where
-    I: AsyncIterator,
-{
-    items: Option<Vec<I::Item>>,
-    accumulator: Option<T>,
-    fold_fn: F,
-    in_flight: Option<ItemFuture<T>>,
+/// Items pulled per batch when the size hint gives no spare capacity.
+const COLLECT_BATCH: usize = 64;
+
+/// Largest buffer `collect` reserves up front from an upper size bound.
+const PRESIZE_MAX_BYTES: usize = 16 << 20;
+
+/// Initial buffer length for a collect with this size hint.
+///
+/// A known upper bound up to [`PRESIZE_MAX_BYTES`] is reserved at once, so a
+/// filtered pipeline fills one allocation instead of growing through a chain
+/// of reallocations. Pages of the reservation that are never written are not
+/// touched, and excess capacity is returned when the collect finishes.
+fn presize<T>(hint: (usize, Option<usize>)) -> usize {
+    match hint {
+        (low, Some(high)) if high.saturating_mul(size_of::<T>().max(1)) <= PRESIZE_MAX_BYTES => {
+            high.max(low)
+        }
+        (low, _) => low,
+    }
 }
 
-impl<I, T, F> AsyncFold<I, T, F>
-where
-    I: AsyncIterator,
-{
-    pub(super) fn new(iter: I, init: T, fold_fn: F) -> Self
-    where
-        I: Sized,
-    {
-        let mut items = iter.into_vec();
-        items.reverse();
+enum Fill {
+    Full,
+    Done,
+    Pending,
+}
+
+/// Pull ready items straight into `buffer`'s spare capacity.
+///
+/// The loop makes no call that could reallocate, so the upstream cursor and
+/// the fill count stay in registers; growth happens once per batch.
+#[inline]
+fn fill_spare<I: AsyncIterator>(
+    buffer: &mut Vec<I::Item>,
+    mut iter: Pin<&mut I>,
+    cx: &mut Context<'_>,
+) -> Fill {
+    if buffer.len() == buffer.capacity() {
+        buffer.reserve(COLLECT_BATCH);
+    }
+    let len = buffer.len();
+    let mut filled = 0;
+    let mut outcome = Fill::Full;
+    for slot in buffer.spare_capacity_mut() {
+        match iter.as_mut().poll_next(cx) {
+            Poll::Ready(Some(item)) => {
+                slot.write(item);
+                filled += 1;
+            }
+            Poll::Ready(None) => {
+                outcome = Fill::Done;
+                break;
+            }
+            Poll::Pending => {
+                outcome = Fill::Pending;
+                break;
+            }
+        }
+    }
+    // SAFETY: the loop wrote the first `filled` spare slots, in order, and
+    // `len + filled <= capacity` because `filled` counts slots of the spare
+    // capacity slice. If `poll_next` panics, `set_len` is never reached and
+    // the written items leak instead of being dropped twice.
+    unsafe { buffer.set_len(len + filled) };
+    outcome
+}
+
+pin_project! {
+    /// Future returned by [`AsyncIterator::fold`].
+    #[must_use = "futures do nothing unless polled"]
+    pub struct AsyncFold<I, T, F, Fut> {
+        #[pin]
+        iter: I,
+        accumulator: Option<T>,
+        fold_fn: F,
+        #[pin]
+        in_flight: Option<Fut>,
+    }
+}
+
+impl<I, T, F, Fut> AsyncFold<I, T, F, Fut> {
+    pub(super) fn new(iter: I, init: T, fold_fn: F) -> Self {
         Self {
-            items: Some(items),
+            iter,
             accumulator: Some(init),
             fold_fn,
             in_flight: None,
@@ -154,127 +244,96 @@ where
     }
 }
 
-impl<I, T, F, Fut> Future for AsyncFold<I, T, F>
+impl<I, T, F, Fut> Future for AsyncFold<I, T, F, Fut>
 where
     I: AsyncIterator,
-    F: Fn(T, I::Item) -> Fut + Send + Sync,
-    Fut: Future<Output = T> + Send + 'static,
-    T: Send + Unpin,
-    I: Unpin,
-    F: Unpin,
-    I::Item: Unpin,
+    F: FnMut(T, I::Item) -> Fut,
+    Fut: Future<Output = T>,
 {
     type Output = T;
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.as_mut().get_mut();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut this = self.project();
         loop {
-            if let Some(fut) = this.in_flight.as_mut() {
-                match fut.as_mut().poll(cx) {
-                    Poll::Ready(acc) => {
-                        this.accumulator = Some(acc);
-                        this.in_flight = None;
-                    }
-                    Poll::Pending => return Poll::Pending,
-                }
+            if let Some(fut) = this.in_flight.as_mut().as_pin_mut() {
+                let accumulator = ready!(fut.poll(cx));
+                this.in_flight.set(None);
+                *this.accumulator = Some(accumulator);
             }
-            let items = this
-                .items
-                .as_mut()
-                .expect("async fold polled after completion");
-            match items.pop() {
-                Some(item) => {
-                    let acc = this
-                        .accumulator
-                        .take()
-                        .expect("fold accumulator present between items");
-                    this.in_flight = Some(Box::pin((this.fold_fn)(acc, item)));
-                }
-                None => {
-                    this.items = None;
-                    return Poll::Ready(
-                        this.accumulator
-                            .take()
-                            .expect("fold accumulator present at completion"),
-                    );
-                }
+            assert!(
+                this.accumulator.is_some(),
+                "async fold polled after completion"
+            );
+            let next = ready!(this.iter.as_mut().poll_next(cx));
+            let accumulator = this
+                .accumulator
+                .take()
+                .expect("async fold accumulator checked above");
+            match next {
+                Some(item) => this.in_flight.set(Some((this.fold_fn)(accumulator, item))),
+                None => return Poll::Ready(accumulator),
             }
         }
     }
 }
 
-/// Async reduce operation.
-pub struct AsyncReduce<I, F>
-where
-    I: AsyncIterator,
-{
-    items: Option<Vec<I::Item>>,
-    accumulator: Option<I::Item>,
-    reduce_fn: F,
-    in_flight: Option<ItemFuture<I::Item>>,
+pin_project! {
+    /// Future returned by [`AsyncIterator::reduce`].
+    #[must_use = "futures do nothing unless polled"]
+    pub struct AsyncReduce<I, F, Fut>
+    where
+        I: AsyncIterator,
+    {
+        #[pin]
+        iter: I,
+        accumulator: Option<I::Item>,
+        reduce_fn: F,
+        #[pin]
+        in_flight: Option<Fut>,
+    }
 }
 
-impl<I, F> AsyncReduce<I, F>
+impl<I, F, Fut> AsyncReduce<I, F, Fut>
 where
     I: AsyncIterator,
 {
-    pub(super) fn new(iter: I, reduce_fn: F) -> Self
-    where
-        I: Sized,
-    {
-        let mut items = iter.into_vec();
-        items.reverse();
-        // Seed the accumulator with the first logical item (last after reverse).
-        let accumulator = items.pop();
+    pub(super) fn new(iter: I, reduce_fn: F) -> Self {
         Self {
-            items: Some(items),
-            accumulator,
+            iter,
+            accumulator: None,
             reduce_fn,
             in_flight: None,
         }
     }
 }
 
-impl<I, F, Fut> Future for AsyncReduce<I, F>
+impl<I, F, Fut> Future for AsyncReduce<I, F, Fut>
 where
     I: AsyncIterator,
-    F: Fn(I::Item, I::Item) -> Fut + Send + Sync,
-    Fut: Future<Output = I::Item> + Send + 'static,
-    I: Unpin,
-    F: Unpin,
-    I::Item: Unpin,
+    F: FnMut(I::Item, I::Item) -> Fut,
+    Fut: Future<Output = I::Item>,
 {
     type Output = Option<I::Item>;
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.as_mut().get_mut();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut this = self.project();
         loop {
-            if let Some(fut) = this.in_flight.as_mut() {
-                match fut.as_mut().poll(cx) {
-                    Poll::Ready(acc) => {
-                        this.accumulator = Some(acc);
-                        this.in_flight = None;
-                    }
-                    Poll::Pending => return Poll::Pending,
-                }
+            if let Some(fut) = this.in_flight.as_mut().as_pin_mut() {
+                let accumulator = ready!(fut.poll(cx));
+                this.in_flight.set(None);
+                *this.accumulator = Some(accumulator);
             }
-            let items = this
-                .items
-                .as_mut()
-                .expect("async reduce polled after completion");
-            match items.pop() {
-                Some(item) => {
-                    let acc = this
-                        .accumulator
-                        .take()
-                        .expect("reduce accumulator present once seeded");
-                    this.in_flight = Some(Box::pin((this.reduce_fn)(acc, item)));
-                }
-                None => {
-                    this.items = None;
-                    // Empty input yields `None`; otherwise the folded accumulator.
-                    return Poll::Ready(this.accumulator.take());
-                }
+            match ready!(this.iter.as_mut().poll_next(cx)) {
+                // The first item seeds the accumulator without a reduce step.
+                Some(item) => match this.accumulator.take() {
+                    Some(accumulator) => {
+                        this.in_flight
+                            .set(Some((this.reduce_fn)(accumulator, item)));
+                    }
+                    None => *this.accumulator = Some(item),
+                },
+                // Empty input yields `None`; otherwise the folded accumulator.
+                None => return Poll::Ready(this.accumulator.take()),
             }
         }
     }

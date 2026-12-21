@@ -9,8 +9,8 @@ mod traits;
 pub use adapters::{
     AsyncEnumerate, AsyncFilter, AsyncMap, AsyncParallelAdapter, AsyncSkip, AsyncTake, AsyncZip,
 };
-pub use consumers::{AsyncCollect, AsyncFold, AsyncForEach, AsyncReduce};
-pub use parallel::{ParAsyncFilter, ParAsyncMap};
+pub use consumers::{AsyncCollect, AsyncFold, AsyncForEach, AsyncNext, AsyncReduce};
+pub use parallel::{ParAsyncFilter, ParAsyncMap, ParFilterFn, ParMapFn};
 pub use sources::{AsyncRangeIter, AsyncVecIter};
 pub use traits::{AsyncIterator, AsyncParallelIterator, IntoAsyncIterator};
 

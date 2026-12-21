@@ -40,37 +40,41 @@ async fn pending_once<T>(value: T) -> T {
 }
 
 fn moirai_ready_pipeline(data: Vec<u64>) -> Vec<u64> {
-    data.into_async_iter()
-        .map(|value| async move { value.wrapping_mul(3) })
-        .filter(|value| {
-            let value = *value;
-            async move { value % 2 == 0 }
-        })
-        .into_vec()
+    moirai_executor::block_on(
+        data.into_async_iter()
+            .map(|value| async move { value.wrapping_mul(3) })
+            .filter(|value| {
+                let value = *value;
+                async move { value % 2 == 0 }
+            })
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn moirai_take_skip_pipeline(data: Vec<u64>) -> Vec<u64> {
-    data.into_async_iter()
-        .map(|value| async move { value.wrapping_mul(5).wrapping_add(1) })
-        .take(WINDOW_TAKE)
-        .skip(WINDOW_SKIP)
-        .into_vec()
+    moirai_executor::block_on(
+        data.into_async_iter()
+            .map(|value| async move { value.wrapping_mul(5).wrapping_add(1) })
+            .take(WINDOW_TAKE)
+            .skip(WINDOW_SKIP)
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn moirai_enumerate_zip_pipeline(left: Vec<u64>, right: Vec<u64>) -> u64 {
-    left.into_async_iter()
-        .map(|value| async move { value.wrapping_mul(3) })
-        .zip(
-            right
-                .into_async_iter()
-                .map(|value| async move { value.wrapping_mul(7) }),
-        )
-        .enumerate()
-        .into_vec()
-        .into_iter()
-        .fold(0_u64, |accumulator, (index, (left, right))| {
-            accumulator.wrapping_add((index as u64) ^ left ^ right)
-        })
+    moirai_executor::block_on(
+        left.into_async_iter()
+            .map(|value| async move { value.wrapping_mul(3) })
+            .zip(
+                right
+                    .into_async_iter()
+                    .map(|value| async move { value.wrapping_mul(7) }),
+            )
+            .enumerate()
+            .fold(0_u64, |accumulator, (index, (left, right))| async move {
+                accumulator.wrapping_add((index as u64) ^ left ^ right)
+            }),
+    )
 }
 
 async fn tokio_joinset_ready_pipeline(data: Vec<u64>) -> Vec<u64> {
@@ -143,17 +147,19 @@ async fn tokio_joinset_enumerate_zip_pipeline(left: Vec<u64>, right: Vec<u64>) -
 }
 
 fn moirai_bounded_yield_pipeline(data: Vec<u64>) -> Vec<u64> {
-    data.into_async_iter()
-        .into_parallel()
-        .par_map(BOUNDED_CONCURRENCY, |value| {
-            pending_once(value.wrapping_mul(3))
-        })
-        .into_parallel()
-        .par_filter(BOUNDED_CONCURRENCY, |value| {
-            let value = *value;
-            pending_once(value % 2 == 0)
-        })
-        .into_vec()
+    moirai_executor::block_on(
+        data.into_async_iter()
+            .into_parallel()
+            .par_map(BOUNDED_CONCURRENCY, |value| {
+                pending_once(value.wrapping_mul(3))
+            })
+            .into_parallel()
+            .par_filter(BOUNDED_CONCURRENCY, |value| {
+                let value = *value;
+                pending_once(value % 2 == 0)
+            })
+            .collect::<Vec<_>>(),
+    )
 }
 
 async fn tokio_bounded_yield_pipeline(data: Vec<u64>) -> Vec<u64> {
