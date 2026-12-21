@@ -405,6 +405,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `moirai_spawn_async_ready` 13.7 to 14.6 µs, `moirai_spawn_async_wake_once`
   16.1 to 15.2 µs; best 2,000-task `spawn_async` batch 710 to 743 ns per
   task).
+- `moirai-executor` (code size): every async poll job is now one job type.
+  The queued job owns a type-erased strong reference to its task and reaches
+  the task's poll through a `poll` entry in the task's retention table, so
+  the scheduler's job storage, execution, and drop code compile once instead
+  of once per future type. Each poll makes one more indirect call. LLVM lines
+  (release, LTO off) per spawned future type in
+  `spawn_monomorphization_probe`: 2,038 to 1,620; the probe drops from 63,765
+  to 57,496 lines and `book_task_spawning` from 16,526 to 16,109. Median of
+  four alternating runs: `moirai_spawn_async_ready` 15.4 to 11.3 µs,
+  `moirai_spawn_async_wake_once` 15.0 to 13.0 µs, 1,000-task
+  `async_tasks/moirai_async` 2.26 to 2.06 ms (within run-to-run noise).
 
 ### Fixed
 

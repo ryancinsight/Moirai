@@ -16,7 +16,7 @@ use super::{
     phase::{ASYNC_IDLE, ASYNC_NOTIFIED, ASYNC_POLLING, ASYNC_QUEUED},
 };
 use crate::{
-    registry::StateLease,
+    registry::{OwnedTask, StateLease},
     schedule::{AsyncTask, WorkSubmit},
 };
 
@@ -144,11 +144,7 @@ where
 
     #[inline]
     fn enqueue(self: &Arc<Self>) -> ExecutorResult<()> {
-        let state = Arc::clone(self);
-        self.scheduler
-            .schedule::<AsyncTask, _>(Priority::Normal, None, move |worker_id| {
-                state.poll(worker_id);
-            })
+        enqueue_poll(&self.scheduler, Self::owned_task(self))
     }
 
     /// Discharge a wake absorbed after the inline-repoll budget was consumed.
@@ -186,4 +182,15 @@ where
     fn revert_queued_to_idle(&self) {
         self.state.store(ASYNC_IDLE, Ordering::Release);
     }
+}
+
+/// Queue one poll of `task`; a refused job releases its reference.
+///
+/// Every future type queues this one job type, which reaches the task's poll
+/// through its type-erased table, so the scheduler's job code compiles once
+/// per scheduler rather than once per future.
+fn enqueue_poll<S: WorkSubmit>(scheduler: &S, task: OwnedTask) -> ExecutorResult<()> {
+    scheduler.schedule::<AsyncTask, _>(Priority::Normal, None, move |worker_id| {
+        task.poll(worker_id);
+    })
 }

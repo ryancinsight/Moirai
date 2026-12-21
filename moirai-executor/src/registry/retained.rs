@@ -50,6 +50,9 @@ pub(crate) struct RetainVTable {
     pub(crate) waker: unsafe fn(RetainedTask) -> Waker,
     /// Admit the task's first poll; see [`RetainedTask::schedule`].
     pub(crate) schedule: unsafe fn(RetainedTask) -> ExecutorResult<()>,
+    /// Poll the task on `worker_id`, consuming the strong reference that its
+    /// queued poll job owned; see [`OwnedTask::poll`].
+    pub(crate) poll: unsafe fn(RetainedTask, usize),
 }
 
 /// The header a retained task embeds: its type-erased operation table.
@@ -128,6 +131,40 @@ impl RetainedTask {
     pub(crate) unsafe fn schedule(self) -> ExecutorResult<()> {
         // SAFETY: forwarded from the caller.
         unsafe { (self.vtable().schedule)(self) }
+    }
+}
+
+/// One strong reference to a task, released on drop.
+///
+/// A queued poll job owns one, so every future type schedules the same job
+/// type: the job reaches the task's poll through its table, and a job dropped
+/// unrun releases the reference as the task's own `Arc` would.
+#[derive(Debug)]
+pub(crate) struct OwnedTask(RetainedTask);
+
+impl OwnedTask {
+    /// Take ownership of one strong reference to `task`.
+    ///
+    /// # Safety
+    ///
+    /// The caller transfers one strong reference to `task` that it owns.
+    pub(crate) const unsafe fn from_acquired(task: RetainedTask) -> Self {
+        Self(task)
+    }
+
+    /// Poll the task on `worker_id`, consuming the reference.
+    pub(crate) fn poll(self, worker_id: usize) {
+        let task = std::mem::ManuallyDrop::new(self).0;
+        // SAFETY: the owned reference keeps the task live and moves into the
+        // table's poll, which releases it.
+        unsafe { (task.vtable().poll)(task, worker_id) }
+    }
+}
+
+impl Drop for OwnedTask {
+    fn drop(&mut self) {
+        // SAFETY: this value owns one strong reference, released once here.
+        unsafe { self.0.release() }
     }
 }
 

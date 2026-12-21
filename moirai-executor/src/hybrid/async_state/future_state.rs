@@ -19,8 +19,8 @@ use super::{
 use crate::{
     metrics::ExecutorMetrics,
     registry::{
-        OwnedStateLease, RetainHeader, RetainVTable, RetainedCell, RetainedTask, StateLease,
-        TaskLifecycleToken,
+        OwnedStateLease, OwnedTask, RetainHeader, RetainVTable, RetainedCell, RetainedTask,
+        StateLease, TaskLifecycleToken,
     },
     schedule::WorkSubmit,
 };
@@ -138,6 +138,7 @@ where
         release: Self::release_retained,
         waker: Self::retained_waker,
         schedule: Self::schedule_retained,
+        poll: Self::poll_retained,
     };
 
     /// The retention handle of `state`: the address of its header field.
@@ -200,6 +201,23 @@ where
             Arc::from_raw(state)
         };
         state.schedule()
+    }
+
+    unsafe fn poll_retained(task: RetainedTask, worker_id: usize) {
+        // SAFETY: the caller transfers the strong reference its poll job
+        // owned; it drops here once the poll returns, as the job's `Arc` did.
+        let state = unsafe { Arc::from_raw(Self::task_of(task)) };
+        state.poll(worker_id);
+    }
+
+    /// A strong reference to `state` for its queued poll job.
+    pub(super) fn owned_task(state: &Arc<Self>) -> OwnedTask {
+        let task = Self::retained_task(state);
+        // SAFETY: `state` is live; the new reference moves into the result.
+        unsafe {
+            task.acquire();
+            OwnedTask::from_acquired(task)
+        }
     }
 
     fn new_inner(
