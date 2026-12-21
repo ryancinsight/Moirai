@@ -1,5 +1,6 @@
 //! Applied native datagram configuration; see ADR 0081.
 
+use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count, try_byte_size_usize};
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -56,6 +57,96 @@ impl UdpBufferConfig {
         self.send
     }
 
+    /// Request a typed native receive-buffer size, or `None` to keep the
+    /// kernel default.
+    ///
+    /// `None` clears an earlier request, which [`Self::with_receive`] cannot.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_pal::net::UdpBufferConfig;
+    ///
+    /// let buffers = UdpBufferConfig::default().with_receive_size(Some(byte_size(64 * 1024)))?;
+    /// assert_eq!(buffers.receive_size(), Ok(Some(byte_size(64 * 1024))));
+    ///
+    /// let cleared = buffers.with_receive_size(None)?;
+    /// assert_eq!(cleared.receive(), None);
+    /// assert!(UdpBufferConfig::default().with_receive_size(Some(byte_size(0))).is_err());
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`io::ErrorKind::InvalidInput`] when `size` is zero bytes, is
+    /// not a whole number of bytes, or does not fit in `usize`; `self` is
+    /// consumed either way. The `i32` bound of the native option is checked by
+    /// [`Self::validate`], as for the raw setter.
+    pub fn with_receive_size(mut self, size: Option<ByteSize>) -> io::Result<Self> {
+        self.receive = buffer_request(size)?;
+        Ok(self)
+    }
+
+    /// Request a typed native send-buffer size, or `None` to keep the kernel
+    /// default.
+    ///
+    /// `None` clears an earlier request, which [`Self::with_send`] cannot.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_pal::net::UdpBufferConfig;
+    ///
+    /// let buffers = UdpBufferConfig::default().with_send_size(Some(byte_size(32 * 1024)))?;
+    /// assert_eq!(buffers.send_size(), Ok(Some(byte_size(32 * 1024))));
+    /// assert_eq!(buffers.with_send_size(None)?.send(), None);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`io::ErrorKind::InvalidInput`] when `size` is zero bytes, is
+    /// not a whole number of bytes, or does not fit in `usize`.
+    pub fn with_send_size(mut self, size: Option<ByteSize>) -> io::Result<Self> {
+        self.send = buffer_request(size)?;
+        Ok(self)
+    }
+
+    /// Requested native receive-buffer size, if any, as a typed size.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_pal::net::UdpBufferConfig;
+    /// use std::num::NonZeroUsize;
+    ///
+    /// let size = NonZeroUsize::new(4096).expect("non-zero");
+    /// let buffers = UdpBufferConfig::default().with_receive(size);
+    /// assert_eq!(buffers.receive_size(), Ok(Some(byte_size(4096))));
+    /// assert_eq!(UdpBufferConfig::default().receive_size(), Ok(None));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the raw request is above
+    /// [`moirai_core::bytes::MAX_BYTES`], such as `usize::MAX`.
+    pub fn receive_size(&self) -> Result<Option<ByteSize>, ByteSizeError> {
+        buffer_size(self.receive)
+    }
+
+    /// Requested native send-buffer size, if any, as a typed size.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_pal::net::UdpBufferConfig;
+    /// use std::num::NonZeroUsize;
+    ///
+    /// let size = NonZeroUsize::new(8192).expect("non-zero");
+    /// let buffers = UdpBufferConfig::default().with_send(size);
+    /// assert_eq!(buffers.send_size(), Ok(Some(byte_size(8192))));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the raw request is above
+    /// [`moirai_core::bytes::MAX_BYTES`], such as `usize::MAX`.
+    pub fn send_size(&self) -> Result<Option<ByteSize>, ByteSizeError> {
+        buffer_size(self.send)
+    }
+
     /// Validate the signed native socket-option representation before casting.
     ///
     /// # Errors
@@ -82,6 +173,26 @@ impl UdpBufferConfig {
         }
         Ok(())
     }
+}
+
+/// A typed buffer request as the raw non-zero byte count.
+fn buffer_request(size: Option<ByteSize>) -> io::Result<Option<NonZeroUsize>> {
+    size.map(|size| {
+        NonZeroUsize::new(byte_count(size)?).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "UDP buffer request is zero bytes; pass None to keep the kernel default",
+            )
+        })
+    })
+    .transpose()
+}
+
+/// A raw buffer request as a typed size.
+fn buffer_size(request: Option<NonZeroUsize>) -> Result<Option<ByteSize>, ByteSizeError> {
+    request
+        .map(|request| try_byte_size_usize(request.get()))
+        .transpose()
 }
 
 /// Effective native socket-queue values, including kernel accounting.
@@ -115,6 +226,43 @@ impl UdpBufferSizes {
     #[must_use]
     pub const fn send(&self) -> usize {
         self.send
+    }
+
+    /// Value returned by `SO_RCVBUF`, as a typed size.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_pal::net::UdpBufferSizes;
+    ///
+    /// let sizes = UdpBufferSizes { receive: 4096, send: 8192 };
+    /// assert_eq!(sizes.receive_size(), Ok(byte_size(4096)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the value is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn receive_size(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size_usize(self.receive)
+    }
+
+    /// Value returned by `SO_SNDBUF`, as a typed size.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_pal::net::UdpBufferSizes;
+    /// use std::net::UdpSocket;
+    ///
+    /// let socket = UdpSocket::bind("127.0.0.1:0")?;
+    /// let sizes = UdpBufferSizes::read(&socket)?;
+    /// assert!(sizes.send_size()? > byte_size(0));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the value is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn send_size(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size_usize(self.send)
     }
 
     /// Read both effective native options without modifying the socket.

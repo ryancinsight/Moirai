@@ -471,6 +471,31 @@ fn test_sharded_resource_pool_typed_byte_budget() {
     pool.recycle(TestResource { id: 1, size: 100 });
     assert_eq!(pool.take_at_least(100).map(|resource| resource.id), Some(1));
 
+    pool.recycle(TestResource { id: 2, size: 200 });
+    assert_eq!(
+        pool.take_at_least_size(byte_size(150))
+            .map(|resource| resource.map(|resource| resource.id)),
+        Ok(Some(2))
+    );
+    // One and a half bytes is not a minimum size.
+    let partial = moirai_core::bytes::ByteSize::from_base(byte_size(1).into_base() + 4);
+    assert!(matches!(
+        pool.take_at_least_size(partial),
+        Err(ByteSizeError::NotWholeBytes)
+    ));
+    assert_eq!(
+        TestResource { id: 3, size: 64 }.byte_size(),
+        Ok(byte_size(64))
+    );
+    assert_eq!(
+        TestResource {
+            id: 4,
+            size: MAX_BYTES + 1
+        }
+        .byte_size(),
+        Err(ByteSizeError::TooLarge)
+    );
+
     let unbounded = ShardedResourcePool::<TestResource>::new(16, u64::MAX);
     assert_eq!(unbounded.byte_budget(), Err(ByteSizeError::TooLarge));
     assert!(
