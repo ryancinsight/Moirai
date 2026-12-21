@@ -360,6 +360,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `moirai-runtime`: `Moirai::spawn_fn` (and the global `spawn_fn`) runs its
+  closure on the work-stealing compute workers, as its documentation and the
+  book always said, instead of on the blocking lane used by `spawn_blocking`.
+  A ready spawn-and-join measures about 12.6 µs against 24.9 µs on the
+  blocking lane. Closures that block on I/O or on another task's `join`
+  belong in `spawn_blocking`.
 - `moirai-executor`: shutdown, `shutdown_timeout`, and executor drop cancel
   live async tasks at their poll boundaries before draining. A task parked on
   an event that never fires, or one whose future stored no waker, used to

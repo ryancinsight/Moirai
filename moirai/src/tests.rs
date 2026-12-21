@@ -31,6 +31,34 @@ fn local_queue_builder_policy_reaches_executor_configuration() {
     moirai.shutdown();
 }
 
+/// `spawn_fn` runs on the compute workers its documentation names, not on
+/// the blocking lane that `spawn_blocking` uses.
+#[test]
+fn spawn_fn_runs_on_a_compute_worker() {
+    let moirai = Moirai::builder()
+        .thread_name_prefix("spawnfn-lane")
+        .build()
+        .unwrap();
+    let name = |handle: TaskHandle<Option<String>>| {
+        handle
+            .join()
+            .expect("attached handle")
+            .expect("task returns its thread name")
+            .expect("runtime threads are named")
+    };
+    let compute = name(moirai.spawn_fn(|| std::thread::current().name().map(String::from)));
+    let blocking = name(moirai.spawn_blocking(|| std::thread::current().name().map(String::from)));
+    assert!(
+        compute.starts_with("spawnfn-lane") && !compute.contains("-blocking-"),
+        "spawn_fn ran on {compute}"
+    );
+    assert!(
+        blocking.contains("-blocking-"),
+        "spawn_blocking ran on {blocking}"
+    );
+    moirai.shutdown();
+}
+
 #[test]
 fn test_spawn_fn() {
     let moirai = Moirai::new().unwrap();

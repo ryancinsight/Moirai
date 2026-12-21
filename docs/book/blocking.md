@@ -16,8 +16,8 @@ let content = handle.join()??;
 
 | Situation | Recommended API |
 |-----------|----------------|
-| CPU-bound computation | `spawn_fn` (parallel pool) |
-| Async I/O, network, timers | `spawn` (async pool) |
+| CPU-bound computation | `spawn_fn` (compute workers) |
+| Async I/O, network, timers | `spawn_async` |
 | Synchronous I/O, FFI | `spawn_blocking` |
 
 The blocking lane initializes lazily on the first blocking submission, with

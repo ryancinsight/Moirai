@@ -101,21 +101,22 @@ impl Moirai {
 
     /// Spawn a parallel task using a closure.
     ///
-    /// The task will be executed on the work-stealing thread pool.
+    /// The task runs on the work-stealing compute workers at
+    /// [`Priority::Normal`], like [`spawn`](Self::spawn) with a closure task.
+    /// Use [`spawn_blocking`](Self::spawn_blocking) for work that blocks on
+    /// I/O, locks held elsewhere, or another task's `join`, so it does not
+    /// occupy a compute worker.
     ///
     /// # Panics
     ///
-    /// Panics if the executor fails to spawn the blocking task, which should not happen
+    /// Panics if the executor fails to spawn the task, which should not happen
     /// under normal circumstances unless the runtime is shutting down.
     pub fn spawn_fn<F, R>(&self, func: F) -> TaskHandle<R>
     where
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        self.spawn_or_panic(
-            self.executor.spawn_blocking(func),
-            "Failed to spawn blocking task",
-        )
+        self.spawn(TaskBuilder::new().build(func))
     }
 
     /// Spawn an async task for execution.
