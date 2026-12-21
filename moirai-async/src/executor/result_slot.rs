@@ -45,4 +45,15 @@ impl<T> AsyncResultSlot<T> {
         // SAFETY: forwarded from this method's contract.
         unsafe { self.cell.register(waker) };
     }
+
+    /// Take back a parked waker without waking it.
+    ///
+    /// # Safety
+    ///
+    /// The caller is the slot's only consumer: nothing else registers on or
+    /// removes from it while this call runs.
+    pub(super) unsafe fn take_waker(&self) -> Option<Waker> {
+        // SAFETY: forwarded from this method's contract.
+        unsafe { self.cell.take_waiter() }
+    }
 }
