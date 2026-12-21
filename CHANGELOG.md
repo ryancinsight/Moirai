@@ -50,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `moirai-executor`: `HybridExecutor::map_collect_chunks_or_inline` collects
+  ordered parallel output straight into one allocation, running each chunk
+  closure exactly once. `moirai-parallel` (`map_collect_*`,
+  `par_partition_map*`) and the `moirai-iter` borrowed and zero-copy parallel
+  maps use it in place of the hidden `moirai_core::memory::MapOutput`, which is
+  now deprecated and leaves the public surface in 0.15.0.
 - **#914** `moirai-executor`: `for_each_indexed_or_inline` and
   `map_reduce_indexed_or_inline` on `ThreadScheduler`, `HybridExecutor`, the
   `DataParallel` seam (provided methods) and the `moirai` runtime. They run the

@@ -87,7 +87,7 @@ fn completed_fan_out_passes() {
 #[should_panic(expected = "partial execution")]
 fn fan_out_completed_rejects_partial_execution_errors() {
     use moirai_core::error::ExecutorError;
-    fan_out_completed(Err(ExecutorError::SpawnFailed(
+    fan_out_completed::<()>(Err(ExecutorError::SpawnFailed(
         moirai_core::error::TaskError::Panicked,
     )));
 }

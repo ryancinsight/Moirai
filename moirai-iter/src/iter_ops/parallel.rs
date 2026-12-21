@@ -26,8 +26,6 @@
 
 use std::num::NonZeroUsize;
 
-use moirai_core::memory::MapOutput;
-
 use crate::base::SendPtr;
 
 /// Default ring buffer capacity (power of 2)
@@ -74,26 +72,15 @@ impl<T: Send + Sync> ParallelIter<T> {
 
         let chunk_size = NonZeroUsize::new(chunk_size)
             .expect("invariant: selected iterator chunks are nonempty");
-        let mut output = MapOutput::new(data.len(), chunk_size);
-        let num_chunks = output.chunk_count();
-        let chunks = output.chunks();
-        let map_chunk = |index| {
-            let range = chunks
-                .range(index)
-                .expect("invariant: the executor visits only configured chunks");
-            let values = data[range].iter().map(&f);
-            // SAFETY: joined indexed fan-out gives each index one writer.
-            unsafe { chunks.write_chunk(index, values) };
-        };
-
+        let f = &f;
         crate::base::fan_out_completed(
             moirai_executor::global()
-                .for_each_indexed_or_inline::<moirai_executor::schedule::SyncTask, _>(
-                    num_chunks, map_chunk,
+                .map_collect_chunks_or_inline::<moirai_executor::schedule::SyncTask, _, _, _>(
+                    data.len(),
+                    chunk_size,
+                    |_, range| data[range].iter().map(f),
                 ),
-        );
-
-        output.into_vec()
+        )
     }
 
     /// Reduce borrowed input items through per-chunk partial reductions.

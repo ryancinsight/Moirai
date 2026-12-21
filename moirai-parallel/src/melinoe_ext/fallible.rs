@@ -141,16 +141,13 @@ where
     // Refresh the bridge before entering Melinoe. This keeps the wrapper safe
     // after a test or integration has cleared Melinoe's process-global slot.
     initialize();
-    let mut output = MapOutput::new(num_chunks, NonZeroUsize::MIN);
-    let chunks = output.chunks();
     let cells_partitions = WriterShard::new(cells).par_chunks(chunk_size);
-    indexed(num_chunks, |index| {
-        // SAFETY: each indexed job owns a disjoint input shard.
+    let f = &f;
+    // One output slot per input shard: output chunk `index` is shard `index`.
+    map_collect(num_chunks, NonZeroUsize::MIN, |index, _| {
+        // SAFETY: `map_collect` runs each chunk index exactly once, so each
+        // indexed job owns a disjoint input shard.
         let shard = unsafe { cells_partitions.get_unchecked_chunk(index) };
-        let value = iter::once_with(|| f(index * chunk_size, shard));
-        // SAFETY: each input shard owns one distinct output slot, and
-        // every indexed job joins before the parent takes the output.
-        unsafe { chunks.write_chunk(index, value) };
-    })?;
-    Ok(output.into_vec())
+        iter::once(f(index * chunk_size, shard))
+    })
 }

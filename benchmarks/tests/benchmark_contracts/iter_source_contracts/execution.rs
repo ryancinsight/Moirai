@@ -86,9 +86,10 @@ fn cache_zero_copy_parallel_iter_borrows_scoped_map_inputs() {
         "DEFAULT_RING_BUFFER_CAPACITY",
         "should_execute_scoped_cache::<T>(self.data.len(), self.chunk_size)",
         "return self.data.iter().map(&func).collect();",
-        "let chunks = output.chunks();",
-        "let values = self.data[range].iter().map(&func);",
-        "chunks.write_chunk(index, values)",
+        // The map writes each chunk straight into the final allocation
+        // through the executor's exactly-once collector.
+        "map_collect_chunks_or_inline",
+        "|_, range| self.data[range].iter().map(func)",
         "zero_copy_map_borrows_data_and_closure",
         "zero_copy_map_matches_sequential_values",
         "fn reduce_owned_pairs<T, F>(items: Vec<T>, func: &F) -> Vec<T>",

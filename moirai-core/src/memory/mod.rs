@@ -1,6 +1,8 @@
 //! Advanced memory management for Moirai concurrency library.
 
 mod allocator;
+// Deprecated for callers outside the Moirai cohort; the executor owns its use.
+#[allow(deprecated)]
 mod map_output;
 mod pool;
 
@@ -15,5 +17,6 @@ mod tests;
 pub use moirai_utils::CACHE_LINE_SIZE;
 
 pub use allocator::CacheAlignedAllocator;
+#[allow(deprecated)]
 pub use map_output::{MapOutput, MapOutputChunks};
 pub use pool::MemoryPool;
