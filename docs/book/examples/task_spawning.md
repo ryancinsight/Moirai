@@ -9,7 +9,7 @@ cancel a parked async task.
 
 ## Source
 
-```rust
+```rust,edition2024
 {{#include ../../../moirai/examples/book_task_spawning.rs}}
 ```
 
