@@ -525,6 +525,9 @@ fn spawn_that_sees_a_concurrent_close_cancels_its_own_task_unpolled() {
     assert_eq!(join_within(handle), Some(Some(Err(TaskError::Cancelled))));
     assert_eq!(probe.polls(), 0, "the cancelled task is never polled");
     assert_eq!(probe.drops(), 1);
+    // Settlement releases retention last, after the handle resolves, so
+    // wait for the worker to finish it.
+    executor.join().unwrap();
     assert!(!executor.task_registry.retains(id.0));
     assert!(
         !crate::hybrid::async_state::CLOSE_AFTER_PUBLISH.with(std::cell::Cell::get),
