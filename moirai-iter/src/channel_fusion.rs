@@ -7,7 +7,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, reason = "test scope"))]
 
-use std::{collections::VecDeque, marker::PhantomData};
+use std::{collections::VecDeque, iter::FusedIterator, marker::PhantomData, time::Duration};
 
 /// Fused channel iterator that combines iteration with channel communication
 pub struct ChannelFusedIter<T, I, C> {
@@ -27,6 +27,14 @@ pub trait FusableChannel<T>: Send + Sync {
 
     /// Check if channel is closed
     fn is_closed(&self) -> bool;
+
+    /// Approximate number of items currently queued in the channel.
+    ///
+    /// Channels that track depth can override this so [`SplitStrategy::LoadBalanced`]
+    /// routes toward the least-loaded channel; the default returns `0`.
+    fn pending_len(&self) -> usize {
+        0
+    }
 }
 
 impl<T, I, C> ChannelFusedIter<T, I, C>
@@ -92,7 +100,7 @@ pub struct ChannelSplitter<T, I, C> {
 pub enum SplitStrategy {
     /// Round-robin distribution
     RoundRobin,
-    /// Load-balanced distribution
+    /// Route each item to the channel with the lowest `pending_len() + unsent buffer` count
     LoadBalanced,
     /// Broadcast to all channels
     Broadcast,
@@ -137,15 +145,20 @@ where
                     channel_idx = (channel_idx + 1) % num_channels;
                 }
                 SplitStrategy::Broadcast => {
-                    for buffer in &mut buffers {
-                        buffer.push(item.clone());
+                    if let Some((last, rest)) = buffers.split_last_mut() {
+                        for buffer in rest {
+                            buffer.push(item.clone());
+                        }
+                        last.push(item);
                     }
                 }
                 SplitStrategy::LoadBalanced => {
                     let min_idx = buffers
                         .iter()
                         .enumerate()
-                        .min_by_key(|(_, b)| b.len())
+                        .min_by_key(|(i, b)| {
+                            self.channels[*i].pending_len().saturating_add(b.len())
+                        })
                         .map(|(i, _)| i)
                         .unwrap_or(0);
                     buffers[min_idx].push(item);
@@ -176,43 +189,128 @@ where
     }
 }
 
-/// Channel merger for combining multiple channels into one iterator
+/// Non-blocking result of polling a [`ChannelMerger`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TryNext<T> {
+    /// An item was received.
+    Item(T),
+    /// All channels are currently empty, but at least one remains open.
+    Empty,
+    /// Every channel is closed and all buffered items have been drained.
+    Closed,
+}
+
+/// Channel merger for combining multiple channels into one fused iterator.
 pub struct ChannelMerger<T, C> {
     channels: Vec<C>,
     strategy: MergeStrategy,
     buffer: VecDeque<T>,
     next_channel: usize,
+    finished: bool,
 }
 
 /// Merge strategy used by a channel merger.
 #[derive(Debug, Clone, Copy)]
 pub enum MergeStrategy {
-    /// Fair round-robin merging
+    /// Fair round-robin merging (`recv_batch(1)`).
     FairMerge,
-    /// Priority-based merging
+    /// Always poll from index 0 (`recv_batch(1)`) so lower indices preempt immediately.
     Priority,
-    /// First-available merging
+    /// Rotating batch merging (`recv_batch(64)`) starting from the next channel index.
     FirstAvailable,
+}
+
+fn backoff_step(attempts: &mut u32) {
+    let n = *attempts;
+    *attempts = n.saturating_add(1);
+    if n < 16 {
+        std::hint::spin_loop();
+    } else if n < 32 {
+        std::thread::yield_now();
+    } else {
+        std::thread::sleep(Duration::from_micros(50));
+    }
 }
 
 impl<T, C> ChannelMerger<T, C>
 where
     C: FusableChannel<T>,
 {
-    /// Create a new channel merger
+    /// Create a new channel merger.
     pub fn new(strategy: MergeStrategy) -> Self {
         Self {
             channels: Vec::new(),
             strategy,
             buffer: VecDeque::new(),
             next_channel: 0,
+            finished: false,
         }
     }
 
-    /// Add a channel to merge
+    /// Add a channel to merge.
     pub fn add_channel(mut self, channel: C) -> Self {
         self.channels.push(channel);
         self
+    }
+
+    fn poll_once(&mut self) -> Option<T> {
+        let n = self.channels.len();
+        if n == 0 {
+            return None;
+        }
+        match self.strategy {
+            MergeStrategy::FairMerge | MergeStrategy::FirstAvailable => {
+                let batch = if matches!(self.strategy, MergeStrategy::FairMerge) {
+                    1
+                } else {
+                    64
+                };
+                for _ in 0..n {
+                    let idx = self.next_channel % n;
+                    self.next_channel = (idx + 1) % n;
+                    let items = self.channels[idx].recv_batch(batch);
+                    if !items.is_empty() {
+                        self.buffer.extend(items);
+                        return self.buffer.pop_front();
+                    }
+                }
+            }
+            MergeStrategy::Priority => {
+                for channel in &self.channels {
+                    let items = channel.recv_batch(1);
+                    if !items.is_empty() {
+                        self.buffer.extend(items);
+                        return self.buffer.pop_front();
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Poll once without blocking, distinguishing transient emptiness from closure.
+    pub fn try_next(&mut self) -> TryNext<T> {
+        if self.finished {
+            return TryNext::Closed;
+        }
+        if let Some(item) = self.buffer.pop_front() {
+            return TryNext::Item(item);
+        }
+        if self.channels.is_empty() {
+            self.finished = true;
+            return TryNext::Closed;
+        }
+        if let Some(item) = self.poll_once() {
+            return TryNext::Item(item);
+        }
+        if self.channels.iter().all(FusableChannel::is_closed) {
+            if let Some(item) = self.poll_once() {
+                return TryNext::Item(item);
+            }
+            self.finished = true;
+            return TryNext::Closed;
+        }
+        TryNext::Empty
     }
 }
 
@@ -223,51 +321,18 @@ where
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(item) = self.buffer.pop_front() {
-            return Some(item);
-        }
-
-        match self.strategy {
-            MergeStrategy::FairMerge => {
-                let channel_count = self.channels.len();
-                if channel_count == 0 {
-                    return None;
-                }
-
-                for _ in 0..channel_count {
-                    let channel_index = self.next_channel % channel_count;
-                    self.next_channel = (channel_index + 1) % channel_count;
-
-                    let items = self.channels[channel_index].recv_batch(1);
-                    if !items.is_empty() {
-                        self.buffer.extend(items);
-                        return self.buffer.pop_front();
-                    }
-                }
-            }
-            MergeStrategy::FirstAvailable => {
-                for channel in &self.channels {
-                    let items = channel.recv_batch(64);
-                    if !items.is_empty() {
-                        self.buffer.extend(items);
-                        return self.buffer.pop_front();
-                    }
-                }
-            }
-            MergeStrategy::Priority => {
-                for channel in &self.channels {
-                    let items = channel.recv_batch(64);
-                    if !items.is_empty() {
-                        self.buffer.extend(items);
-                        return self.buffer.pop_front();
-                    }
-                }
+        let mut attempts = 0_u32;
+        loop {
+            match self.try_next() {
+                TryNext::Item(item) => return Some(item),
+                TryNext::Closed => return None,
+                TryNext::Empty => backoff_step(&mut attempts),
             }
         }
-
-        None
     }
 }
+
+impl<T, C> FusedIterator for ChannelMerger<T, C> where C: FusableChannel<T> {}
 
 /// Extension trait for iterators to add channel fusion
 pub trait ChannelFusionExt: Iterator + Sized {
@@ -299,16 +364,26 @@ impl<I: Iterator + Sized> ChannelFusionExt for I {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     struct TestChannel<T> {
         items: Arc<Mutex<Vec<T>>>,
+        closed: Arc<AtomicBool>,
     }
 
     impl<T> TestChannel<T> {
+        fn new() -> Self {
+            Self {
+                items: Arc::new(Mutex::new(Vec::new())),
+                closed: Arc::new(AtomicBool::new(false)),
+            }
+        }
+
         fn from_items(items: Vec<T>) -> Self {
             Self {
                 items: Arc::new(Mutex::new(items)),
+                closed: Arc::new(AtomicBool::new(true)),
             }
         }
     }
@@ -326,16 +401,14 @@ mod tests {
         }
 
         fn is_closed(&self) -> bool {
-            false
+            self.closed.load(Ordering::Acquire)
         }
     }
 
     #[test]
     fn test_channel_fusion() {
         let data = vec![1, 2, 3, 4, 5];
-        let channel = TestChannel {
-            items: Arc::new(Mutex::new(Vec::new())),
-        };
+        let channel = TestChannel::new();
         let items_ref = channel.items.clone();
 
         data.into_iter().fuse_channel(channel, 2).process().unwrap();
@@ -347,12 +420,8 @@ mod tests {
     #[test]
     fn test_channel_splitter() {
         let data = vec![1, 2, 3, 4, 5, 6];
-        let channel1 = TestChannel {
-            items: Arc::new(Mutex::new(Vec::new())),
-        };
-        let channel2 = TestChannel {
-            items: Arc::new(Mutex::new(Vec::new())),
-        };
+        let channel1 = TestChannel::new();
+        let channel2 = TestChannel::new();
 
         let items1 = channel1.items.clone();
         let items2 = channel2.items.clone();
@@ -384,12 +453,8 @@ mod tests {
     #[test]
     fn test_channel_splitter_broadcast_clones_to_every_channel() {
         let data = vec![1, 2, 3];
-        let channel1 = TestChannel {
-            items: Arc::new(Mutex::new(Vec::new())),
-        };
-        let channel2 = TestChannel {
-            items: Arc::new(Mutex::new(Vec::new())),
-        };
+        let channel1 = TestChannel::new();
+        let channel2 = TestChannel::new();
         let items1 = channel1.items.clone();
         let items2 = channel2.items.clone();
 
