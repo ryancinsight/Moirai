@@ -334,10 +334,15 @@ fn execute_job_with_counters<const BLOCKING_QUEUE_CAPACITY: usize>(
     active_workers.fetch_add(1, Ordering::Release);
     pending_tasks.fetch_sub(1, Ordering::Release);
 
+    // SeqCst: these counters double as the completion epoch that
+    // `is_quiescent` brackets its counter reads with. A job's increment must
+    // follow, in the SeqCst total order, every admission the job made, so a
+    // joiner whose snapshot missed a child admission also sees the epoch move.
+    // (On x86 every `lock xadd` is already a full barrier, so this is free.)
     if job.execute(worker_id) {
-        inner.completed_tasks.fetch_add(1, Ordering::Relaxed);
+        inner.completed_tasks.fetch_add(1, Ordering::SeqCst);
     } else {
-        inner.failed_tasks.fetch_add(1, Ordering::Relaxed);
+        inner.failed_tasks.fetch_add(1, Ordering::SeqCst);
     }
 
     // SeqCst (not AcqRel): this decrement-to-zero publishes quiescence to a
@@ -462,15 +467,39 @@ pub(super) fn is_quiescent<const BLOCKING_QUEUE_CAPACITY: usize>(
     inner: &SchedulerInner<BLOCKING_QUEUE_CAPACITY>,
 ) -> bool {
     use std::sync::atomic::Ordering;
-    // SeqCst: the `active_workers` load is the joiner's half of the quiescence
-    // Dekker handshake (see `execute_job`) and must sit in the shared SeqCst
-    // total order; `pending_tasks` is loaded SeqCst too so the full quiescence
-    // predicate is evaluated against one consistent order. SeqCst loads are a
-    // plain load on x86 (`mov`), so this is cheap on the common target.
+    // The four counters are separate atoms, so reading them one by one is not a
+    // snapshot. A running job that admits a child and then finishes can slip
+    // between the reads: the `pending` load runs before the child is admitted
+    // and the `active` load after the parent finished, and both read 0 while the
+    // child is still queued. The completion epoch closes that window. Any job
+    // that can still admit work after the `pending` loads has not yet done its
+    // completion increment, and the zero `active` read proves it has since
+    // finished, so the epoch read last differs from the one read first. A job's
+    // increment precedes its `active` decrement, so the closing epoch load,
+    // ordered after the `active` loads, always observes it.
+    //
+    // SeqCst: the `active_workers` loads are the joiner's half of the quiescence
+    // Dekker handshake (see `execute_job`) and every load here must sit in the
+    // shared SeqCst total order. SeqCst loads are a plain load on x86 (`mov`),
+    // so this is cheap on the common target.
+    let epoch = completion_epoch(inner);
     inner.pending_tasks.load(Ordering::SeqCst) == 0
-        && inner.active_workers.load(Ordering::SeqCst) == 0
         && inner.blocking_pending_tasks.load(Ordering::SeqCst) == 0
+        && inner.active_workers.load(Ordering::SeqCst) == 0
         && inner.blocking_active_workers.load(Ordering::SeqCst) == 0
+        && completion_epoch(inner) == epoch
+}
+
+/// Count of jobs that have finished executing, successfully or not. Monotonic,
+/// so two equal reads prove no job finished between them.
+fn completion_epoch<const BLOCKING_QUEUE_CAPACITY: usize>(
+    inner: &SchedulerInner<BLOCKING_QUEUE_CAPACITY>,
+) -> u64 {
+    use std::sync::atomic::Ordering;
+    inner
+        .completed_tasks
+        .load(Ordering::SeqCst)
+        .wrapping_add(inner.failed_tasks.load(Ordering::SeqCst))
 }
 
 pub(super) fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

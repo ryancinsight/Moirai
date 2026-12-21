@@ -78,6 +78,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ThreadScheduler::join` no longer returns while work is still queued. Its
+  quiescence check read the pending and active counters one at a time, so a
+  running job that admitted a child and then finished could pass between the
+  reads and leave `join` returning with the child unrun. The check now
+  brackets those reads with the completion count and treats any job finishing
+  in between as activity. A loom model (`loom_join_snapshot`) covers the
+  interleaving; this was the occasional `lifo_slot_budget_prevents_starvation_of_external_job`
+  failure in CI.
+
 - `moirai-iter`: `AsyncContext::execute_iter` is no longer a sequential stub.
   It maps `batch_size` batches on the global executor's blocking lane, at
   most `max_concurrent` at a time, in input order, so I/O-bound closures

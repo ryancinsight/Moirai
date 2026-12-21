@@ -254,6 +254,7 @@ jobs:
           --test loom_async_future_state
           --test loom_wake_handshake
           --test loom_join_quiescence
+          --test loom_join_snapshot
           --test loom_scope_completion
           --test loom_task_waiters
           --test loom_lifo_slot
