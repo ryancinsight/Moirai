@@ -272,7 +272,8 @@ pub fn diagnostic_result_slot_complete_waiting() -> usize {
 /// A handle to a task that may be running on another thread.
 ///
 /// The handle can be consumed either by blocking [`join`](Self::join) or by
-/// awaiting it. Detached handles resolve to `None` in both cases.
+/// awaiting it. Both resolve to `None` if the task was detached, or if an
+/// earlier poll already returned its result.
 ///
 /// # Examples
 ///
@@ -352,10 +353,17 @@ impl<T> TaskHandle<T> {
     /// # Returns
     /// - `Some(Ok(result))` if the task completed successfully
     /// - `Some(Err(error))` if the task failed with an error
-    /// - `None` if the task was detached
+    /// - `None` if the task was detached, or if an earlier poll already
+    ///   returned its result
     #[must_use]
     pub fn join(mut self) -> Option<Result<T, TaskError>> {
         let slot = self.result_slot.take()?;
+        // Fast path: a completed, untaken result needs only the take.
+        if let Some(result) = slot.try_take_ready() {
+            return Some(result);
+        }
+        // The completion check must precede the retry, or a completion
+        // landing between them would read as an already-taken result.
         if let Some(settled) = slot.take_settled() {
             // Completed: either the result, or `None` after a borrowed await
             // already took it.
@@ -379,6 +387,11 @@ impl<T> TaskHandle<T> {
     }
 }
 
+/// Awaiting a handle resolves to the value [`TaskHandle::join`] returns,
+/// without blocking the polling thread: `Some(result)` once the task
+/// completes, or `None` if the task was detached or an earlier poll already
+/// returned its result. Dropping a pending handle releases its waker and does
+/// not cancel the task.
 #[cfg(feature = "std")]
 impl<T> core::future::Future for TaskHandle<T> {
     type Output = Option<Result<T, TaskError>>;
