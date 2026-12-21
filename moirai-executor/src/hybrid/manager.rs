@@ -1,8 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
+use std::{future::Future, pin::Pin};
 
 use moirai_core::{
-    error::{ExecutorError, ExecutorResult, TaskError},
+    error::{ExecutorError, ExecutorResult, TaskError, TaskErrorKind},
     executor::{TaskManager, TaskStats, TaskStatus},
     task::TaskId,
 };
@@ -57,23 +58,26 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
     ///
     /// The future registers a completion waker with the task registry and
     /// returns `Pending`; `mark_completed`/`mark_cancelled` wake it exactly
-    /// (no polling loop and no thread-blocking sleep). The deadline is checked
-    /// on every poll — at creation, on each completion wake, and on any
-    /// external poll after expiry. No in-scope timer exists (the async timer
-    /// lives in `moirai-async`), so if the task never completes, observing the
-    /// expiry requires the caller to poll after the deadline (e.g. a
-    /// timeout-aware runtime); a completion wake always resolves promptly.
+    /// (no polling loop and no thread-blocking sleep). A timeout owns one PAL
+    /// timer, which wakes the same task when its deadline expires.
+    /// Completion is observed before the deadline on every poll, so a task
+    /// already published as complete wins a simultaneous timeout observation.
     fn wait_for_task(
         &self,
         id: TaskId,
         timeout: Option<core::time::Duration>,
     ) -> impl core::future::Future<Output = ExecutorResult<()>> + Send {
         let registry = Arc::clone(&self.task_registry);
-        let deadline = timeout.and_then(|timeout| std::time::Instant::now().checked_add(timeout));
+        let mut timer = timeout.map(moirai_pal::timer::sleep);
 
         std::future::poll_fn(move |context| {
             match registry.completion(id.0) {
-                Some(true) => return std::task::Poll::Ready(Ok(())),
+                Some(true) => {
+                    // Drop the timer now so its sleeper exits instead of
+                    // running to the deadline while the wait is kept.
+                    timer = None;
+                    return std::task::Poll::Ready(Ok(()));
+                }
                 Some(false) => {}
                 None => {
                     return std::task::Poll::Ready(Err(ExecutorError::SpawnFailed(
@@ -81,8 +85,20 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
                     )));
                 }
             }
-            if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-                return std::task::Poll::Ready(Err(ExecutorError::SpawnFailed(TaskError::Timeout)));
+            if let Some(timer) = timer.as_mut() {
+                match Pin::new(timer).poll(context) {
+                    std::task::Poll::Ready(Ok(())) => {
+                        return std::task::Poll::Ready(Err(ExecutorError::SpawnFailed(
+                            TaskError::Timeout,
+                        )));
+                    }
+                    std::task::Poll::Ready(Err(_)) => {
+                        return std::task::Poll::Ready(Err(ExecutorError::SpawnFailed(
+                            TaskError::ExecutionFailed(TaskErrorKind::Io),
+                        )));
+                    }
+                    std::task::Poll::Pending => {}
+                }
             }
 
             registry.register_waker(id.0, context.waker());
@@ -90,6 +106,7 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
             // before taking the waker, so a completion that raced ahead of the
             // registration is visible here and must not be lost.
             if registry.is_completed(id.0) {
+                timer = None;
                 return std::task::Poll::Ready(Ok(()));
             }
 

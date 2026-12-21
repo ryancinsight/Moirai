@@ -51,28 +51,19 @@ pub trait TaskManager: Send + Sync + 'static {
     /// - Non-blocking: Never blocks calling thread
     fn task_status(&self, id: TaskId) -> Option<TaskStatus>;
 
-    /// Wait for a task to complete.
+    /// Wait for a task to settle, optionally bounded by a timer.
     ///
-    /// Returns a future that resolves when the task completes, or returns
-    /// `Err(TaskError::Timeout)` when polled after `timeout` expires.
-    /// Completion waking is event-driven with no busy polling; implementations
-    /// without an in-scope timer observe timeout expiry only when the caller
-    /// re-polls after the deadline (for example under a timeout-aware runtime).
+    /// Completion includes success, failure, and cancellation; collect the task
+    /// handle to inspect its result. A positive timeout wakes the wait at its
+    /// deadline, ends only the wait, and leaves the underlying task running.
+    /// Completion already visible when polled wins a simultaneous deadline
+    /// observation. Waking is event-driven, with no busy polling.
     ///
-    /// # Arguments
-    /// - `id`: The task ID to wait for
-    /// - `timeout`: Optional timeout duration
-    ///
-    /// # Returns
-    /// A future that resolves to:
-    /// - `Ok(())` when the task completes successfully
-    /// - `Err(TaskError::Timeout)` if polled after the timeout expires
-    /// - `Err(TaskError::InvalidOperation)` if the task doesn't exist
-    ///
-    /// # Performance
-    /// - Immediate return: < 10ns if already complete
-    /// - Waiting overhead: Event-driven, no busy polling
-    /// - Memory: Minimal waker chain overhead
+    /// # Errors
+    /// - `SpawnFailed(TaskError::Timeout)` when the deadline expires first.
+    /// - `SpawnFailed(TaskError::ExecutionFailed(TaskErrorKind::Io))` when the
+    ///   deadline timer cannot be armed.
+    /// - `SpawnFailed(TaskError::InvalidOperation)` for an unknown task.
     fn wait_for_task(
         &self,
         id: TaskId,
