@@ -88,9 +88,13 @@ where
 pin_project! {
     /// Future returned by [`AsyncIterator::collect`].
     ///
-    /// Items are buffered in a `Vec` sized from the upstream size hint and
-    /// handed to the target collection in one `extend` call at the end, so a
-    /// `Vec` target receives them with a single copy.
+    /// Items are buffered in a `Vec` sized from the upstream size hint (the
+    /// lower bound, as `Vec::from_iter` uses, or a known upper bound of at most
+    /// 16 MiB) and turned into the target with `FromIterator` at the end, so a
+    /// `Vec` target takes the buffer without a copy. Other targets see every
+    /// item only once the upstream ends: a `HashSet` or `String` briefly holds
+    /// both, and a `Result<Vec<_>, E>` target does not stop the upstream at
+    /// the first `Err`. Use `fold` or `for_each` to stop early.
     #[must_use = "futures do nothing unless polled"]
     pub struct AsyncCollect<I, C>
     where
