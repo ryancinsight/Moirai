@@ -52,9 +52,10 @@ These items would each force a 2.0 if they shipped in 1.0 unchanged.
    `Box<dyn Error>` from `HybridExecutorBuilder::build` (not `Send + Sync`)
    and from every `moirai-iter` execution context.
 3. **Raw unit integers (#781).** Durations and rates as `*_us`, `*_ns`,
-   `permits_per_second`; byte budgets as `max_*_bytes` (23 `TODO(aequitas#223)`
-   sites). Byte budgets need the `Byte` unit and integer construction in
-   aequitas#223 first.
+   `permits_per_second`; byte budgets as `max_*_bytes`. aequitas 0.12.0
+   shipped #223 (`Byte` and exact integer construction), and 0.14.10 adds a
+   typed `ByteSize` form beside each budget; the raw forms are deprecated in
+   0.15.0.
 4. **Public ties to 0.x crates.**
    - First-party Moirai crates still on `0.12`: `moirai-stream` (re-exported
      by `moirai-iter`), `moirai-async-macros` (re-exported `main`),
@@ -62,7 +63,8 @@ These items would each force a 2.0 if they shipped in 1.0 unchanged.
      Unix and Windows).
    - Third-party 0.x: `rustls 0.23` and `futures-rustls 0.26` types in
      `moirai-tls`, `moirai-quic` and `moirai-http::conn::Conn`.
-   - Atlas providers: `aequitas 0.11`, `0.12` from 0.14.0 (`RateLimiter::new`), `melinoe 0.10`
+   - Atlas providers: `aequitas 0.11`, `0.12` from 0.14.0 (`RateLimiter::new`,
+     and `moirai_core::bytes` re-exports `Information` and `Byte`), `melinoe 0.10`
      (`moirai_parallel::melinoe_ext`, default facade feature),
      `themis-topology 0.11` and `mnemosyne-memory-core 0.4` (`moirai-gpu`).
      The same rule applies to aequitas: a 1.0 Moirai that exposes aequitas

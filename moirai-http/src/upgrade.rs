@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use moirai_async::io::AsyncWriteExt;
 use moirai_async::timer::timeout;
-use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count, byte_size};
+use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count, try_byte_size_usize};
 use moirai_crypto::{Sha1, base64_decode_array, base64_encode};
 
 use crate::request::{HttpRequestHead, read_request_head};
@@ -65,15 +65,21 @@ impl WebSocketConfig {
     }
 
     /// Maximum size of the HTTP request head.
-    #[must_use]
-    pub fn max_header_size(&self) -> ByteSize {
-        byte_size(self.max_header_bytes)
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the raw limit is above
+    /// [`moirai_core::bytes::MAX_BYTES`], such as a `usize::MAX` "no limit".
+    pub fn max_header_size(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size_usize(self.max_header_bytes)
     }
 
     /// Maximum payload size of one binary message.
-    #[must_use]
-    pub fn max_message_size(&self) -> ByteSize {
-        byte_size(self.max_message_bytes)
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the raw limit is above
+    /// [`moirai_core::bytes::MAX_BYTES`], such as a `usize::MAX` "no limit".
+    pub fn max_message_size(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size_usize(self.max_message_bytes)
     }
 
     /// Set the maximum size of the HTTP request head.

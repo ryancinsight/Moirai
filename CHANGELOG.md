@@ -60,12 +60,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   byte budget now has a typed form beside its raw count: `ServerConfig` and
   `WebSocketConfig` `max_*_size` getters and `with_max_*_size` setters,
   `HttpClient::set_max_response_size`/`max_response_size`,
+  `codec::read_response_within`,
   `ShardedResourcePool::with_byte_budget`/`byte_budget`,
   `PerformanceMetrics::memory_used`, `units_per_task_of` and
   `unit_task_size`, `WebSocketLimits::with_message_size`/`max_message_size`,
   `WebLocation::parameter_within`, `WebFile::byte_size` and `DroppedFile::size`.
-  The raw forms stay undeprecated until 0.15.0, so a downstream
-  `-D warnings` build does not break on a patch update.
+  Getters return `Result`, since a raw `usize::MAX` "no limit" is above
+  `MAX_BYTES` on 64-bit targets. The raw forms stay undeprecated until
+  0.15.0, so a downstream `-D warnings` build does not break on a patch
+  update.
 - `moirai-executor`: `HybridExecutor::map_collect_chunks_or_inline` collects
   ordered parallel output straight into one allocation, running each chunk
   closure exactly once. `moirai-parallel` (`map_collect_*`,

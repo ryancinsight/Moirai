@@ -4,7 +4,7 @@ use std::io;
 use std::time::Duration;
 
 use moirai_async::timer::timeout;
-use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count, byte_size};
+use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count, try_byte_size_usize};
 use moirai_tls::TlsConnector;
 
 use crate::codec::{DEFAULT_MAX_RESPONSE_BYTES, read_response, write_request};
@@ -90,9 +90,12 @@ impl HttpClient {
     }
 
     /// The maximum size buffered while parsing one response.
-    #[must_use]
-    pub fn max_response_size(&self) -> ByteSize {
-        byte_size(self.max_response_bytes)
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the raw limit is above
+    /// [`moirai_core::bytes::MAX_BYTES`], such as a `usize::MAX` "no limit".
+    pub fn max_response_size(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size_usize(self.max_response_bytes)
     }
 
     /// Set the maximum idle connections retained per origin.

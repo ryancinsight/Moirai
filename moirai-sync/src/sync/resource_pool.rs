@@ -143,6 +143,9 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
 
     /// Construct a new pool whose retained resources total at most `max_size`.
     ///
+    /// A typed size holds at most [`moirai_core::bytes::MAX_BYTES`]; an
+    /// unbounded `u64::MAX` budget goes through [`Self::new`].
+    ///
     /// # Errors
     ///
     /// Returns [`ByteSizeError::NotWholeBytes`] when `max_size` is not a whole

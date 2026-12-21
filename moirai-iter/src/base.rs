@@ -311,9 +311,14 @@ pub struct PerformanceMetrics {
 
 impl PerformanceMetrics {
     /// Approximate memory used.
-    #[must_use]
-    pub fn memory_used(&self) -> moirai_core::bytes::ByteSize {
-        moirai_core::bytes::byte_size(self.memory_used_bytes)
+    ///
+    /// # Errors
+    /// Returns [`moirai_core::bytes::ByteSizeError::TooLarge`] when
+    /// `memory_used_bytes` is above [`moirai_core::bytes::MAX_BYTES`].
+    pub fn memory_used(
+        &self,
+    ) -> Result<moirai_core::bytes::ByteSize, moirai_core::bytes::ByteSizeError> {
+        moirai_core::bytes::try_byte_size_usize(self.memory_used_bytes)
     }
 
     /// Return the throughput in items per second, or 0.0 when no time was recorded.

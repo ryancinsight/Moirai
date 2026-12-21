@@ -31,6 +31,7 @@ pub const MAX_BYTES: u64 = u64::MAX / 8;
 
 /// A byte count could not be carried as a [`ByteSize`], or read back from one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ByteSizeError {
     /// The count is above [`MAX_BYTES`], or the bytes do not fit the target's
     /// `usize`.
@@ -57,14 +58,15 @@ impl From<ByteSizeError> for std::io::Error {
     }
 }
 
-impl From<IntegerUnitError> for ByteSizeError {
-    fn from(error: IntegerUnitError) -> Self {
-        match error {
-            IntegerUnitError::NotDivisible => Self::NotWholeBytes,
-            // `Byte` has the integer scale 8, so the only other failure is an
-            // overflow of the bit count.
-            _ => Self::TooLarge,
-        }
+/// The error of a conversion at the `Byte` scale.
+///
+/// Private on purpose: the mapping holds only for `Byte`, whose scale is the
+/// integer 8, so `NonIntegerScale` cannot occur and the remaining failure is an
+/// overflow of the bit count.
+fn from_byte_unit_error(error: IntegerUnitError) -> ByteSizeError {
+    match error {
+        IntegerUnitError::NotDivisible => ByteSizeError::NotWholeBytes,
+        _ => ByteSizeError::TooLarge,
     }
 }
 
@@ -75,7 +77,20 @@ impl From<IntegerUnitError> for ByteSizeError {
 /// Returns [`ByteSizeError::TooLarge`] when `count` exceeds [`MAX_BYTES`].
 #[inline]
 pub fn try_byte_size(count: u64) -> Result<ByteSize, ByteSizeError> {
-    ByteSize::try_from_unit::<Byte>(count).map_err(ByteSizeError::from)
+    ByteSize::try_from_unit::<Byte>(count).map_err(from_byte_unit_error)
+}
+
+/// A [`ByteSize`] of `count` bytes, from an in-memory count.
+///
+/// # Errors
+///
+/// Returns [`ByteSizeError::TooLarge`] when `count` exceeds [`MAX_BYTES`], as
+/// a `usize::MAX` "no limit" value does on a 64-bit target.
+#[inline]
+pub fn try_byte_size_usize(count: usize) -> Result<ByteSize, ByteSizeError> {
+    u64::try_from(count)
+        .map_err(|_| ByteSizeError::TooLarge)
+        .and_then(try_byte_size)
 }
 
 /// A [`ByteSize`] of `count` bytes, for counts that fit in memory.
@@ -87,10 +102,7 @@ pub fn try_byte_size(count: u64) -> Result<ByteSize, ByteSizeError> {
 #[inline]
 #[must_use]
 pub fn byte_size(count: usize) -> ByteSize {
-    match u64::try_from(count)
-        .map_err(|_| ByteSizeError::TooLarge)
-        .and_then(try_byte_size)
-    {
+    match try_byte_size_usize(count) {
         Ok(size) => size,
         Err(error) => panic!("{count} bytes: {error}"),
     }
@@ -104,7 +116,7 @@ pub fn byte_size(count: usize) -> ByteSize {
 /// eight bits.
 #[inline]
 pub fn byte_count_u64(size: ByteSize) -> Result<u64, ByteSizeError> {
-    size.try_in_unit::<Byte>().map_err(ByteSizeError::from)
+    size.try_in_unit::<Byte>().map_err(from_byte_unit_error)
 }
 
 /// The whole number of bytes in `size`, as a `usize`.
@@ -127,7 +139,10 @@ mod tests {
     #[test]
     fn byte_counts_round_trip_exactly_above_f64_precision() {
         let count = (1_u64 << 53) + 1;
-        assert_eq!(byte_count_u64(try_byte_size(count).expect("2^53 + 1 bytes fit")), Ok(count));
+        assert_eq!(
+            byte_count_u64(try_byte_size(count).expect("2^53 + 1 bytes fit")),
+            Ok(count)
+        );
         assert_eq!(
             try_byte_size(MAX_BYTES).map(byte_count_u64),
             Ok(Ok(MAX_BYTES))

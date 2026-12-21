@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
-use moirai_core::bytes::{ByteSize, byte_count, byte_size};
+use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count, try_byte_size_usize};
 
 /// Default maximum size of one browser WebSocket message, in bytes.
 pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
@@ -57,9 +57,12 @@ impl WebSocketLimits {
     }
 
     /// Return the maximum size accepted in one message.
-    #[must_use]
-    pub fn max_message_size(self) -> ByteSize {
-        byte_size(self.max_message_bytes)
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the raw limit is above
+    /// [`moirai_core::bytes::MAX_BYTES`], such as a `usize::MAX` "no limit".
+    pub fn max_message_size(self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size_usize(self.max_message_bytes)
     }
 
     /// Return the maximum number of bytes accepted in one message.

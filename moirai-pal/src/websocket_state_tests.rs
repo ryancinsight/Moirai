@@ -23,9 +23,11 @@ fn limits_reject_zero_bounds() {
 
 #[test]
 fn typed_message_size_matches_the_byte_count() {
+    use moirai_core::bytes::byte_size;
+
     let limits = WebSocketLimits::with_message_size(byte_size(4096), 2).expect("whole bytes");
     assert_eq!(limits.max_message_bytes(), 4096);
-    assert_eq!(limits.max_message_size(), byte_size(4096));
+    assert_eq!(limits.max_message_size(), Ok(byte_size(4096)));
     assert_eq!(
         WebSocketLimits::with_message_size(byte_size(0), 2)
             .expect_err("zero message bound must fail")
