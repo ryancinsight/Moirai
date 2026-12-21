@@ -1,0 +1,159 @@
+# Moirai path to 1.0.0
+
+Audited 2026-12-21 at `c6bb8b0`, refreshed at `83acd15` (main, workspace `1.0.0-rc.1`). This file
+is the plan of record for reaching a stable 1.0.0. It schedules the API
+freeze, the remaining correctness work and the publication sequence. The
+evidence sprints in [the release checklist](checklist.md#v100-release-checklist)
+and [milestone ladder](../backlog/milestones.md) stay the qualification gates;
+this plan says which release point each gate belongs to.
+
+## Where Moirai stands
+
+| Fact | Value |
+| --- | --- |
+| crates.io | 11 crates at `0.13.0` (core, executor, scheduler, transport, sync, async, pal, iter, parallel, metrics, gpu). Runtime facade `0.12.1`, utils `0.12.1`, tls/http/quic/stream/async-macros `0.12.0`, crypto `0.12.1`. |
+| main manifests | 14 crates and the facade at `1.0.0-rc.1` (#883, 2026-12-20), not published. QUIC, stream, async-macros, webview and python stay `0.12.0`, crypto `0.12.2`. |
+| Changelog | `0.14.0`, `0.15.0` and `1.0.0-rc.1` sections were never published. `1.0.0-rc.2` already holds three breaking changes (#780, #777, #796) and many fixes. |
+| Publication | `rust-release.yml` keeps `cohort-json: '{}'`, so merges to main publish nothing. A release is a reviewed PR that arms the cohort, or `crate-<pkg>-v<ver>` release tags. |
+| CI on main | Green, including Miri PR gate, Loom models, native QUIC on Linux and Windows, WebView2 and Apple host jobs. |
+| Open PRs | #896 (QUIC BBR default, ADR 0095), #833 (QUIC admission and replay evidence), #831 (QUIC byte budgets note), drafts #812/#813 (ECDSA, #810), #789 (shared reactor readiness, #787), #758/#760 (HTTP perf). |
+| Open issues | #848 (window/WebView move to Métis), #810, #801, #791, #787, #781, #779, #766. |
+
+Because QUIC and the facade depend on crates that are now `1.0.0-rc.1` on
+main, nothing on main can be published as it stands. The Runtime `0.14` and
+QUIC `0.13` release that the Atlas release task has approval for needs
+main's cohort back on a `0.x` version first.
+
+**Version line.** `1.0.0-rc.1` was never published, so relabelling it is not
+a yank. Main has breaking changes since `0.13.0` (the unpublished `0.14.0`,
+`0.15.0`, `rc.1` and `rc.2` changelog sections), so under the pre-1.0 rule
+(additive = patch, breaking = minor) the next publication is `0.14.0`. The
+API freeze then lands as additive `0.14.x` patches that add the stable forms
+and deprecate the old ones, and one breaking `0.15.0` removes what `0.14.x`
+deprecated. Mnemosyne follows the same pattern (Mnemosyne #396: `0.13.x`,
+then `0.14.0`, then beta, RC and 1.0.0), and its RC comes before Moirai's.
+
+## What blocks a stable API
+
+These items would each force a 2.0 if they shipped in 1.0 unchanged.
+
+1. **Enums and structs that cannot grow.** About 14 of 69 public enums are
+   `#[non_exhaustive]`. Error enums (`ExecutorError`, `SchedulerError`,
+   `TaskError`, `TaskErrorKind`, `ChannelError`, `IpcError`, `ProcessError`,
+   `PipelineError`, `StageError`, `BroadcastError`, `WatchError`,
+   `MetricNameError`), event enums (`WindowEvent`, `WebViewHostEvent`,
+   `ConnectionState`) and strategy enums are open. Config and stats structs
+   have all-public fields (`ExecutorConfig`, `CleanupConfig`, `ChannelConfig`,
+   `TcpServerConfig`, `ServerConfig`, `WebSocketConfig`, `*Stats`), and
+   `ExecutorMetrics`/`ServerStats` expose their atomics.
+2. **Untyped errors.** `String` payloads in `ExecutorError::ResourceExhausted`
+   and `PerformanceAnomaly` and `SchedulerError::SystemFailure` (the
+   queue-full path formats a `String` on every rejection);
+   `Box<dyn Error>` from `HybridExecutorBuilder::build` (not `Send + Sync`)
+   and from every `moirai-iter` execution context.
+3. **Raw unit integers (#781).** Durations and rates as `*_us`, `*_ns`,
+   `permits_per_second`; byte budgets as `max_*_bytes` (23 `TODO(aequitas#223)`
+   sites). Byte budgets need the `Byte` unit and integer construction in
+   aequitas#223 first.
+4. **Public ties to 0.x crates.**
+   - First-party Moirai crates still on `0.12`: `moirai-stream` (re-exported
+     by `moirai-iter`), `moirai-async-macros` (re-exported `main`),
+     `moirai-quic` (facade `pub use moirai_quic as quic`, unconditional on
+     Unix and Windows).
+   - Third-party 0.x: `rustls 0.23` and `futures-rustls 0.26` types in
+     `moirai-tls`, `moirai-quic` and `moirai-http::conn::Conn`.
+   - Atlas providers: `aequitas 0.11`, `0.12` from 0.14.0 (`RateLimiter::new`), `melinoe 0.10`
+     (`moirai_parallel::melinoe_ext`, default facade feature),
+     `themis-topology 0.11` and `mnemosyne-memory-core 0.4` (`moirai-gpu`).
+     The same rule applies to aequitas: a 1.0 Moirai that exposes aequitas
+     types by default needs aequitas 1.0 first (see External gates).
+5. **Presentation code that is leaving.** #848 moves Win32
+   windows, WebView2, dialogs, clipboard, accessibility, browser DOM/canvas
+   and `moirai-webview` to Métis and supersedes ADRs 0049, 0052, 0055, 0061,
+   0063 and 0068. Freezing them in 1.0 would freeze APIs that are scheduled
+   for deletion.
+6. **Placeholders in public paths.** The `no_std` `Instant` counter,
+   `TaskBuilder::new`'s `TaskId(0)`, `AsyncContext::execute`/`execute_iter`
+   (synchronous stubs), `#[doc(hidden)] pub` items used across crates
+   (`MapOutput`, `MapOutputChunks`, `diagnostic_*`), and public functions
+   that panic on executor errors (`moirai_parallel` `par_*`,
+   `moirai-iter` facade map/filter/reduce, `advanced_patterns::batch`).
+
+## Release points
+
+Each patch is one reviewed PR (or a short stack), judged by a subagent for
+overlap and monomorphization, and merged when green. `0.x` releases follow
+the normal merge rule. Beta, RC and 1.0.0 publish only on Ryan's yes.
+
+### 0.14.0: publish main's backlog
+
+| Version | Crates | Work | Exit |
+| --- | --- | --- | --- |
+| 0.14.0 | workspace | This roadmap, then relabel the `1.0.0-rc.1` cohort to `0.14.0`, fold the unpublished `0.14.0`/`0.15.0`/`rc.1`/`rc.2` changelog sections into one `0.14.0` entry with a migration section, bump `moirai-stream`/`moirai-async-macros`/`moirai-crypto` where their sources changed, move to aequitas `0.12` (breaking, its types are public), arm `cohort-json` with QUIC `0.13.0` in the cohort (the facade depends on QUIC unconditionally). Publication waits for #833 and #896, as already decided for the QUIC release. | Fresh-registry consumer builds every published crate; `cargo semver-checks` against each crate's last published version (`0.13.0`, or `0.12.x` for runtime, utils, tls, http, quic, crypto, stream, async-macros) shows only the listed breaks. |
+
+### 0.14.x: add the stable forms (additive)
+
+| Version | Crates | Work | Exit |
+| --- | --- | --- | --- |
+| 0.14.1 | workspace | #791: recover or retire the six held branches (task lifecycle and deadlines among them); retarget or close the HTTP perf drafts #758 and #760, which still name 0.12.8. Evidence-only unless a branch is recovered; a recovered branch that changes public API goes to 0.15.0. | Each ref has a linked PR or retirement proof. |
+| 0.14.2 | iter | #801: `async_iter` `map`/`filter`/`par_map` stop nesting `block_on` inside `poll`, consumers stop running every future at construction, `take`/`skip` become lazy. Public type signatures stay as they are. | Deadlock regression test under `join!`. |
+| 0.14.3 | iter, parallel | Concrete `ExecutionError` and fallible `try_*` variants beside the panicking `par_*` and facade terminals (panicking forms documented under `# Panics`); real `AsyncContext` on the runtime behind the existing synchronous `execute`/`execute_iter` signatures. | Serial-oracle tests for each `try_*`. |
+| 0.14.4 | core, async, iter, scheduler, metrics | #781 durations and rates: add `Duration` and `aequitas::Frequency` forms beside the raw `*_us`/`*_ns`/`permits_per_second` ones and deprecate the raw ones. | Every field in #781 has a typed form; #771-class test (rate vs count) passes. |
+| 0.14.5 | core, executor, async, http, transport, pal | Constructors and builders for every public config and stats struct, so 0.15.0 can make fields private and add `#[non_exhaustive]` without stranding callers; a new `TaskBuilder` constructor without the dummy id; `no_std` `Instant` documented as a tick, with a caller-supplied clock through a new constructor. Existing fields and `new()` stay unchanged. | Doctest per builder. |
+| 0.14.6 | executor, scheduler | `HybridExecutorBuilder::try_build -> Result<_, ExecutorError>`; outline the `C`-independent part of `admit_job`. The allocation-free queue-full error needs a new payload, so it waits for 0.15.0. | Doctest for `try_build`; no `spawn` regression. |
+| 0.14.7 | core, executor, iter | Documented replacements for cross-crate `#[doc(hidden)] pub` items (`MapOutput`, `MapOutputChunks`, `diagnostic_*`). | No workspace crate needs a hidden item. |
+| 0.14.8 | http, tests, fuzz | #766: 1xx interim responses, `Connection` token list, HTTP/1.0 keep-alive. #779: `ipc_layout` fuzz reaches its overflow branches; vacuous ordering assertions replaced. | Regression tests; overflow branches covered. |
+| 0.14.9 | pal, crypto | #787 via draft #789; #810 via drafts #812/#813. Finish the existing drafts rather than opening competing PRs. | Issues closed by those PRs. |
+| 0.14.10 | aequitas (provider), then http, sync, iter, parallel, pal, quic | Root fix aequitas#223 (`Byte` unit, integer construction), shipped as an additive aequitas `0.12.x` patch so Moirai can take it in a patch; add typed byte-budget forms for the `TODO(aequitas#223)` sites (except webview, which leaves in 0.15.0) and the QUIC sites from #831; deprecate the raw forms. If #223 needs an aequitas minor, this step moves into 0.15.0. | Every byte budget has a typed form. |
+| 0.14.11 | tls, quic, http | Moirai-owned newtypes for the rustls/futures-rustls types on the public surface; raw re-exports stay, to move behind `rustls-compat` in 0.15.0. | Every public rustls use has a newtype path. |
+| 0.14.12 | pal | #848 step 1: the event-wait seam Métis needs (no presentation types), after #789 and #833 as #848 asks. | Métis builds on the seam. |
+| 0.14.13 | executor, iter, scheduler | Monomorphization from a `cargo llvm-lines` pass, internal only. Known target: chunk orchestration in `for_each_indexed`/`map_reduce_indexed` (one copy per scheduler class and closure pair) moved into a non-generic inner function. | llvm-lines, size and bench deltas; no `benchmark_contracts` regression. |
+
+QUIC runs beside this line: #833, #896 and #831 (owned by the Atlas release
+task) land, then QUIC `0.13.0` publishes with the `0.14` cohort it needs.
+Its throughput, memory and allocation work continues as QUIC patches.
+
+### 0.15.0: the breaking freeze
+
+| Version | Crates | Work | Exit |
+| --- | --- | --- | --- |
+| 0.15.0 | workspace | Remove everything 0.14.x deprecated; `#[non_exhaustive]` on public error, event, config and strategy enums and structs (about 55 of 69 enums today lack it); `String` and `Box<dyn Error>` payloads replaced by typed errors (allocation-free queue-full included); `async_iter` consumers hold a pinned `Fut` instead of boxing each item; `Group` and `FunctionCoroutine` generic over their closure instead of boxing; private fields on config/stats structs and snapshot structs instead of public atomics; `rustls-compat` and the facade's `quic` re-export behind opt-in features; `melinoe_ext` and the themis/mnemosyne-core GPU planner behind non-default features; Mnemosyne `0.14`; latest versions of every dependency; `moirai-stream` and `moirai-async-macros` join the cohort version; #848 steps 2–4 remove the presentation code once Métis takes it. | semver-checks diff equals the migration guide; Métis, tyche and Gaia build on 0.15.0. |
+
+### 0.15.x: consumers and evidence (additive)
+
+| Version | Work |
+| --- | --- |
+| 0.15.1 | Move tyche, Métis, Gaia, Coeus, Apollo, Hephaestus and Consus to 0.15; fix anything they hit at the root here. |
+| 0.15.2 | Close Atlas handoffs F04/F05 and Atlas sprints v0.4.0, v0.7.1, v0.9.3 and v0.9.4 in [the handoff inventory](atlas-v1-handoffs.md). |
+| 0.15.3 | Run the non-hardware evidence sprints in [the checklist](checklist.md#sprint-exits) (v0.12.x, v0.13.x, v0.15.x rows). |
+| 0.15.4 | Latest dependency versions everywhere; public API inventory against the freeze; docs and examples pass on the Rust floor. |
+
+### 1.0.0-beta.1, 1.0.0-rc.1, 1.0.0
+
+Each waits for Ryan's yes. Beta freezes the API once 0.15.x is quiet and
+the aequitas gate below is met; the RC follows Mnemosyne's RC; 1.0.0
+promotes the last RC unchanged.
+
+### 1.0.x: hardware and distribution evidence
+
+| Version | Work |
+| --- | --- |
+| 1.0.1 | NUMA two-pass stealing on a multi-socket host (MOI-NUMA-STEAL-BENCH-001). |
+| 1.0.2 | Native Windows and Apple host receipts that need owner hardware, for whatever stays in Moirai after the Métis move. |
+| 1.0.3 | PyPI trusted publication and the wheel matrix (MOI-REL-060), `moirai-python` aligned to the facade. |
+| 1.0.4 | Continuing QUIC throughput, memory and allocation work, released as compatible patches. |
+
+## External gates
+
+- **Mnemosyne** (sibling task, Mnemosyne #396): Moirai moves to Mnemosyne
+  `0.14` in 0.15.0, and Mnemosyne's RC publishes before Moirai's.
+- **aequitas#223**: byte units for 0.14.10.
+- **aequitas 1.0**: Moirai's default API exposes `aequitas::Frequency`
+  (0.14.4) and byte units (0.14.10). Root fix: take aequitas to 1.0 before
+  the Moirai beta. If that is not ready, the stable surface also gets std
+  forms (`Duration` periods with a burst count, plain byte counts) and the
+  aequitas forms move behind an `aequitas` feature in 0.15.0 until aequitas 1.0.
+- **Métis**: gets the event-wait seam in 0.14.12 and the presentation code in 0.15.0.
+- **tyche**: moves from Moirai `0.13` to `0.14` and `0.15` as they publish, then to the RC.
+- **Owner-only**: GitHub release tags and approval for the beta, every RC and 1.0.0
+  publication; hardware receipts in 1.0.2.
