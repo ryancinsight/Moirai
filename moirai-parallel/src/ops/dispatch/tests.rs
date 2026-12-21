@@ -174,3 +174,59 @@ fn refused_scope_runs_its_tasks_before_propagating_a_body_panic() {
     assert!(unwound.is_err(), "the body's panic propagates");
     assert_eq!(ran.load(Ordering::Relaxed), 1, "the spawned task still ran");
 }
+
+fn live_executor() -> HybridExecutor {
+    HybridExecutor::new(ExecutorConfig {
+        worker_threads: 2,
+        ..ExecutorConfig::default()
+    })
+    .expect("build a local executor")
+}
+
+#[test]
+fn scheduled_scope_reports_a_task_panic_after_running_the_body_once() {
+    let executor = live_executor();
+    let bodies = AtomicUsize::new(0);
+    let tasks = AtomicUsize::new(0);
+
+    let result = scope_on(&executor, |scope| {
+        bodies.fetch_add(1, Ordering::Relaxed);
+        scope.spawn(|| panic!("task failed"));
+        scope.spawn(|| {
+            tasks.fetch_add(1, Ordering::Relaxed);
+        });
+    });
+
+    assert_eq!(result, Err(ExecutorError::SpawnFailed(TaskError::Panicked)));
+    assert_eq!(
+        bodies.load(Ordering::Relaxed),
+        1,
+        "the body ran exactly once"
+    );
+    assert_eq!(tasks.load(Ordering::Relaxed), 1, "the other task still ran");
+}
+
+#[test]
+fn scheduled_scope_propagates_a_body_panic_without_the_caller_fallback() {
+    let executor = live_executor();
+    let bodies = AtomicUsize::new(0);
+    let tasks = AtomicUsize::new(0);
+
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = scope_on(&executor, |scope| {
+            bodies.fetch_add(1, Ordering::Relaxed);
+            scope.spawn(|| {
+                tasks.fetch_add(1, Ordering::Relaxed);
+            });
+            panic!("body failed");
+        });
+    }));
+
+    assert!(unwound.is_err(), "the body's panic propagates");
+    assert_eq!(bodies.load(Ordering::Relaxed), 1, "the body was not rerun");
+    assert_eq!(
+        tasks.load(Ordering::Relaxed),
+        1,
+        "the spawned task still ran"
+    );
+}
