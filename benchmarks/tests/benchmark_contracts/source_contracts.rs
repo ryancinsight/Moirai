@@ -85,12 +85,12 @@ fn registry_lifecycle_keeps_qpc_out_of_production_path() {
     for required in [
         "fn elapsed_nanos_since(origin: Instant) -> u64",
         "elapsed_nanos_since(self.created_at)",
-        "mark_completed_since(self.started_after_ns)",
+        "mark_finished_since(self.started_after_ns, failed)",
         "elapsed_nanos_since(self.created_at).max(started_after_ns)",
         "Duration::from_nanos(completed_after_ns - started_after_ns)",
-        "pub(crate) fn complete(mut self) -> TaskCompletion",
-        "let completion = lease.state().mark_completed_since(self.started_after_ns);",
-        "mark_completed_since(self.started_after_ns)",
+        "pub(crate) fn finish(mut self, failed: bool) -> TaskCompletion",
+        ".mark_finished_since(self.started_after_ns, failed);",
+        "self.mark_completed_since(started)",
     ] {
         assert!(
             source.contains(required),

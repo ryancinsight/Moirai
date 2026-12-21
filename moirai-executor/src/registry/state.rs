@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use moirai_core::Priority;
+use moirai_core::{Priority, executor::TaskStatus};
 
 use super::super::task::TaskMetadata;
 use super::retained::RetainedCell;
@@ -26,6 +26,16 @@ pub(crate) const PRIORITY_FROM_INDEX: [Priority; Priority::Critical.index() + 1]
 ];
 
 pub(crate) const NO_WORKER: u32 = u32::MAX;
+
+/// [`TaskState::outcome`]: no terminal outcome other than success recorded.
+const OUTCOME_NONE: u8 = 0;
+/// [`TaskState::outcome`]: the task ended without a result; its handle
+/// resolves to `TaskError::Cancelled`.
+const OUTCOME_CANCELLED: u8 = 1;
+/// [`TaskState::outcome`]: the task ended with an executor-reported error
+/// (a panic, or typed resource exhaustion); its handle resolves to that
+/// error.
+const OUTCOME_FAILED: u8 = 2;
 pub(crate) const TIMESTAMP_NOT_RECORDED: u64 = u64::MAX;
 
 /// Nanoseconds after a task's creation instant.
@@ -110,10 +120,19 @@ pub(crate) struct TaskState {
     pub(super) priority: AtomicU8,
     /// Set by `cancel_task`; observed cooperatively at job start.
     pub(super) cancel_requested: AtomicBool,
-    /// Set when the task ended without a result: a cancel request was honored,
-    /// or its lifecycle token was dropped before completing. The task's handle
-    /// reports `TaskError::Cancelled` in both cases.
-    pub(super) cancelled: AtomicBool,
+    /// Terminal outcome other than success, one of the `OUTCOME_*` codes.
+    ///
+    /// `OUTCOME_CANCELLED` when the task ended without a result: a cancel
+    /// request was honored, or its lifecycle token was dropped before
+    /// completing; the handle reports `TaskError::Cancelled`.
+    /// `OUTCOME_FAILED` when the handle resolves to any other `TaskError`
+    /// (a panic in the body, a capture or future destructor, or typed
+    /// resource exhaustion), exactly the tasks the executor's `failed` metric
+    /// counts. The code is stored before the completion offset is published,
+    /// and the completion store is a release, so a reader that observes the
+    /// completion with acquire semantics also observes the outcome: a task is
+    /// never seen completed and later failed.
+    outcome: AtomicU8,
 }
 
 // A registry block holds 1,024 of these plus one flag byte each; the size is
@@ -151,7 +170,7 @@ impl TaskState {
             // Lossless enum-to-int cast: Priority discriminants are 0..=3.
             priority: AtomicU8::new(Priority::Normal as u8),
             cancel_requested: AtomicBool::new(false),
-            cancelled: AtomicBool::new(false),
+            outcome: AtomicU8::new(OUTCOME_NONE),
         }
     }
 
@@ -179,9 +198,14 @@ impl TaskState {
         self.cancel_requested.load(Ordering::Acquire)
     }
 
-    #[inline]
-    pub(super) fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+    /// Observable status, from one read of each lifecycle word.
+    ///
+    /// The completion offset is read before the outcome, so a completion
+    /// observed here carries the outcome published before it.
+    pub(super) fn status(&self) -> TaskStatus {
+        let started = self.started_after_ns.load(Ordering::Acquire) != TIMESTAMP_NOT_RECORDED;
+        let completed = self.is_completed();
+        status_from(started, completed, self.outcome.load(Ordering::Acquire))
     }
 
     #[inline]
@@ -214,8 +238,44 @@ impl TaskState {
 
     /// Publish that a cancel request was honored and detach its waiter.
     pub(super) fn mark_cancelled(&self) -> TaskCompletion {
-        self.cancelled.store(true, Ordering::Release);
+        self.outcome.store(OUTCOME_CANCELLED, Ordering::Release);
         self.mark_completed()
+    }
+
+    /// Record a failed outcome ahead of the completion that publishes it.
+    ///
+    /// Cold: only a task whose handle resolves to a non-cancellation error
+    /// reaches it, so the success path keeps a single untaken branch.
+    #[cold]
+    #[inline(never)]
+    fn record_failure(&self) {
+        self.outcome.store(OUTCOME_FAILED, Ordering::Release);
+    }
+
+    /// Settle a task whose body never ran: cancelled, or failed when
+    /// destroying its unrun body panicked or the executor refused it with a
+    /// typed error. The start offset stays unrecorded either way.
+    pub(super) fn mark_unstarted(&self, failed: bool) -> TaskCompletion {
+        if failed {
+            self.record_failure();
+            self.mark_completed()
+        } else {
+            self.mark_cancelled()
+        }
+    }
+
+    /// [`Self::mark_completed_since`], recording a failure first when the
+    /// body ended with an executor-reported error.
+    #[inline]
+    pub(super) fn mark_finished_since(
+        &self,
+        started: OriginOffset,
+        failed: bool,
+    ) -> TaskCompletion {
+        if failed {
+            self.record_failure();
+        }
+        self.mark_completed_since(started)
     }
 
     #[inline]
@@ -297,25 +357,39 @@ impl TaskState {
     }
 
     pub(super) fn snapshot(&self, id: u64) -> TaskMetadata {
+        self.snapshot_with_status(id).0
+    }
+
+    /// Metadata and the status derived from the same reads.
+    ///
+    /// The completion offset is read before the outcome, as in
+    /// [`Self::status`], so the pair never shows a completion without the
+    /// outcome published before it.
+    pub(super) fn snapshot_with_status(&self, id: u64) -> (TaskMetadata, TaskStatus) {
+        let started_at = instant_from_offset(
+            self.created_at,
+            OriginOffset::from_nanos(self.started_after_ns.load(Ordering::Acquire)),
+        );
+        let completed_at = self.completed_at();
         let worker_id = match self.worker_id.load(Ordering::Acquire) {
             NO_WORKER => None,
             // Lossless widening: `usize` is at least 32 bits on every
             // supported target.
             worker_id => Some(worker_id as usize),
         };
+        let outcome = self.outcome.load(Ordering::Acquire);
 
-        TaskMetadata {
+        let metadata = TaskMetadata {
             id,
             created_at: self.created_at,
-            started_at: instant_from_offset(
-                self.created_at,
-                OriginOffset::from_nanos(self.started_after_ns.load(Ordering::Acquire)),
-            ),
-            completed_at: self.completed_at(),
+            started_at,
+            completed_at,
             worker_id,
             priority: self.priority(),
-            cancelled: self.is_cancelled(),
-        }
+            cancelled: outcome == OUTCOME_CANCELLED,
+        };
+        let status = status_from(started_at.is_some(), completed_at.is_some(), outcome);
+        (metadata, status)
     }
 }
 
@@ -450,6 +524,25 @@ impl std::fmt::Debug for TaskStateBlock {
             .field("occupied", &self.states().count())
             .field("retains", &self.retained_cells().is_some())
             .finish()
+    }
+}
+
+/// Derive the observable [`TaskStatus`] from lifecycle observations.
+///
+/// A recorded cancellation wins: it is published before the completion
+/// offset and the handle resolves to `TaskError::Cancelled`. A failure counts
+/// only once its completion is observed; it is published before that
+/// completion, so `Failed` is reached directly from `Running` (or `Queued`)
+/// and never after `Completed`. A task whose handle resolves to its value
+/// is `Completed`, including a closure that returned an `Err` value: that
+/// error is the task's output, not an executor-reported failure.
+fn status_from(started: bool, completed: bool, outcome: u8) -> TaskStatus {
+    match (outcome, completed) {
+        (OUTCOME_CANCELLED, _) => TaskStatus::Cancelled,
+        (OUTCOME_FAILED, true) => TaskStatus::Failed,
+        (_, true) => TaskStatus::Completed,
+        _ if started => TaskStatus::Running,
+        _ => TaskStatus::Queued,
     }
 }
 

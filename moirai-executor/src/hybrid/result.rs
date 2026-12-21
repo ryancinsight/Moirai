@@ -17,7 +17,11 @@ use std::{
 
 use moirai_core::{error::TaskError, task::TaskResultSender};
 
-use crate::{metrics::ExecutorMetrics, registry::TaskCompletion, schedule::job::run_caught};
+use crate::{
+    metrics::ExecutorMetrics,
+    registry::{SchedulerStateLease, TaskCompletion, TaskLifecycleToken},
+    schedule::job::run_caught,
+};
 
 // `catch_unwind` erases the compile-time-unknown panic payload at this cold
 // boundary; the hot completion paths stay monomorphized.
@@ -33,19 +37,22 @@ pub(super) enum TaskEnd<T> {
 
 /// Settle a closure that cancellation kept from running.
 ///
-/// Its captures are destroyed under an unwind guard before any notification,
-/// so a waiter never observes cancellation while the captures are still
-/// alive. A capture destructor panic reports `TaskError::Panicked`; the
-/// lifecycle still records that the body never ran.
+/// Its captures are destroyed under an unwind guard before the lifecycle
+/// publishes its outcome, so a waiter never observes the task settled while
+/// the captures are still alive. A capture destructor panic reports
+/// `TaskError::Panicked` and the lifecycle records the task failed; either
+/// way it records that the body never ran.
 pub(super) fn cancel_task_result<F, T>(
     func: F,
     sender: Option<TaskResultSender<T>>,
     metrics: &ExecutorMetrics,
-    completion: TaskCompletion,
+    lifecycle: TaskLifecycleToken<SchedulerStateLease>,
 ) {
-    let end = match catch_unwind(AssertUnwindSafe(move || drop(func))) {
-        Ok(()) => TaskEnd::Cancelled,
-        Err(payload) => TaskEnd::Completed(Err(payload)),
+    let destruction_panic = catch_unwind(AssertUnwindSafe(move || drop(func))).err();
+    let completion = lifecycle.settle_unstarted(destruction_panic.is_some());
+    let end = match destruction_panic {
+        None => TaskEnd::Cancelled,
+        Some(payload) => TaskEnd::Completed(Err(payload)),
     };
     send_task_result(end, sender, metrics, completion);
 }

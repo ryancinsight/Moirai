@@ -351,6 +351,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `moirai-executor`: `task_status` and `task_stats` report
+  `TaskStatus::Failed` for a task whose handle resolves to an error other than
+  `Cancelled`: a panic in a sync, blocking, or async body, in a closure's
+  captures or an async future's destructor (also after a cancel request or
+  before the first poll), or async resource exhaustion. Such tasks used to
+  report `Completed` (or `Cancelled`). The task registry records the failure
+  in the existing per-task outcome byte before it publishes completion, so a
+  task is never seen `Completed` and later `Failed`. `Failed` now matches the
+  executor's `tasks_failed` metric; a closure that returns an `Err` value
+  still reports `Completed`.
 - `moirai-executor`: shutdown, `shutdown_timeout`, and executor drop cancel
   live async tasks at their poll boundaries before draining. A task parked on
   an event that never fires, or one whose future stored no waker, used to

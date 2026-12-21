@@ -205,7 +205,9 @@ impl<S: WorkScheduler> HybridExecutor<S> {
                         let result = catch_unwind(AssertUnwindSafe(func));
                         // The lifecycle receipt carries the execution time and
                         // notifies waiters only after the result is published.
-                        let completion = running.complete();
+                        // A panic, captures' destructors included, publishes
+                        // the task failed together with its completion.
+                        let completion = running.finish(result.is_err());
                         send_task_result(
                             TaskEnd::Completed(result),
                             Some(result_sender),
@@ -213,8 +215,8 @@ impl<S: WorkScheduler> HybridExecutor<S> {
                             completion,
                         );
                     }
-                    Err(completion) => {
-                        cancel_task_result(func, Some(result_sender), metrics.get(), completion);
+                    Err(lifecycle) => {
+                        cancel_task_result(func, Some(result_sender), metrics.get(), lifecycle);
                     }
                 }
             })?;

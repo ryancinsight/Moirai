@@ -194,7 +194,7 @@ fn panicking_blocking_waiter_cannot_displace_the_result() {
     ExecutorControl::shutdown(&executor);
 }
 
-struct ReadyThenPanicOnDrop(Arc<AtomicUsize>);
+pub(super) struct ReadyThenPanicOnDrop(pub(super) Arc<AtomicUsize>);
 
 impl Future for ReadyThenPanicOnDrop {
     type Output = usize;
@@ -223,7 +223,7 @@ fn panicking_future_destructor_after_ready_reports_panicked() {
     assert_eq!(join_within(handle), Some(Some(Err(TaskError::Panicked))));
     executor.join().unwrap();
     assert_eq!(drops.load(Ordering::Acquire), 1);
-    assert_eq!(executor.task_status(id), Some(TaskStatus::Completed));
+    assert_eq!(executor.task_status(id), Some(TaskStatus::Failed));
     assert_eq!(executor.metrics().tasks_failed.load(Ordering::Acquire), 1);
     assert_eq!(
         executor.metrics().tasks_completed.load(Ordering::Acquire),
@@ -246,6 +246,8 @@ fn panicking_future_destructor_on_cancellation_reports_panicked() {
     assert_eq!(join_within(handle), Some(Some(Err(TaskError::Panicked))));
     executor.join().unwrap();
     assert_eq!(probe.drops(), 1);
+    // The handle resolves to the destructor panic, not to cancellation.
+    assert_eq!(executor.task_status(id), Some(TaskStatus::Failed));
     assert_eq!(executor.metrics().tasks_failed.load(Ordering::Acquire), 1);
     assert_eq!(
         executor.metrics().tasks_cancelled.load(Ordering::Acquire),
@@ -320,7 +322,17 @@ fn cancel_unrun_capture(panic: bool) -> (Option<Result<usize, TaskError>>, bool,
     let published_at_drop = observed_receiver.recv_timeout(EVENT_DEADLINE).unwrap();
     let result = join_within(take(&shared)).expect("cancelled task settles");
     assert_eq!(gate.join(), Some(Ok(())));
-    assert_eq!(executor.task_status(id), Some(TaskStatus::Cancelled));
+    // A capture destructor panic resolves the handle to `Panicked`, so the
+    // task is `Failed`; either way its body never ran.
+    let expected = if panic {
+        TaskStatus::Failed
+    } else {
+        TaskStatus::Cancelled
+    };
+    assert_eq!(executor.task_status(id), Some(expected));
+    let metadata = executor.task_registry.get_metadata(id.0).unwrap();
+    assert!(metadata.started_at.is_none());
+    assert_eq!(metadata.cancelled, !panic);
     (result, published_at_drop, executor)
 }
 
