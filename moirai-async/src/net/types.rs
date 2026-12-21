@@ -42,6 +42,79 @@ impl Default for TcpServerConfig {
     }
 }
 
+impl TcpServerConfig {
+    /// Set the maximum number of concurrent connections, or `None` for no
+    /// bound.
+    ///
+    /// ```
+    /// use moirai_async::TcpServerConfig;
+    /// use std::time::Duration;
+    ///
+    /// let config = TcpServerConfig::default()
+    ///     .with_max_connections(Some(64))
+    ///     .with_nodelay(false)
+    ///     .with_keep_alive(None)
+    ///     .with_timeout(Some(Duration::from_secs(5)));
+    ///
+    /// assert_eq!(config.max_connections(), Some(64));
+    /// assert!(!config.nodelay());
+    /// assert_eq!(config.keep_alive(), None);
+    /// assert_eq!(config.timeout(), Some(Duration::from_secs(5)));
+    /// ```
+    #[must_use]
+    pub const fn with_max_connections(mut self, max_connections: Option<usize>) -> Self {
+        self.max_connections = max_connections;
+        self
+    }
+
+    /// Set `TCP_NODELAY` for every accepted stream.
+    #[must_use]
+    pub const fn with_nodelay(mut self, nodelay: bool) -> Self {
+        self.nodelay = nodelay;
+        self
+    }
+
+    /// Set the TCP keep-alive duration (configuration-only today; see the
+    /// field docs).
+    #[must_use]
+    pub const fn with_keep_alive(mut self, keep_alive: Option<Duration>) -> Self {
+        self.keep_alive = keep_alive;
+        self
+    }
+
+    /// Set the connection timeout (configuration-only today; see the field
+    /// docs).
+    #[must_use]
+    pub const fn with_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Maximum number of concurrent connections, or `None` for no bound.
+    #[must_use]
+    pub const fn max_connections(&self) -> Option<usize> {
+        self.max_connections
+    }
+
+    /// Whether `TCP_NODELAY` is set on accepted streams.
+    #[must_use]
+    pub const fn nodelay(&self) -> bool {
+        self.nodelay
+    }
+
+    /// Configured TCP keep-alive duration.
+    #[must_use]
+    pub const fn keep_alive(&self) -> Option<Duration> {
+        self.keep_alive
+    }
+
+    /// Configured connection timeout.
+    #[must_use]
+    pub const fn timeout(&self) -> Option<Duration> {
+        self.timeout
+    }
+}
+
 /// TCP server statistics for monitoring
 #[derive(Debug, Default)]
 pub struct ServerStats {
@@ -53,6 +126,61 @@ pub struct ServerStats {
     pub bytes_received: AtomicU64,
     /// Bytes sent across all connections.
     pub bytes_sent: AtomicU64,
+}
+
+impl ServerStats {
+    /// Connections accepted over the server's lifetime.
+    ///
+    /// ```
+    /// use moirai_async::net::ServerStats;
+    /// use std::sync::atomic::Ordering;
+    ///
+    /// let stats = ServerStats::default();
+    /// stats.total_connections.fetch_add(2, Ordering::Relaxed);
+    /// stats.bytes_sent.fetch_add(512, Ordering::Relaxed);
+    /// assert_eq!(stats.total_connections(), 2);
+    ///
+    /// let snapshot = stats.snapshot();
+    /// assert_eq!(snapshot.total_connections(), 2);
+    /// assert_eq!(snapshot.active_connections(), 0);
+    /// assert_eq!(snapshot.bytes_sent(), 512);
+    /// ```
+    #[must_use]
+    pub fn total_connections(&self) -> u64 {
+        self.total_connections.load(Ordering::Relaxed)
+    }
+
+    /// Connections currently tracked as open.
+    #[must_use]
+    pub fn active_connections(&self) -> u64 {
+        self.active_connections.load(Ordering::Relaxed)
+    }
+
+    /// Bytes received across all connections.
+    #[must_use]
+    pub fn bytes_received(&self) -> u64 {
+        self.bytes_received.load(Ordering::Relaxed)
+    }
+
+    /// Bytes sent across all connections.
+    #[must_use]
+    pub fn bytes_sent(&self) -> u64 {
+        self.bytes_sent.load(Ordering::Relaxed)
+    }
+
+    /// Read every counter into a [`TcpServerStats`] value.
+    ///
+    /// Each counter is read once with `Relaxed` ordering, so the snapshot is
+    /// consistent per field, not across fields.
+    #[must_use]
+    pub fn snapshot(&self) -> TcpServerStats {
+        TcpServerStats {
+            total_connections: self.total_connections(),
+            active_connections: self.active_connections(),
+            bytes_received: self.bytes_received(),
+            bytes_sent: self.bytes_sent(),
+        }
+    }
 }
 
 /// Unique, monotonically-assigned identifier for a tracked connection.
@@ -76,6 +204,53 @@ pub struct ConnectionInfo {
     pub bytes_sent: u64,
     /// Instant of the most recent recorded activity.
     pub last_activity: Instant,
+}
+
+impl ConnectionInfo {
+    /// Peer address captured at accept or connect time.
+    ///
+    /// ```
+    /// use moirai_async::ConnectionPool;
+    ///
+    /// let pool = ConnectionPool::new(None);
+    /// let peer = "127.0.0.1:8080".parse().expect("socket address");
+    /// let id = pool.add_connection(peer);
+    /// pool.record_io(id, 10, 20);
+    ///
+    /// let info = pool.get_active_connections().remove(&id).expect("tracked");
+    /// assert_eq!(info.peer_addr(), peer);
+    /// assert_eq!(info.bytes_received(), 10);
+    /// assert_eq!(info.bytes_sent(), 20);
+    /// assert!(info.last_activity() >= info.connected_at());
+    /// ```
+    #[must_use]
+    pub const fn peer_addr(&self) -> std::net::SocketAddr {
+        self.peer_addr
+    }
+
+    /// Instant the connection entered the pool.
+    #[must_use]
+    pub const fn connected_at(&self) -> Instant {
+        self.connected_at
+    }
+
+    /// Bytes received on this connection.
+    #[must_use]
+    pub const fn bytes_received(&self) -> u64 {
+        self.bytes_received
+    }
+
+    /// Bytes sent on this connection.
+    #[must_use]
+    pub const fn bytes_sent(&self) -> u64 {
+        self.bytes_sent
+    }
+
+    /// Instant of the most recent recorded activity.
+    #[must_use]
+    pub const fn last_activity(&self) -> Instant {
+        self.last_activity
+    }
 }
 
 #[derive(Debug, Default)]
@@ -372,4 +547,159 @@ pub struct UdpSocketStats {
     pub bytes_sent: u64,
     /// Bytes received.
     pub bytes_received: u64,
+}
+
+impl ConnectionStats {
+    /// Statistics from their four counters.
+    ///
+    /// ```
+    /// use moirai_async::ConnectionStats;
+    ///
+    /// let stats = ConnectionStats::new(100, 40, 3, 1);
+    /// assert_eq!(stats.bytes_read(), 100);
+    /// assert_eq!(stats.bytes_written(), 40);
+    /// assert_eq!(stats.read_ops(), 3);
+    /// assert_eq!(stats.write_ops(), 1);
+    /// ```
+    #[must_use]
+    pub const fn new(bytes_read: u64, bytes_written: u64, read_ops: u64, write_ops: u64) -> Self {
+        Self {
+            bytes_read,
+            bytes_written,
+            read_ops,
+            write_ops,
+        }
+    }
+
+    /// Bytes read on the connection.
+    #[must_use]
+    pub const fn bytes_read(&self) -> u64 {
+        self.bytes_read
+    }
+
+    /// Bytes written on the connection.
+    #[must_use]
+    pub const fn bytes_written(&self) -> u64 {
+        self.bytes_written
+    }
+
+    /// Completed read operations.
+    #[must_use]
+    pub const fn read_ops(&self) -> u64 {
+        self.read_ops
+    }
+
+    /// Completed write operations.
+    #[must_use]
+    pub const fn write_ops(&self) -> u64 {
+        self.write_ops
+    }
+}
+
+impl UdpStats {
+    /// Datagrams sent.
+    ///
+    /// ```
+    /// use moirai_async::net::UdpStats;
+    /// use std::sync::atomic::Ordering;
+    ///
+    /// let stats = UdpStats::default();
+    /// stats.packets_sent.fetch_add(1, Ordering::Relaxed);
+    /// stats.bytes_sent.fetch_add(64, Ordering::Relaxed);
+    /// assert_eq!(stats.packets_sent(), 1);
+    ///
+    /// let snapshot = stats.snapshot();
+    /// assert_eq!(snapshot.packets_sent(), 1);
+    /// assert_eq!(snapshot.packets_received(), 0);
+    /// assert_eq!(snapshot.bytes_sent(), 64);
+    /// assert_eq!(snapshot.bytes_received(), 0);
+    /// ```
+    #[must_use]
+    pub fn packets_sent(&self) -> u64 {
+        self.packets_sent.load(Ordering::Relaxed)
+    }
+
+    /// Datagrams received.
+    #[must_use]
+    pub fn packets_received(&self) -> u64 {
+        self.packets_received.load(Ordering::Relaxed)
+    }
+
+    /// Bytes sent.
+    #[must_use]
+    pub fn bytes_sent(&self) -> u64 {
+        self.bytes_sent.load(Ordering::Relaxed)
+    }
+
+    /// Bytes received.
+    #[must_use]
+    pub fn bytes_received(&self) -> u64 {
+        self.bytes_received.load(Ordering::Relaxed)
+    }
+
+    /// Read every counter into a [`UdpSocketStats`] value.
+    ///
+    /// Each counter is read once with `Relaxed` ordering, so the snapshot is
+    /// consistent per field, not across fields.
+    #[must_use]
+    pub fn snapshot(&self) -> UdpSocketStats {
+        UdpSocketStats {
+            packets_sent: self.packets_sent(),
+            packets_received: self.packets_received(),
+            bytes_sent: self.bytes_sent(),
+            bytes_received: self.bytes_received(),
+        }
+    }
+}
+
+impl TcpServerStats {
+    /// Connections accepted over the server's lifetime.
+    #[must_use]
+    pub const fn total_connections(&self) -> u64 {
+        self.total_connections
+    }
+
+    /// Connections open when the snapshot was taken.
+    #[must_use]
+    pub const fn active_connections(&self) -> u64 {
+        self.active_connections
+    }
+
+    /// Bytes received across all connections.
+    #[must_use]
+    pub const fn bytes_received(&self) -> u64 {
+        self.bytes_received
+    }
+
+    /// Bytes sent across all connections.
+    #[must_use]
+    pub const fn bytes_sent(&self) -> u64 {
+        self.bytes_sent
+    }
+}
+
+impl UdpSocketStats {
+    /// Datagrams sent.
+    #[must_use]
+    pub const fn packets_sent(&self) -> u64 {
+        self.packets_sent
+    }
+
+    /// Datagrams received.
+    #[must_use]
+    pub const fn packets_received(&self) -> u64 {
+        self.packets_received
+    }
+
+    /// Bytes sent.
+    #[must_use]
+    pub const fn bytes_sent(&self) -> u64 {
+        self.bytes_sent
+    }
+
+    /// Bytes received.
+    #[must_use]
+    pub const fn bytes_received(&self) -> u64 {
+        self.bytes_received
+    }
 }

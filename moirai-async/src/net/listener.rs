@@ -87,24 +87,7 @@ impl TcpListener {
 
     /// Get server statistics
     pub fn stats(&self) -> TcpServerStats {
-        TcpServerStats {
-            total_connections: self
-                .stats
-                .total_connections
-                .load(std::sync::atomic::Ordering::Relaxed),
-            active_connections: self
-                .stats
-                .active_connections
-                .load(std::sync::atomic::Ordering::Relaxed),
-            bytes_received: self
-                .stats
-                .bytes_received
-                .load(std::sync::atomic::Ordering::Relaxed),
-            bytes_sent: self
-                .stats
-                .bytes_sent
-                .load(std::sync::atomic::Ordering::Relaxed),
-        }
+        self.stats.snapshot()
     }
 
     /// Return the local socket address this listener is bound to.
