@@ -210,6 +210,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   map, filter and reduce stay within their run ranges. Panic propagation is
   unchanged and now has tests for the chunked filter and reduce, the per-chunk
   reduce, the split drive and a panicking async batch.
+- `moirai-iter` (performance, #909): the lazy `AsyncIterator` (#908) closes
+  its ready-pipeline gap. A user future that is ready on its first poll is
+  written, polled and dropped in place without the adapter marking a slot in
+  flight (an `Option<Fut>` set, poll and clear became one write and poll).
+  The crate's sources, `map`, `filter`, `take`, `skip`, `enumerate` and `zip`
+  push ready items through a crate-internal drain loop, so `collect`,
+  `fold` and `for_each` keep the cursor and counts in registers instead of
+  re-checking every adapter per item; a pending future still stops the
+  drain where `poll_next` would. `collect` writes into the source vector in
+  place, as `std` does, when the chain is `into_async_iter()` behind those
+  one-in, at-most-one-out adapters and the output has the source item's
+  layout; the result reuses the source allocation. `par_map`, `par_filter` and
+  the retained ordered buffer now forward `size_hint`, so a second parallel
+  stage and the final `collect` presize, and the retained ready-bit scan
+  walks whole words. No adapter blocks in `poll`, nothing runs before the
+  first poll, and nothing allocates per item. `async_iterator_comparison`
+  Moirai rows (4-core Linux VM, criterion medians over three or four runs,
+  before and after): ready pipeline 119.5 to 35.8 µs (the pre-#908 eager
+  code measures about 35.5 µs on the same host; most of the gap was the
+  second 256 KiB output buffer, which glibc returned to the OS and
+  page-faulted back on every iteration), take/skip 41.8 to 17.6 µs,
+  enumerate/zip 122.0 to 96.4 µs, bounded yield 1,701.7 to 1,458.0 µs.
+  Callgrind instructions per item, input clone included: ready 29.5 to 21.5,
+  take/skip 20.9 to 14.8, enumerate/zip 54.0 to 46.0, bounded yield 1,576
+  to 1,079. `AsyncVecIter` now owns the vector's allocation and a read
+  cursor directly so the in-place path can reuse it; its destructor lives on
+  a type-erased inner buffer, which keeps `std::vec::IntoIter`'s dropck
+  behaviour (an iterator of `&T` may outlive the borrowed data) at the cost
+  of one word (`size_of::<vec::IntoIter<T>>()` plus one pointer). In-place
+  `collect` shrinks its result when over half of the source capacity is
+  unused, as the copying `collect` did, so a short `take`/`skip` window does
+  not hold the whole source allocation.
 
 ### Fixed
 

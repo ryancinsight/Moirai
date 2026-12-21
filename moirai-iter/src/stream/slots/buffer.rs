@@ -91,6 +91,22 @@ where
         None
     }
 
+    /// Bounds on the outputs still to come: admitted items not yet released
+    /// plus whatever the source has left.
+    pub(super) fn size_hint(&self) -> (usize, Option<usize>) {
+        let admitted = self.in_flight;
+        match &self.source {
+            Source::Polling(source) => {
+                let (lower, upper) = source.size_hint();
+                (
+                    lower.saturating_add(admitted),
+                    upper.and_then(|upper| upper.checked_add(admitted)),
+                )
+            }
+            Source::Draining(_) | Source::Released => (admitted, Some(admitted)),
+        }
+    }
+
     pub(super) fn release(&mut self, slot: SlotKey) {
         self.slots.return_vacant(slot);
         self.in_flight -= 1;

@@ -21,3 +21,11 @@ per-item allocation); `par_map`/`par_filter`/`par_for_each` feed the retained
 slot executors from a lazy stream bridge. `AsyncMap`, `AsyncFilter`,
 `AsyncForEach`, `AsyncFold` and `AsyncReduce` gained a `Fut` type parameter.
 
+Follow-up (#909): the all-ready path keeps the lazy design and regains the
+eager code's speed. A user future that is ready on its first poll never marks
+its adapter's slot in flight; the crate's sources and one-in adapters push
+ready runs through an internal drain loop, so terminals keep their cursors in
+registers; and `collect` reuses the source vector in place when only the
+crate's at-most-one-output-per-input adapters sit between them, which a proof
+type that foreign adapters cannot construct enforces. `poll_next` semantics,
+including where `Pending` surfaces, are unchanged.
