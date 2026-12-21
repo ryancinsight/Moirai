@@ -918,6 +918,7 @@ dependencies = [
  "moirai-crypto",
  "rustls-pki-types",
  "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
