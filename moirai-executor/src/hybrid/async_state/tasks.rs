@@ -34,6 +34,15 @@ use crate::{
     schedule::job::run_caught,
 };
 
+#[cfg(test)]
+thread_local! {
+    /// Close admission on this thread's next publication, between the cell
+    /// publish and the fence, to make the spawn-versus-shutdown race
+    /// deterministic in tests.
+    pub(crate) static CLOSE_AFTER_PUBLISH: core::cell::Cell<bool> =
+        const { core::cell::Cell::new(false) };
+}
+
 /// Admission state of the executor's live async tasks.
 #[derive(Debug, Default)]
 pub(crate) struct AsyncTasks {
@@ -154,6 +163,13 @@ impl Retention {
         // SAFETY: the registry slot is fresh, so its cell is empty, and the
         // reference taken above is the cell's to release.
         unsafe { self.cell.as_ref().publish(task) };
+        #[cfg(test)]
+        if CLOSE_AFTER_PUBLISH.with(core::cell::Cell::take) {
+            // Test hook: a shutdown that closes admission in this window, after
+            // the publication and before the fence, is the race the
+            // `Admission::Closing` branch exists for.
+            tasks.closed.store(true, Ordering::Relaxed);
+        }
         // Pairs with the fence in `AsyncTasks::close_and_snapshot`: if this
         // load misses the close, the sweep's scan observes the cell.
         fence(Ordering::SeqCst);

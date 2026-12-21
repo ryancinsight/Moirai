@@ -133,7 +133,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   releasing retention last. The new `async_spawn_producers` benchmark
   (4 workers, 2,048 ready tasks per producer, three interleaved runs, median)
   moves from 366 to 419 K tasks/s with one producer, 528 to 685 K with four,
-  and 625 to 835 K with eight; the run ranges do not overlap. A new
+  and 625 to 835 K with eight; the run ranges do not overlap. Each async
+  task's state grows by 8 bytes, the type-erased header the retention word
+  points to; detached tasks carry it too. A new
   `loom_async_retention` model checks the admission, release, and block
   retirement handoffs (ADR 0084, implementation notes).
 - `moirai-executor`, `moirai-runtime`: shutdown, `shutdown_timeout` and

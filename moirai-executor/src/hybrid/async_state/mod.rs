@@ -94,4 +94,6 @@ mod tests;
 mod waker;
 
 pub(crate) use future_state::AsyncFutureState;
+#[cfg(test)]
+pub(crate) use tasks::CLOSE_AFTER_PUBLISH;
 pub(crate) use tasks::{Admission, AsyncTasks};

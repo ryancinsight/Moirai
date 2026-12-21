@@ -510,3 +510,25 @@ fn concurrent_spawn_cancel_and_shutdown_settle_every_task_once() {
         accepted_count
     );
 }
+
+#[test]
+fn spawn_that_sees_a_concurrent_close_cancels_its_own_task_unpolled() {
+    let executor = executor(1);
+    let (future, probe) = Parked::new(true);
+    crate::hybrid::async_state::CLOSE_AFTER_PUBLISH.with(|hook| hook.set(true));
+
+    // Shutdown closes admission after this spawn published its retention, so
+    // the spawn succeeds and must cancel the task itself, as the sweep would.
+    let handle = executor.spawn_async(future).unwrap();
+    let id = handle.id();
+
+    assert_eq!(join_within(handle), Some(Some(Err(TaskError::Cancelled))));
+    assert_eq!(probe.polls(), 0, "the cancelled task is never polled");
+    assert_eq!(probe.drops(), 1);
+    assert!(!executor.task_registry.retains(id.0));
+    assert!(
+        !crate::hybrid::async_state::CLOSE_AFTER_PUBLISH.with(std::cell::Cell::get),
+        "the hook fired"
+    );
+    ExecutorControl::shutdown(&executor);
+}

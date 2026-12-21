@@ -35,8 +35,11 @@ task, holding no lock while it publishes cancellation and wakes each task, then
 drains and joins the scheduler. Each concurrent shutdown caller can settle the
 same live tasks; only settlement releases a retention. Each wake is
 contained, so one panicking callback cannot skip cancellation of the remaining
-tasks. A spawn racing shutdown either registers before admission closes or receives
-`ShuttingDown`. A rejected first admission releases its entry and
+tasks. A spawn racing shutdown has three outcomes: it registers before
+admission closes and the sweep settles it; it receives `ShuttingDown`; or it
+publishes its retention just as admission closes, returns `Ok`, and cancels
+its own task before the first admission, so the handle resolves `Cancelled`
+without a poll. A rejected first admission releases its retention and
 drops the unpolled future; a shutdown wake through the snapshot only follows a
 published cancellation, so the future is never polled. Executor destruction
 uses the same shutdown path.
