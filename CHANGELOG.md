@@ -51,6 +51,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of `LockFreeQueue`'s sequence protocol (`moirai-utils/tests/loom_mpmc_queue.rs`)
   runs in the loom CI job; relaxing its publish, sequence-load or reopen
   ordering fails the model.
+- **#766**: `moirai_http::codec::read_response` reads past interim `1xx`
+  responses (except `101`) to the final response without materializing their
+  fields, bounded by 32 interim heads and the response byte budget. It parses
+  `Connection` as a token list (any `close` ends reuse), reuses HTTP/1.0
+  connections only with `keep-alive`, and requires `Content-Length` to be
+  `1*DIGIT` with equal repeated values. It frames by chunks only when
+  `chunked` is the final transfer coding, and stops reuse after
+  `Transfer-Encoding` with any `Content-Length`, after `Transfer-Encoding` on
+  HTTP/1.0, after `101`, or when bytes past
+  the response were already read. A pooled connection never carries a later
+  message's bytes.
 
 - **#800**: Added `UnifiedSender::close` and last-sender close-on-drop on
   `UnifiedChannel`, extracted shared ZST-safe `cache::elements_per_bytes` (fixing
