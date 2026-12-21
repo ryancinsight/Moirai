@@ -24,7 +24,10 @@ fn removal_returns_the_parked_waiter_and_allows_reregistration() {
     unsafe { cell.register(&first) };
     // SAFETY: registration returned and this thread remains the only consumer.
     let removed = unsafe { cell.take_waiter() };
-    assert!(removed.is_some_and(|waker| waker.will_wake(&first)));
+    // `Waker::will_wake` compares vtable pointers, which Miri does not keep
+    // unique, so identify the removed waker by what it wakes instead.
+    removed.expect("the parked waker is returned").wake();
+    assert_eq!(first_wakes.0.load(Ordering::SeqCst), 1);
     assert!(!cell.has_registered_waiter());
     assert_eq!(cell.state.load(Ordering::Acquire), RESULT_PENDING);
     // SAFETY: the preceding removal returned.
@@ -34,7 +37,11 @@ fn removal_returns_the_parked_waiter_and_allows_reregistration() {
     unsafe { cell.register(&second) };
     cell.complete(89);
     assert_eq!(cell.try_take_ready(), Some(89));
-    assert_eq!(first_wakes.0.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        first_wakes.0.load(Ordering::SeqCst),
+        1,
+        "the removed waker is never woken by completion"
+    );
     assert_eq!(second_wakes.0.load(Ordering::SeqCst), 1);
 }
 

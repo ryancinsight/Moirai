@@ -91,7 +91,7 @@ fn async_executor_handle_uses_inline_result_slot() {
         "const RESULT_UPDATING_WAITER",
         "fn complete(&self, result: T)",
         "fn register_waker(&self, waker: &Waker)",
-        "fn begin_completion(&self) -> Option<bool>",
+        "fn begin_completion<S: StateWord>(state: &S) -> Option<bool>",
         "test_ready_task_completion_wakes_registered_handle",
     ] {
         assert!(
