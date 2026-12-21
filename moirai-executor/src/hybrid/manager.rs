@@ -8,7 +8,7 @@ use moirai_core::{
     task::TaskId,
 };
 
-use super::HybridExecutor;
+use super::{HybridExecutor, async_state::AsyncTasks};
 use crate::registry::CancelOutcome;
 use crate::schedule::WorkScheduler;
 use crate::task::TaskMetadata;
@@ -40,12 +40,8 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
     /// already-completed task is a no-op `Ok(())`. An unknown task ID is an
     /// error.
     fn cancel_task(&self, id: TaskId) -> ExecutorResult<()> {
-        match self.task_registry.request_cancel(id.0) {
-            Some(CancelOutcome::Requested) => {
-                self.async_tasks.wake(id.0);
-                Ok(())
-            }
-            Some(CancelOutcome::AlreadyCompleted) => Ok(()),
+        match AsyncTasks::cancel(&self.task_registry, id.0) {
+            Some(CancelOutcome::Requested | CancelOutcome::AlreadyCompleted) => Ok(()),
             None => Err(ExecutorError::SpawnFailed(TaskError::InvalidOperation)),
         }
     }

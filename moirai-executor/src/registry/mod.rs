@@ -5,6 +5,9 @@ mod directory;
 mod fan_out;
 #[allow(clippy::module_inception)]
 pub(crate) mod registry;
+mod retained;
+#[cfg(test)]
+mod retained_tests;
 mod retention;
 #[cfg(test)]
 mod retention_tests;
@@ -20,6 +23,7 @@ mod waker_slot;
 
 pub(crate) use registry::CancelOutcome;
 pub use registry::TaskRegistry;
+pub(crate) use retained::{RetainHeader, RetainVTable, RetainedCell, RetainedTask};
 pub use retention::RetentionPolicy;
 pub(crate) use token::{
     OwnedStateLease, RunningTaskToken, SchedulerStateLease, StateLease, TaskCompletion,

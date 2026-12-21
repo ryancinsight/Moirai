@@ -1,40 +1,52 @@
 //! Executor ownership of live async futures.
 //!
-//! Every handle-bearing future spawned through the hybrid executor is retained
-//! here, as its own type-erased `Waker`, from admission until its settlement
-//! has published the result, run lifecycle callbacks, and destroyed any caught
-//! panic payload. The task holds only a weak reference back, so the table never
-//! keeps itself alive through its entries. Retention means a future that
-//! stores no waker is not destroyed, and reported cancelled, before anyone
-//! cancelled it, and that cancellation and shutdown can settle parked work
-//! without help from the future's event source.
+//! Every handle-bearing future spawned through the hybrid executor is retained,
+//! as one strong reference to its own state, from admission until its
+//! settlement has published the result, run lifecycle callbacks, and destroyed
+//! any caught panic payload. Retention means a future that stores no waker is
+//! not destroyed, and reported cancelled, before anyone cancelled it, and that
+//! cancellation and shutdown can settle parked work without help from the
+//! future's event source.
 //!
-//! Entries are erased to `Waker`, so this table and the shutdown sweep compile
-//! once regardless of how many future types the executor runs.
+//! The reference lives in the task's own retention cell beside its registry
+//! slot (`registry::retained`), not in a process-wide table: admission
+//! publishes it with one store, settlement removes it with one exchange, and
+//! neither takes a lock. `cancel_task` mints a waker from the cell through the
+//! registry lookup it already makes; shutdown walks every resident cell.
+//!
+//! [`AsyncTasks`] holds only the admission flag that shutdown closes. A
+//! retention published concurrently with closing is ordered against the sweep
+//! by a pair of sequentially consistent fences: the registering spawn either
+//! sees the flag closed and cancels its own task, or the sweep sees the
+//! retention and cancels it; both may, and cancellation is idempotent. Every function here is non-generic; the
+//! generic future state supplies only its type-erased table.
 
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    ptr::NonNull,
+    sync::atomic::{AtomicBool, Ordering, fence},
     task::Waker,
 };
 
 use moirai_core::error::{ExecutorError, ExecutorResult};
 
 use crate::{
-    registry::{CancelOutcome, TaskRegistry},
+    registry::{CancelOutcome, RetainedCell, RetainedTask, TaskRegistry},
     schedule::job::run_caught,
 };
 
-#[derive(Default)]
-struct Entries {
-    closed: bool,
-    tasks: HashMap<u64, Waker>,
+#[cfg(test)]
+thread_local! {
+    /// Close admission on this thread's next publication, between the cell
+    /// publish and the fence, to make the spawn-versus-shutdown race
+    /// deterministic in tests.
+    pub(crate) static CLOSE_AFTER_PUBLISH: core::cell::Cell<bool> =
+        const { core::cell::Cell::new(false) };
 }
 
-/// Live async tasks owned by one executor.
-#[derive(Default)]
+/// Admission state of the executor's live async tasks.
+#[derive(Debug, Default)]
 pub(crate) struct AsyncTasks {
-    entries: Mutex<Entries>,
+    closed: AtomicBool,
 }
 
 impl AsyncTasks {
@@ -42,81 +54,37 @@ impl AsyncTasks {
         Self::default()
     }
 
-    fn lock(&self) -> MutexGuard<'_, Entries> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Retain a live task until its settlement removes it.
-    ///
-    /// # Errors
-    /// Returns `ShuttingDown` once shutdown closed admission; the task is not
-    /// retained and the caller still owns its unpolled future.
-    pub(super) fn register(&self, id: u64, task: Waker) -> ExecutorResult<()> {
-        let refused = {
-            let mut entries = self.lock();
-            if entries.closed {
-                Some(task)
-            } else {
-                let previous = entries.tasks.insert(id, task);
-                debug_assert!(previous.is_none(), "task registry issues unique ids");
-                None
-            }
-        };
-        // Release task references only after the table lock.
-        match refused {
-            Some(task) => {
-                drop(task);
-                Err(ExecutorError::ShuttingDown)
-            }
-            None => Ok(()),
-        }
-    }
-
-    /// Release the executor's reference to a task.
-    pub(super) fn remove(&self, id: u64) {
-        // The entry may hold the last reference: destroy it after unlocking.
-        let removed = self.lock().tasks.remove(&id);
-        drop(removed);
-    }
-
-    /// Wake a live task whose cancel flag is already published.
+    /// Publish a cancel request and wake the task if the executor retains it.
     ///
     /// The poll owner observes the flag at its next poll boundary, so an idle
-    /// task is settled without its event source. Unknown or settled ids are
-    /// ignored.
-    pub(crate) fn wake(&self, id: u64) {
-        let task = self.lock().tasks.get(&id).cloned();
-        if let Some(task) = task {
-            task.wake();
+    /// task is settled without its event source. The wake runs with no lock
+    /// held. Returns `None` for an id the registry never issued.
+    pub(crate) fn cancel(registry: &TaskRegistry, id: u64) -> Option<CancelOutcome> {
+        let (outcome, waker) = registry.request_cancel_retained(id)?;
+        if let Some(waker) = waker {
+            waker.wake();
         }
+        Some(outcome)
     }
 
-    /// Whether the executor still retains task `id`.
-    #[cfg(test)]
-    pub(crate) fn retains(&self, id: u64) -> bool {
-        self.lock().tasks.contains_key(&id)
-    }
-
-    /// Close admission and clone every live entry.
+    /// Close admission and mint a waker for every live task.
     ///
-    /// Entries stay in the table: only settlement removes them, so concurrent
-    /// shutdown callers can each settle the same tasks.
-    pub(crate) fn close_and_snapshot(&self) -> Vec<(u64, Waker)> {
-        let mut entries = self.lock();
-        entries.closed = true;
-        entries
-            .tasks
-            .iter()
-            .map(|(id, task)| (*id, task.clone()))
-            .collect()
+    /// Retentions stay in their cells: only settlement removes them, so
+    /// concurrent shutdown callers can each settle the same tasks.
+    pub(crate) fn close_and_snapshot(&self, registry: &TaskRegistry) -> Vec<(u64, Waker)> {
+        self.closed.store(true, Ordering::Relaxed);
+        // Pairs with the fence in `Retention::publish`: either that spawn
+        // observes the flag, or this sweep observes its published cell.
+        fence(Ordering::SeqCst);
+        registry.retained_wakers()
     }
 
-    /// Cancel every live task and wake it outside the table lock.
+    /// Cancel every live task and wake it outside every lock.
     ///
     /// Each wake is contained, so a panicking completion callback cannot skip
     /// cancellation of the remaining tasks.
     pub(crate) fn shutdown(&self, registry: &TaskRegistry) {
-        for (id, task) in self.close_and_snapshot() {
+        for (id, task) in self.close_and_snapshot(registry) {
             match registry.request_cancel(id) {
                 Some(CancelOutcome::Requested) => {
                     let _ = run_caught(move || task.wake());
@@ -127,24 +95,110 @@ impl AsyncTasks {
     }
 }
 
-/// A task's weak link back to the table that retains it.
-pub(super) struct Registration {
-    tasks: Weak<AsyncTasks>,
-    id: u64,
+/// How a retained task's publication ordered against shutdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Admission {
+    /// Admission was open after publication: a later sweep sees the task.
+    Open,
+    /// Shutdown closed admission concurrently; the spawner must publish the
+    /// task's cancellation itself before its first admission.
+    Closing,
 }
 
-impl Registration {
-    pub(super) fn new(tasks: &Arc<AsyncTasks>, id: u64) -> Self {
+/// A task's link to the retention cell beside its registry slot.
+pub(super) struct Retention {
+    cell: NonNull<RetainedCell>,
+    /// Set while the cell owns a reference to this task; cleared by its one
+    /// remover, which alone may then touch the cell.
+    held: AtomicBool,
+}
+
+// SAFETY: the cell is an atomic word in registry storage that outlives every
+// held retention; it is reached only under the protocol in `registry::retained`.
+unsafe impl Send for Retention {}
+// SAFETY: see above; `held` elects the single remover.
+unsafe impl Sync for Retention {}
+
+impl Retention {
+    /// # Safety
+    ///
+    /// `cell` is the retention cell of the task's registry slot, as returned
+    /// by `TaskRegistry::register_next_retained_task`, and the registry
+    /// outlives the task.
+    pub(super) const unsafe fn new(cell: NonNull<RetainedCell>) -> Self {
         Self {
-            tasks: Arc::downgrade(tasks),
-            id,
+            cell,
+            held: AtomicBool::new(false),
         }
     }
 
-    /// Release the table's reference, if the executor still exists.
-    pub(super) fn remove(&self) {
-        if let Some(tasks) = self.tasks.upgrade() {
-            tasks.remove(self.id);
+    /// Retain `task` until its settlement releases it.
+    ///
+    /// Returns [`Admission::Closing`] when shutdown closed admission
+    /// concurrently with this publication: the sweep may not have seen the
+    /// task, so the caller publishes its cancellation before the first
+    /// admission, exactly as the sweep would have. The spawn then linearizes
+    /// before the close, and the task settles cancelled without being polled.
+    ///
+    /// # Errors
+    /// Returns `ShuttingDown`, retaining nothing, when admission was already
+    /// closed; the caller still owns its unpolled future.
+    ///
+    /// # Safety
+    ///
+    /// `task` is the live task that embeds this retention, and this is the
+    /// retention's one publication.
+    pub(super) unsafe fn publish(
+        &self,
+        tasks: &AsyncTasks,
+        task: RetainedTask,
+    ) -> ExecutorResult<Admission> {
+        if tasks.closed.load(Ordering::Acquire) {
+            return Err(ExecutorError::ShuttingDown);
         }
+        // SAFETY: the caller keeps `task` live. The cell owns this new
+        // reference from the publication below.
+        unsafe { task.acquire() };
+        self.held.store(true, Ordering::Relaxed);
+        // SAFETY: the registry slot is fresh, so its cell is empty, and the
+        // reference taken above is the cell's to release.
+        unsafe { self.cell.as_ref().publish(task) };
+        #[cfg(test)]
+        if CLOSE_AFTER_PUBLISH.with(core::cell::Cell::take) {
+            // Test hook: a shutdown that closes admission in this window, after
+            // the publication and before the fence, is the race the
+            // `Admission::Closing` branch exists for.
+            tasks.closed.store(true, Ordering::Relaxed);
+        }
+        // Pairs with the fence in `AsyncTasks::close_and_snapshot`: if this
+        // load misses the close, the sweep's scan observes the cell.
+        fence(Ordering::SeqCst);
+        if tasks.closed.load(Ordering::Relaxed) {
+            Ok(Admission::Closing)
+        } else {
+            Ok(Admission::Open)
+        }
+    }
+
+    /// Release the cell's reference, once, whichever path settles first.
+    ///
+    /// The reference is released after the cell is cleared, so no lock is
+    /// held; every caller holds its own reference, so no destructor runs here.
+    pub(super) fn release(&self) {
+        if !self.held.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        // SAFETY: `held` was set, so the cell still retains this task and its
+        // block cannot retire; only this caller may clear it.
+        let taken = unsafe { self.cell.as_ref() }.take();
+        if let Some(task) = taken {
+            // SAFETY: `take` returned the reference the cell owned.
+            unsafe { task.release() };
+        }
+    }
+
+    /// Whether the cell still owns a reference to this task.
+    pub(super) fn is_held(&mut self) -> bool {
+        *self.held.get_mut()
     }
 }

@@ -7,7 +7,8 @@
 //! and loom-tracked `UnsafeCell`s for `lifecycle`, `future_polls`,
 //! `future_present`, and `result_sender`. Any unsynchronized cell access fails
 //! the Loom run. A published cancel flag models the cancelling wake that the
-//! executor's live task table (`tasks.rs`) can deliver before first admission.
+//! executor's retention cell (`registry/retained.rs`) can deliver before first
+//! admission.
 //!
 //! Run with:
 //! `RUSTFLAGS="--cfg loom" cargo test -p moirai-executor --test loom_async_future_state --release`

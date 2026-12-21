@@ -119,6 +119,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `moirai-executor` (performance): handle-bearing `spawn_async` and its
+  completion no longer take a process-wide lock. The executor retained each
+  live async task in one `Mutex<HashMap<u64, Waker>>` (SipHash, never shrunk,
+  plus a shared weak link bumped on every spawn and completion); it now
+  publishes the retention, one strong reference, in a word beside the task's
+  registry slot with one store, and settlement releases it with one exchange.
+  `cancel_task` reaches it through its existing registry lookup, and shutdown
+  walks the resident blocks. A block allocates these words only once it holds
+  a retained task and retires only after they are released. ADR 0084's
+  semantics are unchanged: retention until settlement, the shutdown sweep,
+  cancellation wakes, no waker or destructor under a lock, and settlement
+  releasing retention last. The new `async_spawn_producers` benchmark
+  (4 workers, 2,048 ready tasks per producer, three interleaved runs, median)
+  moves from 366 to 419 K tasks/s with one producer, 528 to 685 K with four,
+  and 625 to 835 K with eight; the run ranges do not overlap. Each async
+  task's state grows by 8 bytes, the type-erased header the retention word
+  points to; detached tasks carry it too. A new
+  `loom_async_retention` model checks the admission, release, and block
+  retirement handoffs (ADR 0084, implementation notes).
 - `moirai-executor`, `moirai-runtime`: shutdown, `shutdown_timeout` and
   executor drop now cancel async tasks that are still parked, so their
   handles resolve to `TaskError::Cancelled` instead of staying unresolved.

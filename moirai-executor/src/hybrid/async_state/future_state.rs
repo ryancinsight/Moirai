@@ -3,8 +3,8 @@
 use std::{
     cell::UnsafeCell,
     future::Future,
-    mem::MaybeUninit,
-    ptr,
+    mem::{MaybeUninit, offset_of},
+    ptr::{self, NonNull},
     sync::{Arc, atomic::AtomicU8},
     task::Waker,
 };
@@ -13,12 +13,15 @@ use moirai_core::{error::ExecutorResult, task::TaskResultSender};
 
 use super::{
     lifecycle::AsyncLifecycle,
-    phase::{ASYNC_COMPLETED, ASYNC_IDLE},
-    tasks::{AsyncTasks, Registration},
+    phase::ASYNC_IDLE,
+    tasks::{Admission, AsyncTasks, Retention},
 };
 use crate::{
     metrics::ExecutorMetrics,
-    registry::{OwnedStateLease, StateLease, TaskLifecycleToken},
+    registry::{
+        OwnedStateLease, RetainHeader, RetainVTable, RetainedCell, RetainedTask, StateLease,
+        TaskLifecycleToken,
+    },
     schedule::WorkSubmit,
 };
 
@@ -33,9 +36,12 @@ where
     pub(super) metrics: Arc<ExecutorMetrics>,
     pub(super) state: AtomicU8,
     pub(super) future_present: UnsafeCell<bool>,
-    /// Link to the executor table that retains this task between polls;
+    /// Type-erased table through which the executor's retention cell reaches
+    /// this task; the cell stores this field's address.
+    retain_header: RetainHeader,
+    /// Link to the retention cell that keeps this task alive between polls;
     /// `None` for detached futures, which only their wakers keep alive.
-    pub(super) registration: Option<Registration>,
+    pub(super) retention: Option<Retention>,
     // Must remain last: production lifecycle leases borrow storage retained by
     // the scheduler, so every lease must retire before scheduler destruction.
     pub(super) scheduler: S,
@@ -84,36 +90,110 @@ where
         Self::new_inner(scheduler, future, lifecycle, result_sender, metrics, None)
     }
 
-    /// Create a task retained by `tasks` until its settlement completes.
+    /// Create a task retained by the executor until its settlement completes.
+    ///
+    /// The caller publishes the task's cancellation before scheduling it when
+    /// this returns [`Admission::Closing`].
     ///
     /// # Errors
-    /// Returns `ShuttingDown` when shutdown already closed the table; the
+    /// Returns `ShuttingDown` when shutdown already closed admission; the
     /// unpolled future is dropped and its lifecycle records cancellation.
-    pub(crate) fn new_tracked(
+    ///
+    /// # Safety
+    ///
+    /// `cell` is the retention cell returned with `lifecycle` by
+    /// `TaskRegistry::register_next_retained_task`, and that registry outlives
+    /// the task: `scheduler` keeps it alive, as for the lifecycle lease.
+    pub(crate) unsafe fn new_tracked(
         scheduler: S,
         future: F,
         lifecycle: TaskLifecycleToken<L>,
         result_sender: Option<TaskResultSender<F::Output>>,
         metrics: Arc<ExecutorMetrics>,
-        tasks: &Arc<AsyncTasks>,
-        id: u64,
-    ) -> ExecutorResult<Arc<Self>> {
+        tasks: &AsyncTasks,
+        cell: NonNull<RetainedCell>,
+    ) -> ExecutorResult<(Arc<Self>, Admission)> {
         let state = Self::new_inner(
             scheduler,
             future,
             lifecycle,
             result_sender,
             metrics,
-            Some(Registration::new(tasks, id)),
+            // SAFETY: forwarded from this method's caller contract.
+            Some(unsafe { Retention::new(cell) }),
         );
-        tasks.register(id, Waker::from(Arc::clone(&state)))?;
-        Ok(state)
+        let retention = state
+            .retention
+            .as_ref()
+            .expect("a tracked task carries its retention");
+        // SAFETY: `state` is live and embeds this retention, which is
+        // published once, here.
+        let admission = unsafe { retention.publish(tasks, Self::retained_task(&state))? };
+        Ok((state, admission))
     }
 
     /// Release executor retention of a task whose first admission failed.
     pub(crate) fn untrack(&self) {
-        if let Some(registration) = self.registration.as_ref() {
-            registration.remove();
+        if let Some(retention) = self.retention.as_ref() {
+            retention.release();
+        }
+    }
+
+    /// The type-erased table of this future state type.
+    const RETAIN_VTABLE: &'static RetainVTable = &RetainVTable {
+        acquire: Self::acquire_retained,
+        release: Self::release_retained,
+        waker: Self::retained_waker,
+    };
+
+    /// The retention handle of `state`: the address of its header field.
+    fn retained_task(state: &Arc<Self>) -> RetainedTask {
+        // `&raw const` projects the field from the `Arc`'s raw pointer without
+        // creating a reference, so the address keeps the provenance of the
+        // whole allocation and `task_of` can recover the state from it.
+        // SAFETY: `Arc::as_ptr` points at the live state; the projection reads
+        // nothing.
+        let header = unsafe { &raw const (*Arc::as_ptr(state)).retain_header };
+        // SAFETY: a field of a live allocation is non-null.
+        let header = unsafe { NonNull::new_unchecked(header.cast_mut()) };
+        // SAFETY: `header` is this state's header field, with whole-allocation
+        // provenance, and `RETAIN_VTABLE` recovers exactly this type from it.
+        unsafe { RetainedTask::from_header(header) }
+    }
+
+    /// Recover the `Arc` data pointer from a retention handle of this type.
+    ///
+    /// # Safety
+    ///
+    /// `task` came from [`Self::retained_task`] on a live state.
+    unsafe fn task_of(task: RetainedTask) -> *const Self {
+        // SAFETY: the header lies `offset_of!` bytes into the same allocation.
+        unsafe {
+            task.header()
+                .as_ptr()
+                .byte_sub(offset_of!(Self, retain_header))
+                .cast::<Self>()
+        }
+    }
+
+    unsafe fn acquire_retained(task: RetainedTask) {
+        // SAFETY: the caller keeps the state live; its pointer is the `Arc`
+        // data pointer.
+        unsafe { Arc::increment_strong_count(Self::task_of(task)) };
+    }
+
+    unsafe fn release_retained(task: RetainedTask) {
+        // SAFETY: the caller owns the strong reference released here.
+        unsafe { Arc::decrement_strong_count(Self::task_of(task)) };
+    }
+
+    unsafe fn retained_waker(task: RetainedTask) -> Waker {
+        // SAFETY: the caller keeps the state live; the new strong reference is
+        // moved into the returned waker. Neither step runs user code.
+        unsafe {
+            let state = Self::task_of(task);
+            Arc::increment_strong_count(state);
+            Waker::from(Arc::from_raw(state))
         }
     }
 
@@ -123,7 +203,7 @@ where
         lifecycle: TaskLifecycleToken<L>,
         result_sender: Option<TaskResultSender<F::Output>>,
         metrics: Arc<ExecutorMetrics>,
-        registration: Option<Registration>,
+        retention: Option<Retention>,
     ) -> Arc<Self> {
         Arc::new(Self {
             lifecycle: UnsafeCell::new(AsyncLifecycle::Registered(lifecycle)),
@@ -132,7 +212,8 @@ where
             metrics,
             state: AtomicU8::new(ASYNC_IDLE),
             future_present: UnsafeCell::new(true),
-            registration,
+            retain_header: Self::RETAIN_VTABLE,
+            retention,
             scheduler,
         })
     }
@@ -144,14 +225,14 @@ where
     L: StateLease,
 {
     fn drop(&mut self) {
-        // Settlement removes a completed task's entry. An unsettled task
-        // reaches here only when its admission was refused or the executor
-        // table is gone; removal is then a no-op or releases a stale entry.
-        if *self.state.get_mut() != ASYNC_COMPLETED
-            && let Some(registration) = self.registration.as_ref()
-        {
-            registration.remove();
-        }
+        // A held retention owns a strong reference, so the last one cannot be
+        // dropped before settlement or a failed admission releases it.
+        debug_assert!(
+            self.retention
+                .as_mut()
+                .is_none_or(|retention| !retention.is_held()),
+            "a retained task is released before its last reference drops"
+        );
         if *self.future_present.get_mut() {
             // SAFETY: `Drop` has exclusive access to the state because the last
             // `Arc` reference is being destroyed.

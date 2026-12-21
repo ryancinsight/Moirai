@@ -2,13 +2,17 @@ use std::{
     cell::UnsafeCell,
     mem::MaybeUninit,
     ptr::NonNull,
-    sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use moirai_core::Priority;
 
 use super::super::task::TaskMetadata;
+use super::retained::RetainedCell;
 pub(super) use super::waker_slot::WakerSlot;
 use super::{TaskCompletion, fan_out};
 
@@ -70,9 +74,15 @@ pub(super) enum Retirement {
 /// The flags live apart from the states: a flag beside its state would pad every
 /// 64-byte state to 72 bytes, and the retirement scan reads flags without
 /// touching state lines.
+///
+/// Executor retention cells ([`RetainedCell`]) live apart for the same reason,
+/// and are allocated only once the block admits a retained async task. A block
+/// retires only after every cell it allocated is empty, so a cell stays valid
+/// while it retains a task.
 pub(super) struct TaskStateBlock {
     published: Box<[AtomicBool]>,
     states: Box<[UnsafeCell<MaybeUninit<TaskState>>]>,
+    retained: OnceLock<Box<[RetainedCell]>>,
 }
 
 // SAFETY: a state is written only before its `published` flag is set, by the one
@@ -318,7 +328,32 @@ impl TaskStateBlock {
             .take(TASK_STATE_BLOCK_SIZE)
             .collect();
 
-        Self { published, states }
+        Self {
+            published,
+            states,
+            retained: OnceLock::new(),
+        }
+    }
+
+    /// The retention cell of `slot`, allocating the block's cells on first use.
+    pub(super) fn retained_cell(&self, slot: usize) -> &RetainedCell {
+        &self.retained.get_or_init(|| {
+            std::iter::repeat_with(RetainedCell::new)
+                .take(TASK_STATE_BLOCK_SIZE)
+                .collect()
+        })[slot]
+    }
+
+    /// The block's retention cells, if any task in it was ever retained.
+    pub(super) fn retained_cells(&self) -> Option<&[RetainedCell]> {
+        self.retained.get().map(|cells| &cells[..])
+    }
+
+    /// Whether the slot retains no task. Read after its token flag, so a null
+    /// observed here follows both the token's and the remover's last access.
+    fn retention_released(&self, slot: usize) -> bool {
+        self.retained_cells()
+            .is_none_or(|cells| cells[slot].is_empty())
     }
 
     /// Shared view of the state at `slot`, if the slot is registered and in range.
@@ -361,7 +396,12 @@ impl TaskStateBlock {
     }
 
     /// Whether every task this block held has completed and released its
-    /// lifecycle token, so the block can retire.
+    /// lifecycle token and executor retention, so the block can retire.
+    ///
+    /// The token flag is read before the retention cell. A task publishes its
+    /// retention before its token can retire, so a cleared flag orders that
+    /// publication before the cell read, and a null cell then means the
+    /// remover has made its last access.
     ///
     /// Every slot must be registered: a vacant slot is an id that was issued
     /// but whose registration has not run yet, and retiring the block under it
@@ -380,6 +420,7 @@ impl TaskStateBlock {
                             Retirement::Forced => true,
                             Retirement::CompletedBefore(cutoff) => completed <= cutoff,
                         })
+                        && self.retention_released(slot)
                 }
             })
     }
@@ -407,6 +448,7 @@ impl std::fmt::Debug for TaskStateBlock {
         f.debug_struct("TaskStateBlock")
             .field("slots", &self.published.len())
             .field("occupied", &self.states().count())
+            .field("retains", &self.retained_cells().is_some())
             .finish()
     }
 }
