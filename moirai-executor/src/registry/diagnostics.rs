@@ -1,6 +1,6 @@
 //! Task-registry diagnostic probes for benchmark attribution.
 //!
-//! Compiled only with the `registry-diagnostics` feature. Each probe runs one
+//! The probes exist only with the `registry-diagnostics` feature. Each probe runs one
 //! registry path in isolation and returns a value so the benchmark harness can
 //! keep it from being optimized away. The feature, and every probe it enables,
 //! is unstable: it is not covered by semver and may change in any release.
@@ -16,6 +16,9 @@ use super::state::{TIMESTAMP_NOT_RECORDED, TaskState};
 #[cfg(feature = "registry-diagnostics")]
 impl TaskRegistry {
     /// Diagnostic-only block lookup path for benchmark attribution.
+    ///
+    /// Unstable: exists only with the `registry-diagnostics` feature and is not
+    /// covered by semver.
     #[cold]
     #[inline(never)]
     pub fn diagnostic_block_lookup(&self) -> u64 {
@@ -34,6 +37,9 @@ impl TaskRegistry {
     /// the shared acquire on the block directory that registration takes
     /// instead. Keeping the row lets the tradeoff recorded in ADR 0005's
     /// 2026-08-29 revision be re-measured rather than argued.
+    ///
+    /// Unstable: exists only with the `registry-diagnostics` feature and is not
+    /// covered by semver.
     #[cold]
     #[inline(never)]
     pub fn diagnostic_directory_shared_acquire(&self) -> usize {
@@ -47,6 +53,9 @@ impl TaskRegistry {
     }
 
     /// Diagnostic-only slot initialization path for benchmark attribution.
+    ///
+    /// Unstable: exists only with the `registry-diagnostics` feature and is not
+    /// covered by semver.
     #[cold]
     #[inline(never)]
     pub fn diagnostic_slot_initialize(&self) -> u64 {
@@ -59,6 +68,9 @@ impl TaskRegistry {
     }
 
     /// Diagnostic-only lifecycle timestamp publication path for benchmark attribution.
+    ///
+    /// Unstable: exists only with the `registry-diagnostics` feature and is not
+    /// covered by semver.
     #[cold]
     #[inline(never)]
     pub fn diagnostic_lifecycle_timestamp_publication() -> Duration {
@@ -68,6 +80,9 @@ impl TaskRegistry {
     }
 
     /// Diagnostic-only task-state construction path for benchmark attribution.
+    ///
+    /// Unstable: exists only with the `registry-diagnostics` feature and is not
+    /// covered by semver.
     #[cold]
     #[inline(never)]
     pub fn diagnostic_task_state_construct() -> usize {
@@ -77,6 +92,9 @@ impl TaskRegistry {
     }
 
     /// Diagnostic-only start timestamp publication on an existing slot.
+    ///
+    /// Unstable: exists only with the `registry-diagnostics` feature and is not
+    /// covered by semver.
     #[cold]
     #[inline(never)]
     pub fn diagnostic_mark_started(&self, task_id: u64, worker_id: usize) -> u64 {
@@ -85,6 +103,9 @@ impl TaskRegistry {
     }
 
     /// Diagnostic-only completion timestamp publication on an existing slot.
+    ///
+    /// Unstable: exists only with the `registry-diagnostics` feature and is not
+    /// covered by semver.
     #[cold]
     #[inline(never)]
     pub fn diagnostic_mark_completed_since(&self, task_id: u64, started_after_ns: u64) -> Duration {
@@ -96,6 +117,9 @@ impl TaskRegistry {
     }
 
     /// Diagnostic-only production token lifecycle path with registry-local ID allocation.
+    ///
+    /// Unstable: exists only with the `registry-diagnostics` feature and is not
+    /// covered by semver.
     pub fn diagnostic_register_next_and_complete_with_token(&self) -> Duration {
         // SAFETY: this method completes and drops the token before returning,
         // so `self` and its block storage outlive the scheduled lease.
@@ -104,12 +128,18 @@ impl TaskRegistry {
     }
 
     /// Diagnostic-only block-retaining token lifecycle for ownership-cost attribution.
+    ///
+    /// Unstable: exists only with the `registry-diagnostics` feature and is not
+    /// covered by semver.
     pub fn diagnostic_register_next_and_complete_with_retained_token(&self) -> Duration {
         let (_id, lifecycle) = self.register_next_task();
         lifecycle.start(0).complete().notify()
     }
 
     /// Diagnostic-only production token lifecycle path with registry-local ID output.
+    ///
+    /// Unstable: exists only with the `registry-diagnostics` feature and is not
+    /// covered by semver.
     pub fn diagnostic_register_next_and_complete_with_token_id(&self) -> (u64, Duration) {
         // SAFETY: this method completes and drops the token before returning,
         // so `self` and its block storage outlive the scheduled lease.

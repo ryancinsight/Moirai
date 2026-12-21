@@ -171,6 +171,9 @@ pub fn diagnostic_result_slot_ready_take() -> usize {
 }
 
 /// Diagnostic-only pending spin miss path for benchmark attribution.
+///
+/// Unstable: exists only with the `result-diagnostics` feature and is not
+/// covered by semver.
 #[cfg(all(feature = "std", feature = "result-diagnostics"))]
 pub fn diagnostic_result_slot_spin_miss() -> usize {
     let slot = TaskResultSlot::<usize>::new();
@@ -185,6 +188,9 @@ pub fn diagnostic_result_slot_spin_miss() -> usize {
 }
 
 /// Diagnostic-only waiter registration path for benchmark attribution.
+///
+/// Unstable: exists only with the `result-diagnostics` feature and is not
+/// covered by semver.
 #[cfg(all(feature = "std", feature = "result-diagnostics"))]
 pub fn diagnostic_result_slot_register_waiter() -> usize {
     let slot = TaskResultSlot::<usize>::new();
@@ -194,6 +200,9 @@ pub fn diagnostic_result_slot_register_waiter() -> usize {
 }
 
 /// Diagnostic-only waiting-result completion path for benchmark attribution.
+///
+/// Unstable: exists only with the `result-diagnostics` feature and is not
+/// covered by semver.
 #[cfg(all(feature = "std", feature = "result-diagnostics"))]
 pub fn diagnostic_result_slot_complete_waiting() -> usize {
     let slot = TaskResultSlot::new();
