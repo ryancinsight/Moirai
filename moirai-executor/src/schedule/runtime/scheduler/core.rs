@@ -118,8 +118,8 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
 
     /// The blocking-lane half of [`Self::admit_job`].
     ///
-    /// Independent of the work class, so it is compiled once rather than once
-    /// per class.
+    /// Independent of the work class, so it is not generated per class (the
+    /// optimizer may still inline it into each).
     fn admit_blocking(
         &self,
         priority: Priority,
@@ -152,13 +152,24 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
     }
 
     /// Queue `job` on the chosen compute worker and wake a worker to run it:
-    /// the class-independent half of [`Self::admit_job`], compiled once.
+    /// the class-independent half of [`Self::admit_job`], not generated per class.
     fn admit_to_worker(
         &self,
         priority: Priority,
         worker_index: usize,
         job: &mut Option<ScheduledJob>,
     ) -> ExecutorResult<()> {
+        // SeqCst (not Release): this increment is one half of a store-buffer /
+        // Dekker handshake with a parking worker, which does
+        // `idle_workers.fetch_or(mask, SeqCst)` then `pending_tasks.load(SeqCst)`
+        // before parking, while the producer below does this increment then
+        // `idle_workers.load(SeqCst)`. Correctness requires all four accesses to
+        // share one SeqCst total order; a Release RMW is NOT in that order, which
+        // permits the worker to read `pending == 0` AND the producer to read the
+        // worker's idle bit as clear — a lost wakeup that stalls the task until an
+        // unrelated submission. The increment must stay BEFORE the push so the
+        // `execute_job` decrement (worker.rs) can never underflow from 0.
+        // (On x86 `lock xadd` is already full-barrier, so this is free.)
         let previous_pending = self.inner.pending_tasks.fetch_add(1, Ordering::SeqCst);
         // Pair with the no-work worker's SeqCst shutdown/pending observation.
         // Either admission sees shutdown and rolls back, or a draining worker
