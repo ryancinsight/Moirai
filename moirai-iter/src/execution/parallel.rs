@@ -73,12 +73,12 @@ impl ParallelContext {
             *results_ptr.as_ptr().add(idx) = Some(op(chunk));
         };
 
-        let run_on_global = moirai_executor::global()
-            .for_each_indexed::<moirai_executor::schedule::SyncTask, _>(num_chunks, &run_chunk);
-
-        if crate::base::sequential_fallback_permitted(&run_on_global) {
-            (0..num_chunks).for_each(run_chunk);
-        }
+        crate::base::fan_out_completed(
+            moirai_executor::global()
+                .for_each_indexed_or_inline::<moirai_executor::schedule::SyncTask, _>(
+                    num_chunks, run_chunk,
+                ),
+        );
 
         chunk_results
             .into_iter()

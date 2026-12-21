@@ -158,8 +158,9 @@ impl SendContext {
 /// for the contract this discharges.
 struct MoiraiExecutor;
 
-// SAFETY: `global().for_each_indexed` owns the complete `0..num_tasks` domain
-// and invokes its closure exactly once per index; it blocks until every
+// SAFETY: `global().for_each_indexed_or_inline` owns the complete
+// `0..num_tasks` domain and invokes its closure exactly once per index, on the
+// caller when the executor is shutting down; it blocks until every
 // scheduled invocation has completed, so the method satisfies both the
 // "every index exactly once" and "no invocation outliving the return"
 // obligations. On scheduler failure it panics *after* joining the scheduled
@@ -172,7 +173,7 @@ unsafe impl melinoe::ParallelExecutor for MoiraiExecutor {
         // closure exists, so the raw pointer is absent from its capture set.
         // Function pointers already satisfy the pool's `Send + Sync` bound.
         let context = SendContext(context);
-        let res = global().for_each_indexed::<SyncTask, _>(num_tasks, move |index| {
+        let res = global().for_each_indexed_or_inline::<SyncTask, _>(num_tasks, move |index| {
             // SAFETY: forwarded from the caller. `for_each_indexed` invokes this
             // closure exactly once per index and never concurrently for the same
             // index, so each call addresses a distinct slot of Melinoe's context.

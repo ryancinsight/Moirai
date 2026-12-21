@@ -55,9 +55,10 @@ where
         Ok(())
     });
 
-    // `drive` is an infallible terminal API. If shutdown rejects the scoped
-    // branch, recover the still-unclaimed branch and finish both halves on the
-    // caller rather than dropping work or panicking after a partial drive.
+    // `drive` is an infallible terminal API. If shutdown refuses the scope
+    // before its body runs, recover the still-unclaimed branch and finish both
+    // halves on the caller rather than dropping work or panicking. A branch
+    // refused at flush runs on this lane inside the scope instead.
     if let Err(error) = scope_result {
         match error {
             moirai_core::ExecutorError::ShuttingDown

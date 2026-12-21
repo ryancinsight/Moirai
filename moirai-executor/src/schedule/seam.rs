@@ -78,6 +78,11 @@ pub trait DataParallel {
     /// # Errors
     /// Returns an [`ExecutorError`](moirai_core::error::ExecutorError) if the
     /// scheduler is draining or a chunk panics.
+    ///
+    /// An implementation reports
+    /// [`ExecutorError::ShuttingDown`](moirai_core::error::ExecutorError::ShuttingDown)
+    /// only before any item ran, so a caller may run the whole domain itself;
+    /// the provided `_or_inline` form relies on this.
     fn for_each_indexed<C, F>(
         &self,
         priority: Priority,
@@ -95,6 +100,11 @@ pub trait DataParallel {
     /// # Errors
     /// Returns an [`ExecutorError`](moirai_core::error::ExecutorError) if the
     /// scheduler is draining or a chunk panics.
+    ///
+    /// An implementation reports
+    /// [`ExecutorError::ShuttingDown`](moirai_core::error::ExecutorError::ShuttingDown)
+    /// only before any item ran, so a caller may run the whole domain itself;
+    /// the provided `_or_inline` form relies on this.
     fn map_reduce_indexed<C, T, Map, Reduce>(
         &self,
         priority: Priority,
@@ -109,6 +119,84 @@ pub trait DataParallel {
         T: Send + Clone,
         Map: Fn(usize) -> T + Send + Sync,
         Reduce: Fn(T, T) -> T + Send + Sync;
+
+    /// [`for_each_indexed`](Self::for_each_indexed), except that a draining
+    /// scheduler runs the work on the calling lane instead of reporting
+    /// [`ExecutorError::ShuttingDown`](moirai_core::error::ExecutorError::ShuttingDown).
+    ///
+    /// The provided body falls back after the refusal, which an implementation
+    /// may only report before any item ran. A scheduler that can finish the
+    /// work itself without re-entering should override it.
+    ///
+    /// # Errors
+    /// Returns an [`ExecutorError`](moirai_core::error::ExecutorError) if a
+    /// chunk panics, on any lane.
+    fn for_each_indexed_or_inline<C, F>(
+        &self,
+        priority: Priority,
+        locality_hint: Option<usize>,
+        count: usize,
+        task: F,
+    ) -> ExecutorResult<()>
+    where
+        C: WorkClass,
+        F: Fn(usize) + Send + Sync,
+    {
+        match self.for_each_indexed::<C, _>(priority, locality_hint, count, &task) {
+            Err(moirai_core::error::ExecutorError::ShuttingDown) => {
+                run_refused_inline(|| (0..count).for_each(task))
+            }
+            result => result,
+        }
+    }
+
+    /// [`map_reduce_indexed`](Self::map_reduce_indexed), except that a draining
+    /// scheduler runs the reduction on the calling lane instead of reporting
+    /// [`ExecutorError::ShuttingDown`](moirai_core::error::ExecutorError::ShuttingDown).
+    ///
+    /// The provided body keeps a clone of `identity` for the fallback; a
+    /// scheduler that can finish the work itself should override it.
+    ///
+    /// # Errors
+    /// Returns an [`ExecutorError`](moirai_core::error::ExecutorError) if a
+    /// chunk panics, on any lane.
+    fn map_reduce_indexed_or_inline<C, T, Map, Reduce>(
+        &self,
+        priority: Priority,
+        locality_hint: Option<usize>,
+        count: usize,
+        identity: T,
+        map: Map,
+        reduce: Reduce,
+    ) -> ExecutorResult<T>
+    where
+        C: WorkClass,
+        T: Send + Clone,
+        Map: Fn(usize) -> T + Send + Sync,
+        Reduce: Fn(T, T) -> T + Send + Sync,
+    {
+        let seed = identity.clone();
+        match self.map_reduce_indexed::<C, _, _, _>(
+            priority,
+            locality_hint,
+            count,
+            identity,
+            &map,
+            &reduce,
+        ) {
+            Err(moirai_core::error::ExecutorError::ShuttingDown) => {
+                run_refused_inline(|| (0..count).fold(seed, |acc, index| reduce(acc, map(index))))
+            }
+            result => result,
+        }
+    }
+}
+
+/// Run refused work on the caller, reporting a panic as a scheduler lane does.
+fn run_refused_inline<T>(work: impl FnOnce() -> T) -> ExecutorResult<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|_| {
+        moirai_core::error::ExecutorError::SpawnFailed(moirai_core::error::TaskError::Panicked)
+    })
 }
 
 /// The full runtime-scheduler contract that `HybridExecutor` depends on.
@@ -204,6 +292,52 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize> DataParallel
         Reduce: Fn(T, T) -> T + Send + Sync,
     {
         ThreadScheduler::map_reduce_indexed::<C, T, Map, Reduce>(
+            self,
+            priority,
+            locality_hint,
+            count,
+            identity,
+            map,
+            reduce,
+        )
+    }
+
+    fn for_each_indexed_or_inline<C, F>(
+        &self,
+        priority: Priority,
+        locality_hint: Option<usize>,
+        count: usize,
+        task: F,
+    ) -> ExecutorResult<()>
+    where
+        C: WorkClass,
+        F: Fn(usize) + Send + Sync,
+    {
+        ThreadScheduler::for_each_indexed_or_inline::<C, F>(
+            self,
+            priority,
+            locality_hint,
+            count,
+            task,
+        )
+    }
+
+    fn map_reduce_indexed_or_inline<C, T, Map, Reduce>(
+        &self,
+        priority: Priority,
+        locality_hint: Option<usize>,
+        count: usize,
+        identity: T,
+        map: Map,
+        reduce: Reduce,
+    ) -> ExecutorResult<T>
+    where
+        C: WorkClass,
+        T: Send + Clone,
+        Map: Fn(usize) -> T + Send + Sync,
+        Reduce: Fn(T, T) -> T + Send + Sync,
+    {
+        ThreadScheduler::map_reduce_indexed_or_inline::<C, T, Map, Reduce>(
             self,
             priority,
             locality_hint,

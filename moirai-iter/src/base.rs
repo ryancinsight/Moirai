@@ -9,29 +9,24 @@ use std::time::Duration;
 
 static PROCESS_PARALLELISM: OnceLock<usize> = OnceLock::new();
 
-/// Decides whether a failed global-executor indexed fan-out may be re-run on
-/// the caller's thread.
+/// Finishes a global-executor indexed fan-out made with
+/// `for_each_indexed_or_inline`.
 ///
-/// Only `ShuttingDown` is returned before any chunk closure runs, so it is
-/// the only error for which a retry cannot duplicate caller side effects.
-/// Every other error (a chunk panic, a mid-loop spawn failure) is reported
-/// after `state.wait()` — some chunks have already executed, and re-running
-/// the full index domain would apply the caller's closure twice to those
-/// items. That violated invariant is unrecoverable here, so it propagates as
-/// a panic (matching rayon's panic-propagation semantics).
+/// That form runs the whole domain on the caller when the executor is shutting
+/// down, so the only errors left arrive after some chunks may have executed (a
+/// chunk panic, a mid-loop spawn failure). Re-running the domain would apply
+/// the caller's closure twice to those items, so the failure propagates as a
+/// panic (matching rayon's panic-propagation semantics).
 ///
 /// Admission backpressure never reaches this decision: the scheduler runs a
 /// chunk its queue rejects on the submitting lane (ADR-022, ISSUE-221).
-pub(crate) fn sequential_fallback_permitted(
-    fan_out: &Result<(), moirai_core::error::ExecutorError>,
-) -> bool {
-    match fan_out {
-        Ok(()) => false,
-        Err(moirai_core::error::ExecutorError::ShuttingDown) => true,
-        Err(error) => panic!(
+#[track_caller]
+pub(crate) fn fan_out_completed(fan_out: Result<(), moirai_core::error::ExecutorError>) {
+    if let Err(error) = fan_out {
+        panic!(
             "invariant: indexed fan-out failed after partial execution ({error}); \
              retrying would duplicate caller side effects"
-        ),
+        );
     }
 }
 

@@ -232,11 +232,11 @@ where
 
     match forked {
         Ok(()) => {}
-        // The scheduler refused the job and dropped it unexecuted, so `flush`
-        // returned before the caller's half started: neither half has run and
-        // both are still owned here. `ShuttingDown` and a full admission queue
-        // are the two ways that happens; running the work on the caller is the
-        // same answer `for_each_indexed` gives a rejected chunk.
+        // The scheduler refused the scope before its body ran: neither half
+        // has run and both are still owned here. A job refused at flush, by a
+        // full queue or by shutdown, runs on this lane inside the scope and
+        // never reaches this arm. Running the work on the caller is the same
+        // answer `for_each_indexed_or_inline` gives.
         Err(ExecutorError::ShuttingDown | ExecutorError::ResourceExhausted(_)) => {
             sort(left);
             sort(right);

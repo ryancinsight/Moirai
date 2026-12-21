@@ -86,12 +86,12 @@ impl<T: Send + Sync> ParallelIter<T> {
             unsafe { chunks.write_chunk(index, values) };
         };
 
-        let run_on_global = moirai_executor::global()
-            .for_each_indexed::<moirai_executor::schedule::SyncTask, _>(num_chunks, &map_chunk);
-
-        if crate::base::sequential_fallback_permitted(&run_on_global) {
-            (0..num_chunks).for_each(map_chunk);
-        }
+        crate::base::fan_out_completed(
+            moirai_executor::global()
+                .for_each_indexed_or_inline::<moirai_executor::schedule::SyncTask, _>(
+                    num_chunks, map_chunk,
+                ),
+        );
 
         output.into_vec()
     }
@@ -144,12 +144,13 @@ impl<T: Send + Sync> ParallelIter<T> {
             *(results_ptr.as_ptr() as *mut Option<T>).add(idx) = Some(chunk_result);
         };
 
-        let run_on_global = moirai_executor::global()
-            .for_each_indexed::<moirai_executor::schedule::SyncTask, _>(num_chunks, &reduce_chunk);
-
-        if crate::base::sequential_fallback_permitted(&run_on_global) {
-            (0..num_chunks).for_each(reduce_chunk);
-        }
+        crate::base::fan_out_completed(
+            moirai_executor::global()
+                .for_each_indexed_or_inline::<moirai_executor::schedule::SyncTask, _>(
+                    num_chunks,
+                    reduce_chunk,
+                ),
+        );
 
         results
             .into_iter()

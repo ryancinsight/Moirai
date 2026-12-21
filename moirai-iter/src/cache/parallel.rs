@@ -82,12 +82,13 @@ impl<'a, T: Sync> ZeroCopyParallelIter<'a, T> {
             }
         };
 
-        let run_on_global = moirai_executor::global()
-            .for_each_indexed::<moirai_executor::schedule::SyncTask, _>(num_chunks, &visit_chunk);
-
-        if crate::base::sequential_fallback_permitted(&run_on_global) {
-            (0..num_chunks).for_each(visit_chunk);
-        }
+        crate::base::fan_out_completed(
+            moirai_executor::global()
+                .for_each_indexed_or_inline::<moirai_executor::schedule::SyncTask, _>(
+                    num_chunks,
+                    visit_chunk,
+                ),
+        );
     }
 
     /// Map every element into one ordered output vector.
@@ -123,12 +124,12 @@ impl<'a, T: Sync> ZeroCopyParallelIter<'a, T> {
             unsafe { chunks.write_chunk(index, values) };
         };
 
-        let run_on_global = moirai_executor::global()
-            .for_each_indexed::<moirai_executor::schedule::SyncTask, _>(num_chunks, &map_chunk);
-
-        if crate::base::sequential_fallback_permitted(&run_on_global) {
-            (0..num_chunks).for_each(map_chunk);
-        }
+        crate::base::fan_out_completed(
+            moirai_executor::global()
+                .for_each_indexed_or_inline::<moirai_executor::schedule::SyncTask, _>(
+                    num_chunks, map_chunk,
+                ),
+        );
 
         output.into_vec()
     }
@@ -184,12 +185,13 @@ impl<'a, T: Sync> ZeroCopyParallelIter<'a, T> {
             }
         };
 
-        let run_on_global = moirai_executor::global()
-            .for_each_indexed::<moirai_executor::schedule::SyncTask, _>(num_chunks, &reduce_chunk);
-
-        if crate::base::sequential_fallback_permitted(&run_on_global) {
-            (0..num_chunks).for_each(reduce_chunk);
-        }
+        crate::base::fan_out_completed(
+            moirai_executor::global()
+                .for_each_indexed_or_inline::<moirai_executor::schedule::SyncTask, _>(
+                    num_chunks,
+                    reduce_chunk,
+                ),
+        );
 
         let mut current_results: Vec<T> = results.into_iter().flatten().collect();
         while current_results.len() > 1 {

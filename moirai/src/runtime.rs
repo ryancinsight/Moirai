@@ -241,6 +241,48 @@ impl Moirai {
             .map_reduce_indexed::<SyncTask, _, _, _>(count, identity, map, reduce)
     }
 
+    /// [`for_each_indexed`](Self::for_each_indexed), except that a runtime that
+    /// is shutting down runs the work on the calling thread instead of
+    /// returning an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an executor error if any chunk panics.
+    pub fn for_each_indexed_or_inline<'scope, F>(
+        &'scope self,
+        count: usize,
+        task: F,
+    ) -> ExecutorResult<()>
+    where
+        F: Fn(usize) + Send + Sync + 'scope,
+    {
+        self.executor
+            .for_each_indexed_or_inline::<SyncTask, _>(count, task)
+    }
+
+    /// [`map_reduce_indexed`](Self::map_reduce_indexed), except that a runtime
+    /// that is shutting down runs the reduction on the calling thread instead
+    /// of returning an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an executor error if any chunk panics.
+    pub fn map_reduce_indexed_or_inline<'scope, T, Map, Reduce>(
+        &'scope self,
+        count: usize,
+        identity: T,
+        map: Map,
+        reduce: Reduce,
+    ) -> ExecutorResult<T>
+    where
+        T: Send + Clone + 'scope,
+        Map: Fn(usize) -> T + Send + Sync + 'scope,
+        Reduce: Fn(T, T) -> T + Send + Sync + 'scope,
+    {
+        self.executor
+            .map_reduce_indexed_or_inline::<SyncTask, _, _, _>(count, identity, map, reduce)
+    }
+
     /// Spawn a task with a specific priority.
     ///
     /// Higher priority tasks will be executed before lower priority tasks.
