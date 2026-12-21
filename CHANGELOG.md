@@ -233,6 +233,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `moirai-executor`: scheduled jobs compile only the storage branch each job
+  type takes (inline or boxed), and a caught panic payload is dropped by one
+  shared function instead of one copy per job. The `basic_usage` example
+  drops from 25,553 to 23,121 LLVM lines and `book_task_spawning` from
+  21,243 to 19,103 (release, LTO off); spawn timings are unchanged.
 - Docs: the book's task-handle, async-task, and runtime chapters, the task
   spawning example, the `moirai-runtime` README, and the task-results migration
   guide describe the current contracts: awaiting a `TaskHandle` yields the same
