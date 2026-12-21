@@ -117,10 +117,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `moirai-executor`: a panicking idle hook no longer kills its worker with
+  accepted work still queued. The worker closes admission, so the scheduler
+  stops accepting work (`ShuttingDown`), drains the jobs already queued, then
+  resumes the hook's panic (recovered from the held
+  `fix/idle-hook-drain` branch, #791).
 - `moirai-executor`: `wait_for_task` with a timeout now wakes at its
   deadline. It used to check the deadline only when something polled it, so
   a wait on a task that never completed never timed out. A timeout owns one
-  PAL timer, dropped as soon as the task completes; completion still wins a simultaneous timeout, and a
+  PAL timer, dropped as soon as the task completes; completion still wins a
+  simultaneous timeout, and a
   timeout ends only the wait (ADR 0086, recovered from the held
   `codex/task-deadlines` branch, #791).
 - `moirai-pal`: a browser file size above `Number.MAX_SAFE_INTEGER` is
