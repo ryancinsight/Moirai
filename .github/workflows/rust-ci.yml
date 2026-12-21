@@ -244,6 +244,7 @@ jobs:
           -p moirai-core --test loom_mpmc_waiter --test loom_spsc_ring
           -p moirai-async --test loom_async_mutex --test loom_oneshot --test loom_result_slot --test loom_wake_dedup --test loom_connection_pool
           -p moirai-iter --test loom_retained_ready_set
+          -p moirai-utils --test loom_mpmc_queue
           -p moirai-scheduler
           --test loom_chase_lev
           --test loom_chase_lev_deque

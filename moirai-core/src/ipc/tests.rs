@@ -470,3 +470,39 @@ fn concurrent_senders_cannot_both_deliver() {
         "exactly one handle may send on the queue"
     );
 }
+
+/// Every rejection branch of the layout arithmetic is reachable (#779).
+#[test]
+fn layout_total_rejects_every_invalid_input() {
+    use super::queue::{HEADER_ALIGN, QUEUE_META_SIZE, layout_total};
+
+    let invalid = Err(IpcError::InvalidArgument);
+    assert_eq!(
+        layout_total(QUEUE_META_SIZE, 8, 8, 0),
+        invalid,
+        "zero count"
+    );
+    assert_eq!(layout_total(QUEUE_META_SIZE, 0, 1, 4), invalid, "zero size");
+    assert_eq!(layout_total(0, 8, 8, 4), invalid, "zero header");
+    assert_eq!(
+        layout_total(QUEUE_META_SIZE, 8, HEADER_ALIGN * 2, 4),
+        invalid,
+        "over-aligned element"
+    );
+    assert_eq!(
+        layout_total(QUEUE_META_SIZE, 2, 1, usize::MAX / 2 + 1),
+        invalid,
+        "count times size overflows"
+    );
+    let max_count = (usize::MAX - QUEUE_META_SIZE) / 8;
+    assert_eq!(
+        layout_total(QUEUE_META_SIZE, 8, 8, max_count),
+        Ok(max_count * 8 + QUEUE_META_SIZE),
+        "largest representable layout"
+    );
+    assert_eq!(
+        layout_total(QUEUE_META_SIZE, 8, 8, max_count + 1),
+        invalid,
+        "data fits but adding the header overflows"
+    );
+}

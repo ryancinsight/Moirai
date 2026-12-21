@@ -41,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **#779**: The `ipc_layout` fuzz target now covers the full `usize` range,
+  counts placed at the multiplication-overflow boundary, and alignments up to
+  twice the header alignment. It checks every result against a 128-bit oracle,
+  so both overflow branches and the over-alignment rejection are reachable.
+  Unit tests pin each rejection branch of `layout_total`. The std-only
+  `memory_ordering_edge_tests` (assertions that could not fail, and a bound on
+  a store-buffering outcome the memory model allows) are removed. A loom model
+  of `LockFreeQueue`'s sequence protocol (`moirai-utils/tests/loom_mpmc_queue.rs`)
+  runs in the loom CI job; relaxing its publish, sequence-load or reopen
+  ordering fails the model.
 - **#766**: `moirai_http::codec::read_response` reads past interim `1xx`
   responses (except `101`) to the final response without materializing their
   fields, bounded by 32 interim heads and the response byte budget. It parses

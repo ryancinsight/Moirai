@@ -23,6 +23,20 @@ pub use queue::{SendError, SharedQueue};
 /// expose a test-only API surface.
 #[cfg(fuzzing)]
 #[doc(hidden)]
-pub fn __fuzz_ipc_layout(elem_size: usize, capacity: usize) -> Result<usize, IpcError> {
-    queue::layout_total(queue::QUEUE_META_SIZE, elem_size, 1, capacity)
+pub fn __fuzz_ipc_layout(
+    elem_size: usize,
+    elem_align: usize,
+    capacity: usize,
+) -> Result<usize, IpcError> {
+    queue::layout_total(queue::QUEUE_META_SIZE, elem_size, elem_align, capacity)
 }
+
+/// Header bytes `__fuzz_ipc_layout` adds, for the fuzz target's oracle.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub const __FUZZ_IPC_META_SIZE: usize = queue::QUEUE_META_SIZE;
+
+/// Largest element alignment the shared queue accepts, for the fuzz oracle.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub const __FUZZ_IPC_MAX_ALIGN: usize = queue::HEADER_ALIGN;

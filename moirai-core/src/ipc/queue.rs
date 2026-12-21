@@ -48,7 +48,7 @@ unsafe impl<T: Send> Send for SharedQueue<T> {}
 /// memory and the header is a multiple of 64 — is 64-byte aligned. Element types
 /// whose alignment exceeds this would be placed at a misaligned address, so they
 /// are rejected at construction.
-const HEADER_ALIGN: usize = 64;
+pub(crate) const HEADER_ALIGN: usize = 64;
 
 #[repr(C, align(64))]
 struct QueueMetadata {
