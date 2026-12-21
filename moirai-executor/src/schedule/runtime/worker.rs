@@ -14,9 +14,7 @@ use super::super::queue::WorkerQueueOwner;
 use super::idle_hooks::run_idle_hooks;
 use super::scheduler::placement::WorkerPin;
 use super::types::{ContendedWakePolicy, SchedulerInner, WorkerState, set_current_worker_id};
-pub(super) use indexed::{
-    indexed_chunk_bounds, indexed_chunk_count, inline_map_reduce, map_reduce_range,
-};
+pub(super) use indexed::{indexed_chunk_bounds, indexed_chunk_count, map_reduce_range};
 use wait::{should_stop, spin_for_work, wait_for_work};
 
 #[cfg(feature = "scheduler-diagnostics")]

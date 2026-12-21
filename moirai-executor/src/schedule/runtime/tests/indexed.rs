@@ -163,6 +163,49 @@ fn indexed_caller_flattens_nested_regions_onto_its_lane() {
     scheduler.shutdown();
 }
 
+/// A reduction nested in an indexed region runs inline on its outer lane; a
+/// panicking mapper there must still surface as `SpawnFailed(Panicked)` rather
+/// than unwinding through the outer region.
+#[test]
+fn nested_indexed_map_reduce_reports_panicked_mapper_inline() {
+    let scheduler = ThreadScheduler::new(2, "test-indexed-nested-panic").unwrap();
+    let results = Mutex::new(Vec::new());
+
+    scheduler
+        .for_each_indexed::<SyncTask, _>(Priority::Normal, None, 3, |outer_index| {
+            let outer_lane = get_current_worker_id();
+            let result = scheduler.map_reduce_indexed::<SyncTask, _, _, _>(
+                Priority::Normal,
+                None,
+                16,
+                0usize,
+                |inner_index| {
+                    assert_eq!(get_current_worker_id(), outer_lane);
+                    if outer_index == 1 && inner_index == 7 {
+                        panic!("nested map panic");
+                    }
+                    inner_index + 1
+                },
+                usize::wrapping_add,
+            );
+            results.lock().unwrap().push((outer_index, result));
+        })
+        .expect("the outer region must not see the inner panic");
+
+    let mut results = results.into_inner().unwrap();
+    results.sort_by_key(|(outer_index, _)| *outer_index);
+    assert_eq!(
+        results,
+        vec![
+            (0, Ok(136)),
+            (1, Err(ExecutorError::SpawnFailed(TaskError::Panicked))),
+            (2, Ok(136)),
+        ]
+    );
+    scheduler.join().unwrap();
+    scheduler.shutdown();
+}
+
 #[test]
 fn indexed_map_reduce_small_count_schedules_worker_lanes() {
     let scheduler = ThreadScheduler::new(2, "test-indexed-reduce-small").unwrap();

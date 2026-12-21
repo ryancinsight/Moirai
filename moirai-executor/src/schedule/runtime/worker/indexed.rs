@@ -1,28 +1,5 @@
 //! Indexed worker/caller partitioning and reduction kernels.
 
-use moirai_core::error::{ExecutorError, ExecutorResult, TaskError};
-
-pub(in crate::schedule::runtime) fn inline_map_reduce<T, Map, Reduce>(
-    count: usize,
-    identity: T,
-    map: Map,
-    reduce: Reduce,
-) -> ExecutorResult<T>
-where
-    Map: Fn(usize) -> T,
-    Reduce: Fn(T, T) -> T,
-{
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    catch_unwind(AssertUnwindSafe(|| {
-        let mut accumulator = identity;
-        for index in 0..count {
-            accumulator = reduce(accumulator, map(index));
-        }
-        accumulator
-    }))
-    .map_err(|_| ExecutorError::SpawnFailed(TaskError::Panicked))
-}
-
 pub(in crate::schedule::runtime) fn map_reduce_range<T, Map, Reduce>(
     start: usize,
     end: usize,

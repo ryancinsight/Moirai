@@ -82,6 +82,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   chiefly `SpawnFailed(Panicked)` for a panicking closure, where the plain
   forms panic; the plain forms now say so under `# Panics`.
 
+### Changed
+
+- `moirai-executor`: the indexed fan-out, the indexed map/reduce and the
+  scheduler scope keep only their per-item loop generic. Their chunk
+  orchestration takes that loop as one `dyn` call per chunk, so it is
+  generated once per work class (and result type) instead of once per
+  closure. A probe binary using the common `moirai-parallel` and `moirai-iter`
+  operators drops from 54,687 to 37,132 LLVM lines and from 1,173,504 to
+  1,069,784 bytes, with no measured slowdown.
+
 ### Fixed
 
 - The `registry-diagnostics` and `result-diagnostics` benchmark probes are no

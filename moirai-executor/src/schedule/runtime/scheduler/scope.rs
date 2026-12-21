@@ -297,6 +297,29 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             &SchedulerScope<'scope, C, BLOCKING_QUEUE_CAPACITY, SPIN_LIMIT>,
         ) -> ExecutorResult<()>,
     {
+        // The body runs once; holding it in an `Option` lets the orchestration
+        // below take it as a `dyn FnMut`, generated once per work class rather
+        // than once per body closure.
+        let mut body = Some(body);
+        let mut call = |scope: &SchedulerScope<'scope, C, BLOCKING_QUEUE_CAPACITY, SPIN_LIMIT>| {
+            let body = body.take().expect("invariant: the scope body runs once");
+            body(scope)
+        };
+        self.scope_erased(priority, locality_hint, &mut call)
+    }
+
+    /// Scope orchestration for [`Self::scope`], over the body erased to `dyn`.
+    fn scope_erased<'scope, C>(
+        &'scope self,
+        priority: Priority,
+        locality_hint: Option<usize>,
+        body: &mut dyn FnMut(
+            &SchedulerScope<'scope, C, BLOCKING_QUEUE_CAPACITY, SPIN_LIMIT>,
+        ) -> ExecutorResult<()>,
+    ) -> ExecutorResult<()>
+    where
+        C: WorkClass,
+    {
         if self.inner.shutdown.load(Ordering::Acquire) {
             return Err(ExecutorError::ShuttingDown);
         }
