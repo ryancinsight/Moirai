@@ -273,3 +273,128 @@ fn hybrid_normalizes_per_item_applies_ewma_hysteresis_and_periodic_explore() {
         ExecutionStrategy::Async
     );
 }
+
+#[test]
+fn parallel_context_execute_reduce_preserves_index_order_and_handles_non_clone() {
+    let ctx = ParallelContext::with_chunk_size(4);
+    assert_eq!(
+        ctx.execute_reduce(Vec::<u64>::new(), |a, b| a + b)
+            .expect("empty reduce must succeed"),
+        None
+    );
+    assert_eq!(
+        ctx.execute_reduce(vec![42_u64], |a, b| a + b)
+            .expect("single-item reduce must succeed"),
+        Some(42)
+    );
+
+    let labels: Vec<String> = (0..13).map(|i| format!("{i}")).collect();
+    let expected = labels.join("-");
+    let combined = ctx
+        .execute_reduce(labels, |left, right| format!("{left}-{right}"))
+        .expect("chunked reduce must succeed");
+    assert_eq!(combined, Some(expected));
+
+    let non_clone: Vec<NonClone> = (1..=11).map(NonClone).collect();
+    let reduced = ctx
+        .execute_reduce(non_clone, |left, right| NonClone(left.0 + right.0))
+        .expect("chunked non-clone reduce must succeed");
+    assert_eq!(reduced, Some(NonClone(66)));
+}
+
+#[test]
+fn parallel_context_execute_filter_preserves_order_and_handles_non_clone() {
+    let ctx = ParallelContext::with_chunk_size(4);
+    assert_eq!(
+        ctx.execute_filter(Vec::<u64>::new(), |_| true)
+            .expect("empty filter must succeed"),
+        Vec::<u64>::new()
+    );
+    assert_eq!(
+        ctx.execute_filter(vec![1_u64, 2, 3], |&v| v % 2 == 1)
+            .expect("single-chunk filter must succeed"),
+        vec![1, 3]
+    );
+
+    let items: Vec<NonClone> = (0..15).map(NonClone).collect();
+    let filtered = ctx
+        .execute_filter(items, |item| item.0 % 3 == 0)
+        .expect("chunked non-clone filter must succeed");
+    assert_eq!(
+        filtered,
+        vec![
+            NonClone(0),
+            NonClone(3),
+            NonClone(6),
+            NonClone(9),
+            NonClone(12)
+        ]
+    );
+    assert!(
+        ctx.execute_filter((0..10).map(NonClone).collect(), |_| false)
+            .expect("all-dropped filter must succeed")
+            .is_empty()
+    );
+}
+
+#[test]
+fn hybrid_and_async_contexts_dispatch_filter_and_reduce_and_record_samples() {
+    use super::hybrid::{HybridConfig, HybridContext};
+
+    block_on(async {
+        let mut parallel_hybrid = HybridContext::with_config(HybridConfig {
+            parallel_threshold: 0,
+            async_threshold: 0,
+            ..HybridConfig::default()
+        });
+        parallel_hybrid.parallel_context = ParallelContext::with_chunk_size(4);
+
+        let filtered = parallel_hybrid
+            .execute_filter((0..12_u64).collect(), |&v| v % 2 == 0)
+            .expect("hybrid parallel filter must succeed");
+        assert_eq!(filtered, vec![0, 2, 4, 6, 8, 10]);
+
+        let reduced = parallel_hybrid
+            .execute_reduce((0..10).map(|i| format!("{i}")).collect(), |a, b| {
+                format!("{a}{b}")
+            })
+            .expect("hybrid parallel reduce must succeed");
+        assert_eq!(reduced, Some("0123456789".to_string()));
+        assert_eq!(
+            parallel_hybrid
+                .performance_history
+                .lock()
+                .expect("history lock poisoned")
+                .parallel_samples
+                .len(),
+            2
+        );
+
+        let async_ctx = ExecutionContext::Async(AsyncContext::new());
+        assert_eq!(
+            async_ctx
+                .execute_filter((0..6_u64).collect(), |&v| v >= 3)
+                .expect("async filter must succeed"),
+            vec![3, 4, 5]
+        );
+        assert_eq!(
+            async_ctx
+                .execute_reduce((0..5).map(|i| format!("{i}")).collect(), |a, b| {
+                    format!("{a}{b}")
+                })
+                .await
+                .expect("async reduce must succeed"),
+            Some("01234".to_string())
+        );
+
+        let facade_reduced = crate::facade::MoiraiIterator::new(
+            (0..12_u64).collect(),
+            ExecutionContext::Parallel(ParallelContext::with_chunk_size(4)),
+        )
+        .filter(|&v| v % 2 == 0)
+        .map(|v| format!("{v}"))
+        .reduce_parallel(|a, b| format!("{a}-{b}"))
+        .await;
+        assert_eq!(facade_reduced, Some("0-2-4-6-8-10".to_string()));
+    });
+}

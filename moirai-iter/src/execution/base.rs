@@ -124,7 +124,26 @@ impl ExecutionContext {
         Ok(())
     }
 
-    /// Execute parallel reduce operations
+    /// Execute a filter operation dispatched by context while preserving input order.
+    pub fn execute_filter<T, F>(
+        &self,
+        items: Vec<T>,
+        predicate: F,
+    ) -> Result<Vec<T>, Box<dyn std::error::Error + Send + Sync>>
+    where
+        T: Send + 'static,
+        F: Fn(&T) -> bool + Send + Sync + 'static,
+    {
+        match self {
+            ExecutionContext::Parallel(ctx) => ctx.execute_filter(items, predicate),
+            ExecutionContext::Async(_) => {
+                Ok(items.into_iter().filter(|item| predicate(item)).collect())
+            }
+            ExecutionContext::Hybrid(ctx) => ctx.execute_filter(items, predicate),
+        }
+    }
+
+    /// Execute a reduction dispatched by context, preserving left-to-right index order.
     pub async fn execute_reduce<T, F>(
         &self,
         items: Vec<T>,
@@ -134,7 +153,11 @@ impl ExecutionContext {
         T: Send + 'static,
         F: Fn(T, T) -> T + Send + Sync + 'static,
     {
-        Ok(items.into_iter().reduce(func))
+        match self {
+            ExecutionContext::Parallel(ctx) => ctx.execute_reduce(items, func),
+            ExecutionContext::Async(_) => Ok(items.into_iter().reduce(func)),
+            ExecutionContext::Hybrid(ctx) => ctx.execute_reduce(items, func),
+        }
     }
 
     /// Get context type name
