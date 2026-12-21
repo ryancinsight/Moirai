@@ -14,7 +14,6 @@ use crate::policy::ExecutionPolicy;
 use moirai_core::error::ExecutorResult;
 
 /// Drive a byte-sized unit-task pass over one buffer set.
-///
 pub(super) fn drive_unit_tasks<P, B, S, Init, F>(
     buffers: B,
     unit_len: usize,

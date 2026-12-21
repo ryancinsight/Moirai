@@ -70,7 +70,7 @@ pub fn par_partition_for_each_with_policy<'brand, P, T, F>(
 {
     completed(
         try_par_partition_for_each_with_policy::<P, T, F>(cells, chunk_size, f),
-        "moirai global executor: par_partition_for_each_with_policy",
+        "moirai global executor: par_partition_for_each",
     );
 }
 

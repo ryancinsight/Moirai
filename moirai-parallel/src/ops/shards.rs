@@ -227,9 +227,8 @@ impl<'buffer, T: Send, const N: usize> ChunkShards for BufferArray<'buffer, T, N
 
 /// Drive the fixed-width chunk operators over one buffer set.
 ///
-/// `context` names the entry point in argument-check panics, and each operator
-/// keeps its own so a failure names the entry point
-/// that raised it.
+/// `context` names the entry point in argument-check panics; each operator
+/// keeps its own so a failure names the entry point that raised it.
 pub(super) fn drive_chunks<P, B, F>(
     buffers: B,
     chunk_size: usize,

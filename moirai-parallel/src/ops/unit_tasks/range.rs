@@ -2,8 +2,7 @@
 //! range of unit indices, so only the task width comes from the runtime.
 
 use super::layout::{UnitTaskPlan, plan_unit_tasks};
-use crate::ops::dispatch::completed;
-use crate::ops::dispatch::indexed;
+use crate::ops::dispatch::{completed, indexed};
 use crate::policy::ExecutionPolicy;
 #[cfg(doc)]
 use moirai_core::error::ExecutorError;

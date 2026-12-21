@@ -218,17 +218,17 @@ where
     T: Send,
     F: for<'chunk> Fn(usize, [&'chunk mut [T]; N]) + Send + Sync,
 {
-    validate_buffers(&buffers, chunk_size)?;
-    completed(
-        drive_chunks::<P, _, _>(
-            BufferArray { buffers },
-            chunk_size,
-            "moirai global executor: for_each_chunk_buffers_mut_enumerated_with",
-            f,
-        ),
-        "moirai global executor: for_each_chunk_buffers_mut_enumerated_with",
-    );
-    Ok(())
+    match try_for_each_chunk_buffers_mut_enumerated_with::<P, T, F, N>(buffers, chunk_size, f) {
+        Ok(()) => Ok(()),
+        Err(TryChunkBuffersError::Buffers(error)) => Err(error),
+        Err(TryChunkBuffersError::Executor(error)) => {
+            completed::<()>(
+                Err(error),
+                "moirai global executor: for_each_chunk_buffers_mut_enumerated_with",
+            );
+            Ok(())
+        }
+    }
 }
 
 /// Check that `buffers` share one length and `chunk_size` is non-zero.

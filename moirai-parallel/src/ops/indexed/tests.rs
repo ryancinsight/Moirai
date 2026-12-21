@@ -339,3 +339,41 @@ fn unit_task_and_partition_operators_match_a_serial_loop() {
     .expect("healthy executor");
     assert_eq!(source, (1..=LEN as u64).collect::<Vec<_>>());
 }
+
+#[test]
+fn unit_task_and_partition_operators_report_a_scheduled_panic() {
+    use crate::melinoe_ext::{try_par_partition_for_each, try_par_partition_map};
+    use crate::{ExecutorError, TaskError, try_for_each_unit_task_mut_with};
+    let panicked = Err(ExecutorError::SpawnFailed(TaskError::Panicked));
+
+    let mut rows = vec![0_u64; 1 << 20];
+    assert_eq!(
+        try_for_each_unit_task_mut_with::<Parallel, _, _, _, _>(
+            &mut rows,
+            2,
+            16,
+            || (),
+            |(), first_unit, _| assert_ne!(first_unit, 0, "unit task failed"),
+        ),
+        panicked
+    );
+
+    let mut source: Vec<u64> = (0..LEN as u64).collect();
+    let cells = melinoe::MelinoeCell::from_mut_slice(&mut source);
+    assert_eq!(
+        try_par_partition_for_each(cells, 100, |first, _| assert_ne!(
+            first, 500,
+            "shard failed"
+        )),
+        panicked
+    );
+    let cells = melinoe::MelinoeCell::from_mut_slice(&mut source);
+    assert_eq!(
+        try_par_partition_map(cells, 100, |first, _| {
+            assert_ne!(first, 500, "shard failed");
+            first
+        })
+        .map(|values| values.len()),
+        panicked.map(|()| 0)
+    );
+}
