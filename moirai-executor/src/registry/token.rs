@@ -215,27 +215,41 @@ impl<L: StateLease> TaskLifecycleToken<L> {
 
     /// Honor a pending cancel request and return its detached waiter.
     #[inline]
-    pub(crate) fn cancel(mut self) -> TaskCompletion {
+    pub(crate) fn cancel(self) -> TaskCompletion {
+        self.settle_unstarted(false)
+    }
+
+    /// Settle a task whose body never ran and return its detached waiter.
+    ///
+    /// `failed` records that its handle resolves to an error other than
+    /// `TaskError::Cancelled` (its unrun body panicked while being destroyed,
+    /// or the executor refused it with a typed error); otherwise this is
+    /// [`Self::cancel`].
+    #[inline]
+    pub(crate) fn settle_unstarted(mut self, failed: bool) -> TaskCompletion {
         let lease = self
             .lease
             .take()
             .expect("invariant: lifecycle token retains its state lease");
-        let completion = lease.state().mark_cancelled();
+        let completion = lease.state().mark_unstarted(failed);
         lease.retire();
         completion
     }
 
     /// Start the task unless it was cancelled while queued.
     ///
-    /// Returns the detached waiter after cancellation (the body must not run),
-    /// otherwise transfers completion authority like [`Self::start`].
+    /// After cancellation the body must not run, and the token comes back
+    /// unstarted: the caller destroys the body first, then settles the token
+    /// with [`Self::settle_unstarted`], so the published outcome already
+    /// reflects a destructor panic. Otherwise transfers completion authority
+    /// like [`Self::start`].
     #[inline]
     pub(crate) fn start_unless_cancelled(
         self,
         worker_id: usize,
-    ) -> Result<RunningTaskToken<L>, TaskCompletion> {
+    ) -> Result<RunningTaskToken<L>, Self> {
         if self.cancel_requested() {
-            Err(self.cancel())
+            Err(self)
         } else {
             Ok(self.start(worker_id))
         }
@@ -290,13 +304,31 @@ impl<L: StateLease> RunningTaskToken<L> {
     }
 
     /// Mark the task completed and return its detached waiter.
+    ///
+    /// Shorthand for [`Self::finish`] with no failure; production paths pass
+    /// their outcome to `finish` directly.
+    #[cfg(any(test, feature = "registry-diagnostics"))]
     #[inline]
-    pub(crate) fn complete(mut self) -> TaskCompletion {
+    pub(crate) fn complete(self) -> TaskCompletion {
+        self.finish(false)
+    }
+
+    /// Mark the task completed, recording first whether it failed, and return
+    /// its detached waiter.
+    ///
+    /// `failed` is true when the task's handle resolves to an error other than
+    /// `TaskError::Cancelled` (a panic in the body or in a destructor, or a
+    /// typed executor error). The outcome is published with the completion,
+    /// never after it.
+    #[inline]
+    pub(crate) fn finish(mut self, failed: bool) -> TaskCompletion {
         let lease = self
             .lease
             .take()
             .expect("invariant: running token retains its state lease");
-        let completion = lease.state().mark_completed_since(self.started_after_ns);
+        let completion = lease
+            .state()
+            .mark_finished_since(self.started_after_ns, failed);
         lease.retire();
         completion
     }

@@ -7,6 +7,8 @@ use std::{
     task::Waker,
 };
 
+use moirai_core::executor::TaskStatus;
+
 use super::super::task::TaskMetadata;
 use super::directory::{BlockDirectory, BlockLookup};
 use super::retained::RetainedCell;
@@ -268,6 +270,25 @@ impl TaskRegistry {
     #[must_use]
     pub fn get_metadata(&self, task_id: u64) -> Option<TaskMetadata> {
         self.with_state(task_id, |state| state.snapshot(task_id))
+    }
+
+    /// Observable status of a task, or `None` for an unregistered task and
+    /// for one whose state the retention policy already released.
+    ///
+    /// Reads the lifecycle words directly, without building metadata.
+    #[must_use]
+    pub(crate) fn status(&self, task_id: u64) -> Option<TaskStatus> {
+        self.with_state(task_id, TaskState::status)
+    }
+
+    /// Task metadata and the status derived from the same observation, with
+    /// the lifetime of [`Self::get_metadata`].
+    ///
+    /// `TaskMetadata` carries no failure field, so a reader that needs
+    /// `TaskStatus::Failed` beside the metadata takes both from here.
+    #[must_use]
+    pub(crate) fn metadata_with_status(&self, task_id: u64) -> Option<(TaskMetadata, TaskStatus)> {
+        self.with_state(task_id, |state| state.snapshot_with_status(task_id))
     }
 
     /// Get count of active tasks.

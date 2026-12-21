@@ -53,12 +53,13 @@ does not cancel the task.
 |---------|-------------|
 | `Queued` | Queued, not yet started |
 | `Running` | Started; an async task stays `Running` while parked between polls |
-| `Completed` | Finished; read the handle for the outcome |
-| `Cancelled` | Cancelled on request, or discarded before it finished (for example at shutdown) |
-| `Failed` | Defined by the trait; the `Moirai` executor does not report it |
+| `Completed` | Finished; the handle resolves to the task's output (including an `Err` value the closure returned) |
+| `Cancelled` | Cancelled on request, or discarded before it finished (for example at shutdown); the handle resolves to `TaskError::Cancelled` |
+| `Failed` | The handle resolves to another `TaskError`: a panic in the body or in a capture's or async future's destructor, or async resource exhaustion |
 
-The `Moirai` executor reports a task that panicked as `Completed`; its handle
-holds `Err(TaskError::Panicked)`.
+A task reaches exactly one of the last three states, and a failure is
+published together with the completion, so a task is never reported
+`Completed` and later `Failed`.
 
 ## Task Cancellation
 

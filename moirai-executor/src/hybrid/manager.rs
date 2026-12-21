@@ -11,20 +11,6 @@ use moirai_core::{
 use super::{HybridExecutor, async_state::AsyncTasks};
 use crate::registry::CancelOutcome;
 use crate::schedule::WorkScheduler;
-use crate::task::TaskMetadata;
-
-/// Derive the observable [`TaskStatus`] from registry metadata.
-fn status_of(metadata: &TaskMetadata) -> TaskStatus {
-    if metadata.cancelled {
-        TaskStatus::Cancelled
-    } else if metadata.completed_at.is_some() {
-        TaskStatus::Completed
-    } else if metadata.started_at.is_some() {
-        TaskStatus::Running
-    } else {
-        TaskStatus::Queued
-    }
-}
 
 impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
     /// Cooperative cancellation.
@@ -46,10 +32,20 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
         }
     }
 
+    /// Status from the task registry's lifecycle state.
+    ///
+    /// `Queued` until a worker starts the body, `Running` until the task
+    /// settles, then exactly one terminal state. `Cancelled` when the handle
+    /// resolves to `TaskError::Cancelled`. `Failed` when it resolves to any
+    /// other `TaskError` — a panic in the body, in a capture's or the async
+    /// future's destructor (ADR 0084), or typed resource exhaustion — the
+    /// tasks the executor's `failed` metric counts. `Completed` when it
+    /// resolves to the task's output, including a closure that returned an
+    /// `Err` value. The failure is published with the completion, so a task
+    /// is never reported `Completed` and later `Failed`. `None` for an
+    /// unknown id or one the retention policy released.
     fn task_status(&self, id: TaskId) -> Option<TaskStatus> {
-        self.task_registry
-            .get_metadata(id.0)
-            .map(|metadata| status_of(&metadata))
+        self.task_registry.status(id.0)
     }
 
     /// Event-driven completion wait.
@@ -117,16 +113,13 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
     /// `priority` is the value recorded at spawn; timing fields come from the
     /// registry's lifecycle timestamps.
     fn task_stats(&self, id: TaskId) -> Option<TaskStats> {
-        self.task_registry.get_metadata(id.0).map(|metadata| {
-            TaskStats::new(
-                id,
-                status_of(&metadata),
-                metadata.priority,
-                metadata.created_at,
-            )
-            .with_start_time(metadata.started_at)
-            .with_completion_time(metadata.completed_at)
-            .with_elapsed(metadata.execution_duration().unwrap_or(Duration::ZERO))
-        })
+        self.task_registry
+            .metadata_with_status(id.0)
+            .map(|(metadata, status)| {
+                TaskStats::new(id, status, metadata.priority, metadata.created_at)
+                    .with_start_time(metadata.started_at)
+                    .with_completion_time(metadata.completed_at)
+                    .with_elapsed(metadata.execution_duration().unwrap_or(Duration::ZERO))
+            })
     }
 }

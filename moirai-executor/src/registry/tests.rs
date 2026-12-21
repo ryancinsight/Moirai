@@ -261,6 +261,7 @@ mod tests {
         lifecycle
             .start_unless_cancelled(4)
             .expect_err("the requested cancellation must skip the task body")
+            .cancel()
             .notify();
 
         let metadata = registry.get_metadata(task_id).unwrap();
@@ -396,5 +397,99 @@ mod tests {
             1,
             "a waker registered after completion is still held by the registry slot;              nothing will ever take it, so it leaks for the life of the slot"
         );
+    }
+
+    #[test]
+    fn failed_running_task_reports_failed_status() {
+        use moirai_core::executor::TaskStatus;
+
+        let registry = TaskRegistry::new();
+        let (task_id, lifecycle) = registry.register_next_task();
+        assert_eq!(registry.status(task_id), Some(TaskStatus::Queued));
+
+        let running = lifecycle.start(2);
+        assert_eq!(registry.status(task_id), Some(TaskStatus::Running));
+
+        running.finish(true).notify();
+        assert_eq!(registry.status(task_id), Some(TaskStatus::Failed));
+        let (metadata, status) = registry.metadata_with_status(task_id).unwrap();
+        assert_eq!(status, TaskStatus::Failed);
+        assert!(!metadata.cancelled);
+        assert!(metadata.started_at.is_some());
+        assert!(metadata.completed_at >= metadata.started_at);
+    }
+
+    #[test]
+    fn unstarted_failure_reports_failed_without_a_start() {
+        use moirai_core::executor::TaskStatus;
+
+        let registry = TaskRegistry::new();
+        let (task_id, lifecycle) = registry.register_next_task();
+        lifecycle.settle_unstarted(true).notify();
+
+        let (metadata, status) = registry.metadata_with_status(task_id).unwrap();
+        assert_eq!(status, TaskStatus::Failed);
+        assert_eq!(registry.status(task_id), Some(TaskStatus::Failed));
+        assert!(!metadata.cancelled);
+        assert!(metadata.started_at.is_none());
+        assert!(metadata.completed_at.is_some());
+    }
+
+    #[test]
+    fn successful_and_cancelled_tasks_keep_their_status() {
+        use moirai_core::executor::TaskStatus;
+
+        let registry = TaskRegistry::new();
+        let (completed, lifecycle) = registry.register_next_task();
+        lifecycle.start(0).finish(false).notify();
+        let (cancelled, lifecycle) = registry.register_next_task();
+        lifecycle.settle_unstarted(false).notify();
+        let (abandoned, lifecycle) = registry.register_next_task();
+        lifecycle.start(0).cancel().notify();
+
+        assert_eq!(registry.status(completed), Some(TaskStatus::Completed));
+        assert_eq!(registry.status(cancelled), Some(TaskStatus::Cancelled));
+        assert_eq!(registry.status(abandoned), Some(TaskStatus::Cancelled));
+        assert_eq!(
+            registry
+                .metadata_with_status(cancelled)
+                .map(|(m, s)| (m.cancelled, s)),
+            Some((true, TaskStatus::Cancelled))
+        );
+        assert_eq!(registry.status(u64::MAX >> 8), None);
+    }
+
+    #[test]
+    fn failure_is_published_with_its_completion() {
+        use moirai_core::executor::TaskStatus;
+
+        // An observer racing the failing completion sees the task running, or
+        // failed, and never completed: the outcome is stored before the
+        // completion offset that publishes it.
+        let rounds = if cfg!(miri) { 4 } else { 1_000 };
+        let registry = Arc::new(TaskRegistry::new());
+        for _ in 0..rounds {
+            let (task_id, lifecycle) = registry.register_next_task();
+            let running = lifecycle.start(0);
+            let observer = {
+                let registry = Arc::clone(&registry);
+                std::thread::spawn(move || {
+                    loop {
+                        let status = registry.status(task_id).unwrap();
+                        let (_, snapshot_status) = registry.metadata_with_status(task_id).unwrap();
+                        for observed in [status, snapshot_status] {
+                            assert_ne!(observed, TaskStatus::Completed);
+                        }
+                        if status == TaskStatus::Failed {
+                            break;
+                        }
+                        assert_eq!(status, TaskStatus::Running);
+                        std::thread::yield_now();
+                    }
+                })
+            };
+            running.finish(true).notify();
+            observer.join().unwrap();
+        }
     }
 }
