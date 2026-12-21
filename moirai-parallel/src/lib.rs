@@ -58,20 +58,7 @@ use core::marker::PhantomData;
 
 /// Synchronous data-parallel operators and free functions.
 pub mod ops;
-pub use ops::{
-    ChunkBuffersError, Scope, UNIT_TASK_BYTES, enumerate_mut_with, enumerate_with,
-    fold_reduce_with, for_each_chunk_buffers_mut_enumerated_with,
-    for_each_chunk_mut_enumerated_with, for_each_chunk_mut_with, for_each_chunk_mut_with_state,
-    for_each_chunk_pair_mut_enumerated_with, for_each_chunk_quad_mut_enumerated_with,
-    for_each_chunk_triple_mut_enumerated_with, for_each_index_with, for_each_mut_with,
-    for_each_unit_task_many_mut_with, for_each_unit_task_mut_with,
-    for_each_unit_task_pair_mut_with, for_each_unit_task_range_with,
-    for_each_unit_task_triple_mut_with, for_each_with, join, join_with, map_collect_index_with,
-    map_collect_mut_with, map_collect_with, map_reduce_with, reduce_index_with, scope,
-    try_enumerate_mut_with, try_enumerate_with, try_fold_reduce_with, try_for_each_index_with,
-    try_for_each_mut_with, try_for_each_with, try_map_collect_index_with, try_map_collect_mut_with,
-    try_map_collect_with, try_map_reduce_with, try_reduce_index_with, try_scope, units_per_task,
-};
+pub use ops::*;
 
 // ---------------------------------------------------------------------------
 // Extension traits: trait-based, type-selected parallel views over slices

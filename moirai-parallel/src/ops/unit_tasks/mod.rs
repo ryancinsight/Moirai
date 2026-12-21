@@ -18,8 +18,8 @@ mod triple;
 mod tests;
 
 pub use layout::{UNIT_TASK_BYTES, units_per_task};
-pub use many::for_each_unit_task_many_mut_with;
-pub use pair::for_each_unit_task_pair_mut_with;
-pub use range::for_each_unit_task_range_with;
-pub use single::for_each_unit_task_mut_with;
-pub use triple::for_each_unit_task_triple_mut_with;
+pub use many::{for_each_unit_task_many_mut_with, try_for_each_unit_task_many_mut_with};
+pub use pair::{for_each_unit_task_pair_mut_with, try_for_each_unit_task_pair_mut_with};
+pub use range::{for_each_unit_task_range_with, try_for_each_unit_task_range_with};
+pub use single::{for_each_unit_task_mut_with, try_for_each_unit_task_mut_with};
+pub use triple::{for_each_unit_task_triple_mut_with, try_for_each_unit_task_triple_mut_with};

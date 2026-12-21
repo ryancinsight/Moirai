@@ -42,6 +42,16 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
+/// The counter is process-global, so a test measuring it must not overlap the
+/// other's allocations; the default harness runs them on parallel threads.
+static MEASURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn measuring() -> std::sync::MutexGuard<'static, ()> {
+    MEASURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn traverse_chunks(data: &mut [u64]) {
     for_each_chunk_mut_with_state::<Parallel, _, _, _, _>(
         data,
@@ -67,6 +77,7 @@ fn reduce_indices(len: usize) -> u64 {
 
 #[test]
 fn warmed_chunk_state_traversal_allocates_nothing() {
+    let _serial = measuring();
     let mut data = vec![0u64; 65_536];
     traverse_chunks(&mut data);
 
@@ -86,6 +97,7 @@ fn warmed_chunk_state_traversal_allocates_nothing() {
 
 #[test]
 fn warmed_fold_reduce_allocates_only_its_result_slots() {
+    let _serial = measuring();
     // `fold_reduce_with` owns one `Vec<Option<A>>` of per-worker slots, which
     // is its result storage, not worker-count derivation. Pinning a small
     // bound distinguishes the two: deriving the count from a topology probe
