@@ -100,7 +100,8 @@ impl Waiter for TaskWaiter {
 /// The protocol — the state machine, its cell-access invariants and its ordering
 /// argument — lives with [`ResultCell`] in `moirai-utils`. This type adds the
 /// cache-aligned state word, switches between a parked [`thread::Thread`] and a
-/// [`Waker`], and owns the blocking spin-then-park loop.
+/// [`Waker`], and keeps the per-`T` take around the value-free spin-then-park
+/// wait below.
 #[cfg(feature = "std")]
 impl<T> TaskResultSlot<T> {
     fn new() -> Self {
@@ -113,37 +114,26 @@ impl<T> TaskResultSlot<T> {
         self.cell.complete(result);
     }
 
-    /// Block until the result is ready and take it.
+    /// Block until the task completes, then take the result.
+    ///
+    /// Returns `None` only when this consumer already took the result (a
+    /// borrowed await); only the consumer moves `READY` to `TAKEN`, so a
+    /// completed slot either hands the result over here or was taken earlier.
+    /// The spin-then-park wait reads only the state word and the waiter, so it
+    /// runs in [`block_until_completed`], generated once rather than per `T`;
+    /// this method keeps only the take.
     ///
     /// # Safety
     ///
     /// The caller is the slot's only consumer: no other thread waits on, polls, or
     /// takes from this slot while this call runs.
-    unsafe fn wait<P>(&self) -> Result<T, TaskError>
+    unsafe fn wait<P>(&self) -> Option<Result<T, TaskError>>
     where
         P: ResultWaitPolicy,
     {
-        if let Some(result) = self.try_take_ready() {
-            return result;
-        }
-
-        for _ in 0..P::SPIN_ATTEMPTS {
-            if let Some(result) = self.try_take_observed_ready() {
-                return result;
-            }
-            core::hint::spin_loop();
-        }
-
-        // SAFETY: `wait`'s caller is the slot's only consumer.
-        unsafe { self.register_waiter() };
-
-        loop {
-            if let Some(result) = self.try_take_observed_ready() {
-                return result;
-            }
-
-            thread::park();
-        }
+        // SAFETY: forwarded from this method's contract.
+        unsafe { block_until_completed::<P>(&self.cell) };
+        self.try_take_ready()
     }
 
     fn is_completed(&self) -> bool {
@@ -154,39 +144,13 @@ impl<T> TaskResultSlot<T> {
         self.cell.try_take_ready()
     }
 
-    fn try_take_observed_ready(&self) -> Option<Result<T, TaskError>> {
-        self.cell.try_take_observed_ready()
-    }
-
     /// # Safety
     ///
     /// The caller is the slot's only consumer.
+    #[cfg(feature = "result-diagnostics")]
     unsafe fn register_waiter(&self) {
         // SAFETY: forwarded from this method's contract.
-        unsafe {
-            self.cell
-                .register_owned(TaskWaiter::Thread(thread::current()));
-        }
-    }
-
-    /// # Safety
-    ///
-    /// The caller is the slot's only consumer.
-    unsafe fn register_waker(&self, waker: &Waker) {
-        // SAFETY: forwarded from this method's contract.
-        // The wrapper owns a fresh clone, so it is installed as-is rather
-        // than cloned a second time by `register`.
-        unsafe { self.cell.register_owned(TaskWaiter::Waker(waker.clone())) };
-    }
-
-    /// Settle the consumer's view of the slot without blocking.
-    ///
-    /// `None` while the task is still running. Once it has completed,
-    /// `Some(Some(result))` hands over the result and `Some(None)` reports that
-    /// this consumer already took it. Only the consumer moves `READY` to
-    /// `TAKEN`, so a completed slot whose take fails was taken earlier.
-    fn take_settled(&self) -> Option<Option<Result<T, TaskError>>> {
-        self.cell.is_completed().then(|| self.cell.try_take_ready())
+        unsafe { register_current_thread(&self.cell) };
     }
 
     /// # Safety
@@ -202,6 +166,100 @@ impl<T> TaskResultSlot<T> {
         self.cell.has_registered_waiter()
     }
 }
+// ── Value-free blocking wait ─────────────────────────────────────────────────
+//
+// Waiting for completion reads only the cell's state word and installs only a
+// waiter; neither touches the result. The cell's field offsets still depend on
+// `T`, so the wait reaches them through one `dyn` view of the cell instead of
+// being a `TaskResultSlot<T>` method: the spin-then-park loop is generated once,
+// and each result type keeps only two forwarding shims and its take.
+
+/// The value-free view of a blocking result cell.
+#[cfg(feature = "std")]
+trait CompletionWait {
+    /// Whether the producer has published (or the consumer has taken) a result.
+    fn is_completed(&self) -> bool;
+
+    /// Install `waiter` as the parked waiter.
+    ///
+    /// # Safety
+    ///
+    /// The caller is the cell's only consumer.
+    unsafe fn register_owned(&self, waiter: TaskWaiter);
+}
+
+#[cfg(feature = "std")]
+impl<T> CompletionWait for ResultCell<Result<T, TaskError>, TaskWaiter, CacheAligned<AtomicU8>> {
+    #[inline]
+    fn is_completed(&self) -> bool {
+        ResultCell::is_completed(self)
+    }
+
+    #[inline]
+    unsafe fn register_owned(&self, waiter: TaskWaiter) {
+        // SAFETY: forwarded from this method's contract.
+        unsafe { ResultCell::register_owned(self, waiter) };
+    }
+}
+
+/// Park the current thread on `cell`.
+///
+/// # Safety
+///
+/// The caller is the cell's only consumer.
+#[cfg(feature = "std")]
+unsafe fn register_current_thread(cell: &dyn CompletionWait) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe { cell.register_owned(TaskWaiter::Thread(thread::current())) };
+}
+
+/// Install a fresh clone of `waker` on `cell`.
+///
+/// The clone is installed as-is rather than cloned a second time by
+/// `ResultCell::register`.
+///
+/// # Safety
+///
+/// The caller is the cell's only consumer.
+#[cfg(feature = "std")]
+unsafe fn register_waker(cell: &dyn CompletionWait, waker: &Waker) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe { cell.register_owned(TaskWaiter::Waker(waker.clone())) };
+}
+
+/// Spin up to `P::SPIN_ATTEMPTS`, then register this thread and park until the
+/// cell is completed.
+///
+/// The completion check is the `Acquire` load of the state word, so a return
+/// observes the published result; the caller's take is then a single
+/// `READY -> TAKEN` transition. The re-check after registration is
+/// load-bearing: a completion that raced in before the registration saw no
+/// waiter and did not unpark. See `ResultCell`.
+///
+/// # Safety
+///
+/// The caller is the cell's only consumer.
+#[cfg(feature = "std")]
+unsafe fn block_until_completed<P: ResultWaitPolicy>(cell: &dyn CompletionWait) {
+    if cell.is_completed() {
+        return;
+    }
+
+    for _ in 0..P::SPIN_ATTEMPTS {
+        if cell.is_completed() {
+            return;
+        }
+        core::hint::spin_loop();
+    }
+
+    // SAFETY: forwarded from this function's contract.
+    unsafe { register_current_thread(cell) };
+
+    while !cell.is_completed() {
+        thread::park();
+    }
+}
+
 // ── Diagnostic helpers (feature = "result-diagnostics") ──────────────────────
 
 #[cfg(all(feature = "std", feature = "result-diagnostics"))]
@@ -229,9 +287,10 @@ pub fn diagnostic_result_slot_ready_take() -> usize {
 #[cfg(all(feature = "std", feature = "result-diagnostics"))]
 pub fn diagnostic_result_slot_spin_miss() -> usize {
     let slot = TaskResultSlot::<usize>::new();
+    let cell: &dyn CompletionWait = &slot.cell;
     let mut misses = 0usize;
     for _ in 0..BlockingResultWait::SPIN_ATTEMPTS {
-        if slot.try_take_observed_ready().is_none() {
+        if !cell.is_completed() {
             misses = misses.wrapping_add(1);
         }
         core::hint::spin_loop();
@@ -362,17 +421,10 @@ impl<T> TaskHandle<T> {
         if let Some(result) = slot.try_take_ready() {
             return Some(result);
         }
-        // The completion check must precede the retry, or a completion
-        // landing between them would read as an already-taken result.
-        if let Some(settled) = slot.take_settled() {
-            // Completed: either the result, or `None` after a borrowed await
-            // already took it.
-            return settled;
-        }
         // SAFETY: `join` consumes the only handle, and the completion sender
-        // never waits, so this call is the slot's only consumer. The slot is
-        // not yet completed, so nothing has taken its result.
-        Some(unsafe { slot.wait::<BlockingResultWait>() })
+        // never waits, so this call is the slot's only consumer. `wait` returns
+        // `None` only after a borrowed await already took the result.
+        unsafe { slot.wait::<BlockingResultWait>() }
     }
 
     /// Checks if the task has finished execution.
@@ -402,17 +454,22 @@ impl<T> core::future::Future for TaskHandle<T> {
             return Poll::Ready(None);
         };
 
-        if let Some(settled) = slot.take_settled() {
-            return Poll::Ready(settled);
+        if !slot.is_completed() {
+            // SAFETY: polling requires exclusive access to the handle, so this
+            // is the slot's only consumer registration.
+            unsafe { register_waker(&slot.cell, context.waker()) };
+
+            // Re-check is load-bearing: a completion that raced in before the
+            // registration saw no waiter and did not wake. See `ResultCell`.
+            if !slot.is_completed() {
+                return Poll::Pending;
+            }
         }
 
-        // SAFETY: polling requires exclusive access to the handle, so this is
-        // the slot's only consumer registration.
-        unsafe { slot.register_waker(context.waker()) };
-
-        // Re-check is load-bearing: a completion that raced in before the
-        // registration saw no waiter and did not wake. See `ResultCell`.
-        slot.take_settled().map_or(Poll::Pending, Poll::Ready)
+        // Completed: the result, or `None` after an earlier poll took it. Only
+        // the consumer moves `READY` to `TAKEN`, so a completed slot whose take
+        // fails was taken earlier.
+        Poll::Ready(slot.try_take_ready())
     }
 }
 

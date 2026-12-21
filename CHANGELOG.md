@@ -391,6 +391,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   send/try-recv, register/send/poll, poll-closed/drop-receiver and
   register/drop-sender (before vs after, six, two, two and two rounds) read
   40.1 vs 40.6 ns, 71.3 vs 71.7 ns, 62.1 vs 59.8 ns and 58.4 vs 58.0 ns.
+- `moirai-core` (code size): `TaskHandle`'s blocking wait (the spin, the
+  thread registration and the park loop) and its waker registration run
+  through one value-free view of the result cell, so they are generated once
+  instead of once per output type; `join` and `poll` keep one result take
+  each. The completion protocol and its orderings are unchanged: the wait
+  returns on the `Acquire` completion load and the take is the same
+  `READY -> TAKEN` transition. A probe instantiating five output types drops
+  from about 580 to about 465 handle LLVM lines per type, and
+  `book_task_spawning` from 17,561 to 17,323 (release without LTO). Paired
+  criterion runs (before vs after, three rounds) read 39.7 vs 38.0 ns for a
+  ready join, 52.3 vs 49.0 ns for send-then-join, 69.0 vs 64.0 ns for
+  poll/send/poll and 55.0 vs 54.3 ns for poll-then-drop; the
+  `result_handle_diagnostics` direct ready and send-then-join rows read
+  37.7 vs 36.7 ns and 47.3 vs 47.7 ns.
 
 ### Fixed
 
