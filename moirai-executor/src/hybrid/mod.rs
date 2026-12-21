@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod async_state;
+mod collect;
 pub(crate) mod control;
 pub(crate) mod manager;
 #[cfg(test)]

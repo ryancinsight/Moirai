@@ -43,6 +43,7 @@ no-std = []
 std = ["dep:themis", "moirai-utils/std"]
 metrics = []
 coroutine = ["std"]
+# Unstable benchmark-attribution probes; not covered by semver.
 result-diagnostics = ["std"]
 mnemosyne = ["dep:mnemosyne"]
 

@@ -31,6 +31,9 @@ fn output_chunk_range(len: usize, chunk_size: usize, chunk_index: usize) -> Rang
 
 /// One final output allocation plus per-chunk completion ownership.
 #[doc(hidden)]
+#[deprecated(
+    note = "use `HybridExecutor::map_collect_chunks_or_inline`, which owns the exactly-once write contract"
+)]
 pub struct MapOutput<T> {
     values: Vec<MaybeUninit<T>>,
     completed: Vec<usize>,
@@ -151,6 +154,9 @@ impl<T> Drop for MapOutput<T> {
 
 /// A borrowed view used by jobs that own disjoint output chunk indices.
 #[doc(hidden)]
+#[deprecated(
+    note = "use `HybridExecutor::map_collect_chunks_or_inline`, which owns the exactly-once write contract"
+)]
 pub struct MapOutputChunks<'a, T> {
     values: *mut MaybeUninit<T>,
     completed: *mut usize,

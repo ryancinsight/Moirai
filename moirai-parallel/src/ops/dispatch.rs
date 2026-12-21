@@ -76,6 +76,31 @@ where
     executor.map_reduce_indexed_or_inline::<SyncTask, _, _, _>(count, identity, map, reduce)
 }
 
+/// Collect `len` values in order, `chunk(index, range)` yielding the values
+/// for one `chunk_size` output chunk, on the global executor or on the caller
+/// when it is shutting down.
+///
+/// Each chunk index runs exactly once, so `chunk` may address disjoint
+/// per-index state.
+///
+/// # Errors
+///
+/// As [`indexed`]; a chunk that yields the wrong number of values counts as a
+/// panic.
+#[inline]
+pub(crate) fn map_collect<R, F, I>(
+    len: usize,
+    chunk_size: std::num::NonZeroUsize,
+    chunk: F,
+) -> ExecutorResult<Vec<R>>
+where
+    R: Send,
+    F: Fn(usize, std::ops::Range<usize>) -> I + Send + Sync,
+    I: IntoIterator<Item = R>,
+{
+    global().map_collect_chunks_or_inline::<SyncTask, _, _, _>(len, chunk_size, chunk)
+}
+
 /// Unwrap an operator's executor result, panicking with `context` (the
 /// operator's `"moirai global executor: <name>"` label).
 ///
