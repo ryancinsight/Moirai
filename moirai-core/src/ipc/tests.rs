@@ -79,6 +79,39 @@ fn zero_size_segment_is_rejected() {
 }
 
 #[test]
+fn typed_segment_sizes_match_raw_lengths_and_reject_out_of_range() {
+    use crate::bytes::{ByteSize, byte_size};
+
+    let name = segment_name();
+    let mut creator = SharedMemory::create_sized(&name, byte_size(4096)).expect("typed create");
+    // SAFETY: no other handle to this fresh segment exists yet.
+    assert_eq!(unsafe { creator.as_mut_slice() }.len(), 4096);
+    let opened = SharedMemory::open_sized(&name, byte_size(4096)).expect("typed open");
+    // SAFETY: neither handle writes the segment while this borrow lives.
+    assert_eq!(unsafe { opened.as_slice() }.len(), 4096);
+    drop(opened);
+    drop(creator);
+
+    // One and a half bytes, and zero bytes, are not segment sizes.
+    let partial = ByteSize::from_base(byte_size(1).into_base() + 4);
+    for size in [partial, byte_size(0)] {
+        assert!(matches!(
+            SharedMemory::create_sized(&segment_name(), size),
+            Err(IpcError::InvalidArgument)
+        ));
+        assert!(matches!(
+            SharedMemory::open_sized(&segment_name(), size),
+            Err(IpcError::InvalidArgument)
+        ));
+        #[cfg(unix)]
+        assert!(matches!(
+            SharedMemory::create_with_mode_sized(&segment_name(), size, 0o600),
+            Err(IpcError::InvalidArgument)
+        ));
+    }
+}
+
+#[test]
 fn open_larger_than_the_segment_is_rejected() {
     // A mapping must cover every byte `as_slice` hands out. POSIX `mmap` accepts
     // a length past the end of the object and leaves the surplus pages unbacked,

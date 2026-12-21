@@ -7,6 +7,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
+use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count_u64, try_byte_size};
+
 /// Configuration for TCP server behavior
 #[derive(Debug, Clone)]
 pub struct TcpServerConfig {
@@ -168,6 +170,44 @@ impl ServerStats {
         self.bytes_sent.load(Ordering::Relaxed)
     }
 
+    /// Data received across all connections, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::net::ServerStats;
+    /// use moirai_core::bytes::byte_size;
+    /// use std::sync::atomic::Ordering;
+    ///
+    /// let stats = ServerStats::default();
+    /// stats.bytes_received.fetch_add(512, Ordering::Relaxed);
+    /// assert_eq!(stats.data_received(), Ok(byte_size(512)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_received(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_received())
+    }
+
+    /// Data sent across all connections, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::net::ServerStats;
+    /// use moirai_core::bytes::byte_size;
+    /// use std::sync::atomic::Ordering;
+    ///
+    /// let stats = ServerStats::default();
+    /// stats.bytes_sent.fetch_add(256, Ordering::Relaxed);
+    /// assert_eq!(stats.data_sent(), Ok(byte_size(256)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_sent(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_sent())
+    }
+
     /// Read every counter into a [`TcpServerStats`] value.
     ///
     /// Each counter is read once with `Relaxed` ordering, so the snapshot is
@@ -244,6 +284,46 @@ impl ConnectionInfo {
     #[must_use]
     pub const fn bytes_sent(&self) -> u64 {
         self.bytes_sent
+    }
+
+    /// Data received on this connection, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::ConnectionPool;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let pool = ConnectionPool::new(None);
+    /// let id = pool.add_connection("127.0.0.1:8080".parse().expect("socket address"));
+    /// pool.record_io(id, 10, 20);
+    /// let info = pool.get_active_connections().remove(&id).expect("tracked");
+    /// assert_eq!(info.data_received(), Ok(byte_size(10)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_received(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_received)
+    }
+
+    /// Data sent on this connection, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::ConnectionPool;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let pool = ConnectionPool::new(None);
+    /// let id = pool.add_connection("127.0.0.1:8080".parse().expect("socket address"));
+    /// pool.record_io(id, 10, 20);
+    /// let info = pool.get_active_connections().remove(&id).expect("tracked");
+    /// assert_eq!(info.data_sent(), Ok(byte_size(20)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_sent(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_sent)
     }
 
     /// Instant of the most recent recorded activity.
@@ -463,6 +543,34 @@ impl ConnectionPool {
         }
     }
 
+    /// [`Self::record_io`] with typed sizes.
+    ///
+    /// ```
+    /// use moirai_async::ConnectionPool;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let pool = ConnectionPool::new(None);
+    /// let id = pool.add_connection("127.0.0.1:8080".parse().expect("socket address"));
+    /// pool.record_data(id, byte_size(64), byte_size(32))?;
+    /// let info = pool.get_active_connections().remove(&id).expect("tracked");
+    /// assert_eq!(info.bytes_received(), 64);
+    /// assert_eq!(info.bytes_sent(), 32);
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::NotWholeBytes`] when either size is not a
+    /// whole number of bytes; nothing is recorded then.
+    pub fn record_data(
+        &self,
+        id: ConnectionId,
+        received: ByteSize,
+        sent: ByteSize,
+    ) -> Result<(), ByteSizeError> {
+        self.record_io(id, byte_count_u64(received)?, byte_count_u64(sent)?);
+        Ok(())
+    }
+
     /// Remove a tracked connection; returns whether it was present.
     pub fn remove_connection(&self, id: ConnectionId) -> bool {
         let removed = self.lock_state().active.remove(&id).is_some();
@@ -583,6 +691,68 @@ impl ConnectionStats {
         self.bytes_written
     }
 
+    /// Statistics from typed read and written sizes and the two operation
+    /// counts.
+    ///
+    /// ```
+    /// use moirai_async::ConnectionStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = ConnectionStats::from_data(byte_size(100), byte_size(40), 3, 1)?;
+    /// assert_eq!(stats.bytes_read(), 100);
+    /// assert_eq!(stats.bytes_written(), 40);
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::NotWholeBytes`] when either size is not a
+    /// whole number of bytes.
+    pub fn from_data(
+        read: ByteSize,
+        written: ByteSize,
+        read_ops: u64,
+        write_ops: u64,
+    ) -> Result<Self, ByteSizeError> {
+        Ok(Self::new(
+            byte_count_u64(read)?,
+            byte_count_u64(written)?,
+            read_ops,
+            write_ops,
+        ))
+    }
+
+    /// Data read on the connection, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::ConnectionStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// assert_eq!(ConnectionStats::new(100, 40, 3, 1).data_read(), Ok(byte_size(100)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_read(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_read)
+    }
+
+    /// Data written on the connection, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::ConnectionStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// assert_eq!(ConnectionStats::new(100, 40, 3, 1).data_written(), Ok(byte_size(40)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_written(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_written)
+    }
+
     /// Completed read operations.
     #[must_use]
     pub const fn read_ops(&self) -> u64 {
@@ -637,6 +807,44 @@ impl UdpStats {
         self.bytes_received.load(Ordering::Relaxed)
     }
 
+    /// Data sent, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::net::UdpStats;
+    /// use moirai_core::bytes::byte_size;
+    /// use std::sync::atomic::Ordering;
+    ///
+    /// let stats = UdpStats::default();
+    /// stats.bytes_sent.fetch_add(64, Ordering::Relaxed);
+    /// assert_eq!(stats.data_sent(), Ok(byte_size(64)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_sent(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_sent())
+    }
+
+    /// Data received, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::net::UdpStats;
+    /// use moirai_core::bytes::byte_size;
+    /// use std::sync::atomic::Ordering;
+    ///
+    /// let stats = UdpStats::default();
+    /// stats.bytes_received.fetch_add(48, Ordering::Relaxed);
+    /// assert_eq!(stats.data_received(), Ok(byte_size(48)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_received(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_received())
+    }
+
     /// Read every counter into a [`UdpSocketStats`] value.
     ///
     /// Each counter is read once with `Relaxed` ordering, so the snapshot is
@@ -676,6 +884,50 @@ impl TcpServerStats {
     pub const fn bytes_sent(&self) -> u64 {
         self.bytes_sent
     }
+
+    /// Data received across all connections, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::TcpServerStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = TcpServerStats {
+    ///     total_connections: 1,
+    ///     active_connections: 0,
+    ///     bytes_received: 128,
+    ///     bytes_sent: 64,
+    /// };
+    /// assert_eq!(stats.data_received(), Ok(byte_size(128)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_received(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_received)
+    }
+
+    /// Data sent across all connections, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::TcpServerStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = TcpServerStats {
+    ///     total_connections: 1,
+    ///     active_connections: 0,
+    ///     bytes_received: 128,
+    ///     bytes_sent: 64,
+    /// };
+    /// assert_eq!(stats.data_sent(), Ok(byte_size(64)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_sent(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_sent)
+    }
 }
 
 impl UdpSocketStats {
@@ -701,5 +953,49 @@ impl UdpSocketStats {
     #[must_use]
     pub const fn bytes_received(&self) -> u64 {
         self.bytes_received
+    }
+
+    /// Data sent, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::UdpSocketStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = UdpSocketStats {
+    ///     packets_sent: 2,
+    ///     packets_received: 1,
+    ///     bytes_sent: 96,
+    ///     bytes_received: 48,
+    /// };
+    /// assert_eq!(stats.data_sent(), Ok(byte_size(96)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_sent(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_sent)
+    }
+
+    /// Data received, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::UdpSocketStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = UdpSocketStats {
+    ///     packets_sent: 2,
+    ///     packets_received: 1,
+    ///     bytes_sent: 96,
+    ///     bytes_received: 48,
+    /// };
+    /// assert_eq!(stats.data_received(), Ok(byte_size(48)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_received(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_received)
     }
 }
