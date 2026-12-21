@@ -8,6 +8,7 @@ use crate::stream::{retained_buffered, retained_unordered};
 use super::async_ctx::AsyncContext;
 use super::hybrid::HybridContext;
 use super::parallel::ParallelContext;
+use super::{filter_owned, reduce_owned};
 
 /// Base trait for all execution contexts
 pub trait ExecutionBase: Send + Sync {
@@ -133,9 +134,7 @@ impl ExecutionContext {
     {
         match self {
             ExecutionContext::Parallel(ctx) => ctx.execute_filter(items, predicate),
-            ExecutionContext::Async(_) => {
-                Ok(items.into_iter().filter(|item| predicate(item)).collect())
-            }
+            ExecutionContext::Async(_) => Ok(filter_owned(items, &predicate)),
             ExecutionContext::Hybrid(ctx) => ctx.execute_filter(items, predicate),
         }
     }
@@ -152,7 +151,7 @@ impl ExecutionContext {
     {
         match self {
             ExecutionContext::Parallel(ctx) => ctx.execute_reduce(items, func),
-            ExecutionContext::Async(_) => Ok(items.into_iter().reduce(func)),
+            ExecutionContext::Async(_) => Ok(reduce_owned(items, &func)),
             ExecutionContext::Hybrid(ctx) => ctx.execute_reduce(items, func),
         }
     }

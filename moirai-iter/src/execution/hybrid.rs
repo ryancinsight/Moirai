@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use super::async_ctx::AsyncContext;
 use super::base::ExecutionBase;
 use super::parallel::ParallelContext;
+use super::{filter_owned, map_owned, reduce_owned};
 
 /// Hybrid context that adapts between parallel and async execution
 ///
@@ -313,7 +314,7 @@ impl HybridContext {
             // The hybrid context adapts CPU-bound work between the compute
             // pool and the caller; it does not move work to the blocking lane
             // as `AsyncContext::execute_iter` does for I/O-bound closures.
-            ExecutionStrategy::Async => Ok(items.into_iter().map(func).collect()),
+            ExecutionStrategy::Async => Ok(map_owned(items, &func)),
         };
         self.record_sample(strategy, start.elapsed(), item_count);
 
@@ -336,9 +337,7 @@ impl HybridContext {
         let start = Instant::now();
         let result = match strategy {
             ExecutionStrategy::Parallel => self.parallel_context.execute_filter(items, predicate),
-            ExecutionStrategy::Async => {
-                Ok(items.into_iter().filter(|item| predicate(item)).collect())
-            }
+            ExecutionStrategy::Async => Ok(filter_owned(items, &predicate)),
         };
         self.record_sample(strategy, start.elapsed(), item_count);
 
@@ -357,7 +356,7 @@ impl HybridContext {
         let start = Instant::now();
         let result = match strategy {
             ExecutionStrategy::Parallel => self.parallel_context.execute_reduce(items, func),
-            ExecutionStrategy::Async => Ok(items.into_iter().reduce(func)),
+            ExecutionStrategy::Async => Ok(reduce_owned(items, &func)),
         };
         self.record_sample(strategy, start.elapsed(), item_count);
 

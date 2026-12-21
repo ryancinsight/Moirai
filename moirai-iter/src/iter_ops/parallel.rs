@@ -102,48 +102,61 @@ impl<T: Send + Sync> ParallelIter<T> {
             return data.iter().fold(identity, &f);
         }
 
-        let chunks: Vec<_> = data.chunks(chunk_size).collect();
-        let num_chunks = chunks.len();
-
-        let mut results: Vec<Option<T>> = Vec::with_capacity(num_chunks);
-        for _ in 0..num_chunks {
-            results.push(None);
-        }
-
-        // Pre-allocate cloned identities to avoid capturing T by value in the static closure
-        let mut chunk_identities = vec![identity.clone(); num_chunks];
-        let identities_ptr = SendPtr(chunk_identities.as_mut_ptr() as *mut ());
-
-        let results_ptr = SendPtr(results.as_mut_ptr() as *mut ());
-        let f_ptr_send = SendPtr(&f as *const F as *const () as *mut ());
-
-        // SAFETY: as `map`, plus `chunk_identities`, which holds one entry per
-        // chunk and is only ever read here — lane `idx` clones its own and never
-        // writes through the pointer.
-        let reduce_chunk = |idx: usize| unsafe {
-            let chunk = *chunks.get_unchecked(idx);
-            let chunk_ptr = chunk.as_ptr();
-            let chunk_len = chunk.len();
-            let chunk_slice = std::slice::from_raw_parts(chunk_ptr, chunk_len);
-            let f_ref = &*(f_ptr_send.as_ptr() as *const F);
-            let chunk_identity = (*(identities_ptr.as_ptr() as *const T).add(idx)).clone();
-            let chunk_result = chunk_slice.iter().fold(chunk_identity, f_ref);
-            *(results_ptr.as_ptr() as *mut Option<T>).add(idx) = Some(chunk_result);
-        };
-
-        crate::base::fan_out_completed(
-            moirai_executor::global()
-                .for_each_indexed_or_inline::<moirai_executor::schedule::SyncTask, _>(
-                    num_chunks,
-                    reduce_chunk,
-                ),
-        );
-
-        results
+        let fold_chunk = |accumulator: T, chunk: &[T]| chunk.iter().fold(accumulator, &f);
+        reduce_chunks(&data, chunk_size, &identity, &fold_chunk)
             .into_iter()
             .flatten()
             .fold(identity, |accumulator, value| f(accumulator, &value))
     }
+}
+
+/// Fold each `chunk_size` chunk of `data` from its own clone of `identity` on
+/// the global executor, returning one filled slot per chunk in chunk order.
+///
+/// Generic only over the item type: the caller's fold arrives as one `dyn`
+/// call per chunk, so a new reducer costs its own per-item loop and not
+/// another copy of this fan-out.
+///
+/// # Panics
+///
+/// Panics when `fold_chunk` panics or the fan-out reports a failure after any
+/// chunk has executed.
+fn reduce_chunks<T>(
+    data: &[T],
+    chunk_size: usize,
+    identity: &T,
+    fold_chunk: &(dyn Fn(T, &[T]) -> T + Sync),
+) -> Vec<Option<T>>
+where
+    T: Clone + Send + Sync,
+{
+    let chunks: Vec<&[T]> = data.chunks(chunk_size).collect();
+    let num_chunks = chunks.len();
+
+    let mut results: Vec<Option<T>> = Vec::with_capacity(num_chunks);
+    for _ in 0..num_chunks {
+        results.push(None);
+    }
+
+    // Identities are cloned on the caller before the fan-out; each lane
+    // clones its own entry again and never writes to the vector.
+    let chunk_identities = vec![identity.clone(); num_chunks];
+    let results_ptr = SendPtr(results.as_mut_ptr());
+
+    let reduce_chunk = |idx: usize| {
+        let chunk_identity = chunk_identities[idx].clone();
+        let chunk_result = fold_chunk(chunk_identity, chunks[idx]);
+        // SAFETY: the fan-out visits each index in `0..num_chunks` exactly
+        // once, so lane `idx` is the only writer of slot `idx`, and `results`
+        // outlives the joined call.
+        unsafe {
+            *results_ptr.as_ptr().add(idx) = Some(chunk_result);
+        }
+    };
+
+    crate::base::fan_out_chunks(num_chunks, &reduce_chunk);
+
+    results
 }
 
 #[inline]
@@ -305,6 +318,37 @@ mod tests {
             created.load(Ordering::Relaxed),
             "every output initialized before the panic must be dropped exactly once"
         );
+    }
+
+    #[test]
+    fn parallel_reduce_propagates_a_reducer_panic() {
+        let result = catch_unwind(|| {
+            chunked((0..LEN as u64).collect(), CHUNK).reduce(0, |sum, value| {
+                assert_ne!(*value, CHUNK as u64 + 3, "reducer panic sentinel");
+                sum + value
+            })
+        });
+
+        let payload = match result {
+            Err(payload) => payload,
+            Ok(sum) => panic!("invariant: reducer sentinel must panic, but returned {sum}"),
+        };
+        let message = crate::test_support::panic_message(payload.as_ref());
+        assert!(
+            message.contains("indexed fan-out failed after partial execution"),
+            "unexpected propagated panic: {message}"
+        );
+    }
+
+    #[test]
+    fn parallel_reduce_folds_partials_in_chunk_order() {
+        // String concatenation is not commutative, so a misordered partial shows.
+        let data: Vec<String> = (0..LEN).map(|value| (value % 10).to_string()).collect();
+        let expected: String = data.concat();
+
+        let reduced = chunked(data, CHUNK).reduce(String::new(), |joined, part| joined + part);
+
+        assert_eq!(reduced, expected);
     }
 
     #[test]

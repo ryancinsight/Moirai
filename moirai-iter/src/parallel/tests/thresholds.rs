@@ -471,3 +471,44 @@ proptest::proptest! {
         proptest::prop_assert_eq!(par, seq);
     }
 }
+
+/// Drive a split pipeline whose mapper panics on `poison` and return the
+/// propagated panic message.
+fn split_drive_panic_message(poison: u64) -> String {
+    let data: Vec<u64> = (0..16_384).collect();
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let outcome = std::panic::catch_unwind(move || {
+        data.into_par_iter()
+            .map(|value| {
+                assert_ne!(value, poison, "split drive mapper panic");
+                value
+            })
+            .sum::<u64>()
+    });
+    std::panic::set_hook(previous_hook);
+    let payload = outcome.expect_err("a panicking branch must reach the caller");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .expect("invariant: the panic payload is a string message")
+}
+
+// Both halves of a split drive fail the terminal with the mapper's own panic
+// rather than returning a partial sum: the spawned (left) half resumed by the
+// scope, the caller's (right) half directly.
+#[test]
+fn split_drive_propagates_a_panic_from_either_branch() {
+    for poison in [0, 16_383] {
+        let message = split_drive_panic_message(poison);
+        assert!(
+            message.contains("split drive mapper panic"),
+            "the mapper's own panic must reach the caller for item {poison}, got {message:?}"
+        );
+    }
+}

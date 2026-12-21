@@ -3,9 +3,12 @@
 use super::base::ExecutionBase;
 use super::error::ExecutionError;
 use super::hybrid::owned_chunks;
+use super::map_owned;
+use crate::base::SendPtr;
 use moirai_core::error::{ExecutorError, TaskError};
 use moirai_executor::schedule::BlockingTask;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Async execution context for I/O-bound work
 #[derive(Clone)]
@@ -70,11 +73,12 @@ impl AsyncContext {
             .max_concurrent
             .max(1)
             .min(items.len().div_ceil(batch_size));
+        let map_batch = |batch: Vec<T>| map_owned(batch, &func);
         if lanes <= 1 {
-            return Ok(items.into_iter().map(func).collect());
+            return Ok(map_batch(items));
         }
         Ok(map_batches_on_blocking_lane(
-            items, batch_size, lanes, &func,
+            items, batch_size, lanes, &map_batch,
         ))
     }
 
@@ -93,47 +97,41 @@ impl AsyncContext {
     }
 }
 
-/// Run `func` over `items` in `batch_size` batches on up to `lanes` blocking
-/// lanes, returning results in input order.
+/// Run `map_batch` over `items` in `batch_size` batches on up to `lanes`
+/// blocking lanes, returning results in input order.
 ///
 /// Each lane pulls the next unclaimed batch until none are left, so a slow
 /// batch delays only its own lane. Results land in one slot per batch and are
-/// joined in batch order afterwards.
-fn map_batches_on_blocking_lane<T, R, F>(
+/// joined in batch order afterwards. Generic only over the item and result
+/// types: the caller's per-item loop arrives as one `dyn` call per batch.
+fn map_batches_on_blocking_lane<T, R>(
     items: Vec<T>,
     batch_size: usize,
     lanes: usize,
-    func: &F,
+    map_batch: &(dyn Fn(Vec<T>) -> Vec<R> + Sync),
 ) -> Vec<R>
 where
     T: Send,
     R: Send,
-    F: Fn(T) -> R + Sync,
 {
     let item_count = items.len();
-    let batches = owned_chunks(items, batch_size);
+    let mut batches = owned_chunks(items, batch_size);
     let batch_count = batches.len();
-    let pending = Mutex::new(batches.into_iter().enumerate());
     // `Mutex`, not `OnceLock`: a shared `OnceLock<R>` would need `R: Sync`.
     let results: Vec<Mutex<Option<Vec<R>>>> = (0..batch_count).map(|_| Mutex::new(None)).collect();
+    let batches_ptr = SendPtr(batches.as_mut_ptr());
 
-    let lane = || {
-        loop {
-            // Hold the lock only to claim a batch, never while mapping it.
-            let next = pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .next();
-            let Some((index, batch)) = next else {
-                return;
-            };
-            let mapped: Vec<R> = batch.into_iter().map(func).collect();
-            *results[index]
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(mapped);
-        }
+    let run_batch = |index: usize| {
+        // SAFETY: `run_lanes` hands each index in `0..batch_count` to exactly
+        // one call, so no two lanes touch the same batch, and `batches`
+        // outlives every lane. Taking a batch leaves an empty `Vec` behind.
+        let batch = unsafe { std::mem::take(&mut *batches_ptr.as_ptr().add(index)) };
+        let mapped = map_batch(batch);
+        *results[index]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(mapped);
     };
-    run_lanes(lanes, &lane);
+    run_lanes(batch_count, lanes, &run_batch);
 
     let mut output = Vec::with_capacity(item_count);
     for slot in results {
@@ -146,18 +144,33 @@ where
     output
 }
 
-/// Run `lane` on up to `lanes` blocking-lane jobs, then once on the caller.
+/// Run `run_batch` once for every index in `0..batch_count`, on up to `lanes`
+/// blocking-lane jobs and then on the caller.
 ///
-/// Non-generic, so the scheduling code exists once whatever the item types.
-/// The caller's final run drains whatever the executor did not: everything
-/// when it refused the scope before the body ran, or the rest when it stopped
-/// scheduling partway (for example, failing to start the blocking lane). It
-/// returns at once when the lanes already took every batch.
+/// Non-generic, so the claiming loop and the scheduling code exist once
+/// whatever the item types. Each lane claims the next unclaimed index until
+/// none are left. The caller's final run drains whatever the executor did
+/// not: everything when it refused the scope before the body ran, or the rest
+/// when it stopped scheduling partway (for example, failing to start the
+/// blocking lane). It returns at once when the lanes already took every batch.
 ///
 /// # Panics
 ///
 /// Panics if a lane panicked, after every other batch has run.
-fn run_lanes(lanes: usize, lane: &(dyn Fn() + Sync)) {
+fn run_lanes(batch_count: usize, lanes: usize, run_batch: &(dyn Fn(usize) + Sync)) {
+    // Relaxed suffices: the counter only hands out distinct indices, and each
+    // batch's own lock orders its data.
+    let next = AtomicUsize::new(0);
+    let lane = || {
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= batch_count {
+                return;
+            }
+            run_batch(index);
+        }
+    };
+    let lane = &lane;
     // The blocking lane has one thread per worker; jobs past that would only
     // find the batches gone.
     let executor = moirai_executor::global();

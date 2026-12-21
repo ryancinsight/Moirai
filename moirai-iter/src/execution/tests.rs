@@ -449,3 +449,38 @@ fn async_context_execute_iter_reports_a_panicking_batch() {
         value
     });
 }
+
+// A panicking batch fails the call only after every other batch has run, on
+// the blocking lanes or on the caller, so no claimed batch is silently lost.
+#[test]
+fn async_context_execute_iter_runs_every_other_batch_before_reporting_a_panic() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const ITEMS: u32 = 16;
+    let mapped = Arc::new(AtomicUsize::new(0));
+    let mapped_in = Arc::clone(&mapped);
+
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let outcome = std::panic::catch_unwind(move || {
+        AsyncContext::with_batch_size(1)
+            .with_max_concurrent(4)
+            .execute_iter((0..ITEMS).collect(), move |value| {
+                assert_ne!(value, 5, "batch failed");
+                mapped_in.fetch_add(1, Ordering::SeqCst);
+                value
+            })
+    });
+    std::panic::set_hook(previous_hook);
+
+    let payload = outcome.expect_err("the panicking batch must fail the call");
+    let message = crate::test_support::panic_message(&*payload);
+    assert!(
+        message.contains("AsyncContext::execute_iter"),
+        "unexpected panic: {message:?}"
+    );
+    assert_eq!(
+        mapped.load(Ordering::SeqCst),
+        ITEMS as usize - 1,
+        "every batch but the panicking one must still run"
+    );
+}
