@@ -204,7 +204,9 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
                     // The scheduler dropped the refused job, which fired the
                     // completion token (scope counter correct). Run the work
                     // inline so every item is visited exactly once.
-                    self.record_admission_caller_run();
+                    if matches!(error, ExecutorError::ResourceExhausted(_)) {
+                        self.record_admission_caller_run();
+                    }
                     inline_result = execute_catching_panic(|| {
                         for index in start..end {
                             task(index);
@@ -393,7 +395,9 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
                     // completion token (scope counter correct). Run the
                     // reduction inline and write the result slot so the final
                     // combine step sees every chunk's contribution.
-                    self.record_admission_caller_run();
+                    if matches!(error, ExecutorError::ResourceExhausted(_)) {
+                        self.record_admission_caller_run();
+                    }
                     inline_result = execute_catching_panic(|| {
                         let accumulator =
                             map_reduce_range(start, end, identity.clone(), map, reduce);

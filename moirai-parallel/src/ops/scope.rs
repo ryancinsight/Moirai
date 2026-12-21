@@ -112,9 +112,8 @@ impl<'scope, 'env: 'scope> Scope<'scope, 'env> {
 ///
 /// # Panics
 ///
-/// Panics if a spawned task panicked, or if the executor began shutting down
-/// while it was scheduling the body's tasks; [`try_scope`] reports both as
-/// errors. A panic in `body` itself propagates once the spawned tasks finish.
+/// Panics if a spawned task panicked; [`try_scope`] reports that as an error.
+/// A panic in `body` itself propagates once the spawned tasks finish.
 #[inline]
 pub fn scope<'env, F, R>(body: F) -> R
 where
@@ -132,9 +131,8 @@ where
 /// # Errors
 ///
 /// Returns [`ExecutorError::SpawnFailed`] when a spawned task panicked, on any
-/// lane. Returns [`ExecutorError::ShuttingDown`] when the executor began
-/// shutting down after the body ran, while its tasks were being scheduled; some
-/// of them may not have run, so the body is not repeated.
+/// lane. A shutdown that begins after the body ran does not fail the scope: the
+/// executor runs the tasks it refuses on the calling thread.
 #[inline]
 pub fn try_scope<'env, F, R>(body: F) -> ExecutorResult<R>
 where

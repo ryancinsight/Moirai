@@ -196,9 +196,10 @@ where
 
     match forked {
         Ok(()) => {}
-        // The scheduler refused the job and dropped it unexecuted, so neither
-        // branch is guaranteed to have run. Both claims are idempotent: a
-        // branch that did run is no longer `Pending`.
+        // The scheduler refused the scope before its body ran (it runs jobs
+        // refused at flush on this lane itself), so neither branch has run.
+        // Both claims are idempotent: a branch that did run is no longer
+        // `Pending`.
         Err(ExecutorError::ShuttingDown | ExecutorError::ResourceExhausted(_)) => {
             Branch::run_shared(&left_slot);
             right_slot.run_here();

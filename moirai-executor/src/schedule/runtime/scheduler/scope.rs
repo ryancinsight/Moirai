@@ -202,8 +202,14 @@ where
     ) -> ExecutorResult<()> {
         match (admitted, refused) {
             (Ok(()), _) => Ok(()),
-            (Err(ExecutorError::ResourceExhausted(_) | ExecutorError::ShuttingDown), Some(job)) => {
-                self.scheduler.record_admission_caller_run();
+            (
+                Err(error @ (ExecutorError::ResourceExhausted(_) | ExecutorError::ShuttingDown)),
+                Some(job),
+            ) => {
+                // The counter measures backpressure; a shutdown refusal is not.
+                if matches!(error, ExecutorError::ResourceExhausted(_)) {
+                    self.scheduler.record_admission_caller_run();
+                }
                 // `execute` contains its own unwind boundary, so a panicking
                 // job marks its completion token failed exactly as it would on
                 // a worker instead of unwinding through the scope body.

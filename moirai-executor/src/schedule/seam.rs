@@ -78,6 +78,11 @@ pub trait DataParallel {
     /// # Errors
     /// Returns an [`ExecutorError`](moirai_core::error::ExecutorError) if the
     /// scheduler is draining or a chunk panics.
+    ///
+    /// An implementation reports
+    /// [`ExecutorError::ShuttingDown`](moirai_core::error::ExecutorError::ShuttingDown)
+    /// only before any item ran, so a caller may run the whole domain itself;
+    /// the provided `_or_inline` form relies on this.
     fn for_each_indexed<C, F>(
         &self,
         priority: Priority,
@@ -95,6 +100,11 @@ pub trait DataParallel {
     /// # Errors
     /// Returns an [`ExecutorError`](moirai_core::error::ExecutorError) if the
     /// scheduler is draining or a chunk panics.
+    ///
+    /// An implementation reports
+    /// [`ExecutorError::ShuttingDown`](moirai_core::error::ExecutorError::ShuttingDown)
+    /// only before any item ran, so a caller may run the whole domain itself;
+    /// the provided `_or_inline` form relies on this.
     fn map_reduce_indexed<C, T, Map, Reduce>(
         &self,
         priority: Priority,

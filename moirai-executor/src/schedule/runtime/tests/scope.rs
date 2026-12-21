@@ -492,3 +492,31 @@ fn scope_runs_jobs_refused_by_a_shutdown_during_the_body() {
 
     assert_eq!(ran.load(Ordering::Relaxed), 16);
 }
+
+// The blocking lane refuses a draining scheduler too; a blocking-class scope
+// still finishes the jobs its body registered.
+#[test]
+fn blocking_scope_runs_jobs_refused_by_a_shutdown_during_the_body() {
+    let scheduler = ThreadScheduler::new(2, "test-blocking-scope-shutdown").unwrap();
+    let ran = AtomicUsize::new(0);
+    let runs_before = scheduler.admission_caller_runs();
+
+    scheduler
+        .scope::<BlockingTask, _>(Priority::Normal, None, |scope| {
+            for _ in 0..4 {
+                scope.spawn(|_| {
+                    ran.fetch_add(1, Ordering::Relaxed);
+                })?;
+            }
+            scheduler.shutdown();
+            Ok(())
+        })
+        .expect("jobs refused at flush run on the caller");
+
+    assert_eq!(ran.load(Ordering::Relaxed), 4);
+    assert_eq!(
+        scheduler.admission_caller_runs(),
+        runs_before,
+        "a shutdown refusal is not counted as backpressure"
+    );
+}
