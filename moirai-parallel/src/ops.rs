@@ -228,7 +228,9 @@ where
 ///
 /// # Panics
 ///
-/// Panics if `f` panicked; [`try_for_each_with`] reports that as an error.
+/// Panics if `f` panicked; [`try_for_each_with`] reports that as an
+/// error. It also panics on an executor failure after work started, which the
+/// `try_` form returns too.
 pub fn for_each_with<P, T, F>(data: &[T], f: F)
 where
     P: ExecutionPolicy,
@@ -257,7 +259,9 @@ fn worker_chunk_size(len: usize) -> usize {
 ///
 /// # Panics
 ///
-/// Panics if `f` panicked; [`try_for_each_mut_with`] reports that as an error.
+/// Panics if `f` panicked; [`try_for_each_mut_with`] reports that as an
+/// error. It also panics on an executor failure after work started, which the
+/// `try_` form returns too.
 pub fn for_each_mut_with<P, T, F>(data: &mut [T], f: F)
 where
     P: ExecutionPolicy,
@@ -274,7 +278,9 @@ where
 ///
 /// # Panics
 ///
-/// Panics if `f` panicked; [`try_enumerate_with`] reports that as an error.
+/// Panics if `f` panicked; [`try_enumerate_with`] reports that as an
+/// error. It also panics on an executor failure after work started, which the
+/// `try_` form returns too.
 pub fn enumerate_with<P, T, F>(data: &[T], f: F)
 where
     P: ExecutionPolicy,
@@ -292,7 +298,9 @@ where
 ///
 /// # Panics
 ///
-/// Panics if `f` panicked; [`try_enumerate_mut_with`] reports that as an error.
+/// Panics if `f` panicked; [`try_enumerate_mut_with`] reports that as an
+/// error. It also panics on an executor failure after work started, which the
+/// `try_` form returns too.
 pub fn enumerate_mut_with<P, T, F>(data: &mut [T], f: F)
 where
     P: ExecutionPolicy,
@@ -313,7 +321,9 @@ where
 ///
 /// # Panics
 ///
-/// Panics if `f` panicked; [`try_for_each_index_with`] reports that as an error.
+/// Panics if `f` panicked; [`try_for_each_index_with`] reports that as an
+/// error. It also panics on an executor failure after work started, which the
+/// `try_` form returns too.
 pub fn for_each_index_with<P, F>(len: usize, f: F)
 where
     P: ExecutionPolicy,
@@ -332,8 +342,9 @@ where
 ///
 /// # Panics
 ///
-/// Panics if `map` or `reduce` panicked; [`try_map_reduce_with`] reports that
-/// as an error.
+/// Panics if `map` or `reduce` panicked; [`try_map_reduce_with`] reports that as an
+/// error. It also panics on an executor failure after work started, which the
+/// `try_` form returns too.
 pub fn map_reduce_with<P, T, R, M, Rd>(data: &[T], identity: R, map: M, reduce: Rd) -> R
 where
     P: ExecutionPolicy,
@@ -359,8 +370,10 @@ where
 ///
 /// # Panics
 ///
-/// Panics if `init` or `fold` panicked on a scheduled lane;
-/// [`try_fold_reduce_with`] reports that as an error.
+/// Panics if `init` or `fold` panicked while running in parallel;
+/// [`try_fold_reduce_with`] reports that as an
+/// error. It also panics on an executor failure after work started, which the
+/// `try_` form returns too.
 pub fn fold_reduce_with<P, A, Init, Fold, Red>(len: usize, init: Init, fold: Fold, reduce: Red) -> A
 where
     P: ExecutionPolicy,
@@ -385,8 +398,9 @@ where
 ///
 /// # Panics
 ///
-/// Panics if `map` or `reduce` panicked; [`try_reduce_index_with`] reports that
-/// as an error.
+/// Panics if `map` or `reduce` panicked; [`try_reduce_index_with`] reports that as an
+/// error. It also panics on an executor failure after work started, which the
+/// `try_` form returns too.
 pub fn reduce_index_with<P, R, Map, Red>(len: usize, identity: R, map: Map, reduce: Red) -> R
 where
     P: ExecutionPolicy,

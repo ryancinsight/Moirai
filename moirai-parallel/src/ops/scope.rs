@@ -1,8 +1,8 @@
 //! Borrowing parallel scope over the unified scheduler.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::marker::PhantomData;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use moirai_core::error::{ExecutorError, ExecutorResult, TaskError};
 use moirai_executor::{HybridExecutor, SchedulerScope, SyncTask, global};
@@ -24,17 +24,20 @@ pub struct Scope<'scope, 'env: 'scope> {
     lane: Lane<'scope, 'env>,
 }
 
+/// A task held for the caller lane.
+type CallerTask<'env> = Box<dyn FnOnce() + Send + 'env>;
+
 /// Where a [`Scope`]'s tasks run.
 enum Lane<'scope, 'env: 'scope> {
     /// On the unified scheduler.
     Scheduled(&'scope SchedulerScope<'env, SyncTask>),
     /// On the calling thread, because the executor refused the scope while
-    /// shutting down. Each task runs as it is spawned; a panicking task is
-    /// recorded so the scope reports it once the body returns, as a scheduled
-    /// scope does.
+    /// shutting down. Tasks are held until the body returns and then run in
+    /// spawn order, as a scheduled scope only starts them once it flushes, so a
+    /// task never runs ahead of body code it may wait on.
     Caller {
-        panicked: Cell<bool>,
-        _env: PhantomData<&'scope &'env ()>,
+        tasks: RefCell<Vec<CallerTask<'env>>>,
+        _scope: PhantomData<&'scope ()>,
     },
 }
 
@@ -46,8 +49,8 @@ impl<'scope, 'env: 'scope> Scope<'scope, 'env> {
     /// A task the scheduler's admission queue turns away runs on the calling
     /// thread instead, so backpressure costs parallelism rather than the task.
     ///
-    /// When the executor is shutting down the scope runs on the calling thread
-    /// and each task runs before `spawn` returns.
+    /// When the executor is shutting down the scope runs on the calling thread,
+    /// and its tasks run there in spawn order once the body returns.
     #[inline]
     pub fn spawn<F>(&self, task: F)
     where
@@ -61,11 +64,7 @@ impl<'scope, 'env: 'scope> Scope<'scope, 'env> {
                     unreachable!("invariant: scoped registration cannot fail ({error})");
                 }
             }
-            Lane::Caller { panicked, .. } => {
-                if catch_unwind(AssertUnwindSafe(task)).is_err() {
-                    panicked.set(true);
-                }
-            }
+            Lane::Caller { tasks, .. } => tasks.borrow_mut().push(Box::new(task)),
         }
     }
 }
@@ -113,8 +112,9 @@ impl<'scope, 'env: 'scope> Scope<'scope, 'env> {
 ///
 /// # Panics
 ///
-/// Panics if a spawned task panicked; [`try_scope`] reports that as an error.
-/// A panic in `body` itself propagates.
+/// Panics if a spawned task panicked, or if the executor began shutting down
+/// while it was scheduling the body's tasks; [`try_scope`] reports both as
+/// errors. A panic in `body` itself propagates once the spawned tasks finish.
 #[inline]
 pub fn scope<'env, F, R>(body: F) -> R
 where
@@ -171,18 +171,24 @@ where
                 .expect("invariant: a refused scope keeps its body");
             let scope = Scope {
                 lane: Lane::Caller {
-                    panicked: Cell::new(false),
-                    _env: PhantomData,
+                    tasks: RefCell::new(Vec::new()),
+                    _scope: PhantomData,
                 },
             };
-            let result = body(&scope);
-            let Lane::Caller { panicked, .. } = scope.lane else {
+            // As a scheduled scope does, run the spawned tasks even when the
+            // body panics, then propagate the body's panic.
+            let result = catch_unwind(AssertUnwindSafe(|| body(&scope)));
+            let Lane::Caller { tasks, .. } = scope.lane else {
                 unreachable!("invariant: a caller scope stays on the caller");
             };
-            if panicked.get() {
-                Err(ExecutorError::SpawnFailed(TaskError::Panicked))
-            } else {
-                Ok(result)
+            let mut panicked = false;
+            for task in tasks.into_inner() {
+                panicked |= catch_unwind(AssertUnwindSafe(task)).is_err();
+            }
+            match result {
+                Err(payload) => resume_unwind(payload),
+                Ok(_) if panicked => Err(ExecutorError::SpawnFailed(TaskError::Panicked)),
+                Ok(result) => Ok(result),
             }
         }
         (Err(error), _) => Err(error),

@@ -26,8 +26,9 @@ use moirai_core::error::ExecutorResult;
 ///
 /// # Errors
 ///
-/// Returns [`ExecutorError::SpawnFailed`] when `f` panicked on a scheduled
-/// lane, or another executor error raised after work may have started.
+/// Returns [`ExecutorError::SpawnFailed`] when `f` panicked while the policy
+/// ran it in parallel (on a worker, or on the caller after the executor refused
+/// the work), or another executor error raised after work may have started.
 pub fn try_for_each_with<P, T, F>(data: &[T], f: F) -> ExecutorResult<()>
 where
     P: ExecutionPolicy,

@@ -50,6 +50,10 @@ pub use policy::{
     Sequential, WorkBytes,
 };
 
+/// The executor error the `try_` operators return, re-exported so callers can
+/// name it without depending on `moirai-core`.
+pub use moirai_core::error::{ExecutorError, ExecutorResult, TaskError};
+
 use core::marker::PhantomData;
 
 /// Synchronous data-parallel operators and free functions.

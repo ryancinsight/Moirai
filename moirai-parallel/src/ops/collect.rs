@@ -13,7 +13,9 @@ use crate::policy::ExecutionPolicy;
 ///
 /// # Panics
 ///
-/// Panics if `f` panicked; [`try_map_collect_with`] reports that as an error.
+/// Panics if `f` panicked; [`try_map_collect_with`] reports that as an
+/// error. It also panics on an executor failure after work started, which the
+/// `try_` form returns too.
 pub fn map_collect_with<P, T, R, F>(data: &[T], f: F) -> Vec<R>
 where
     P: ExecutionPolicy,
@@ -51,7 +53,8 @@ where
 /// # Panics
 ///
 /// Panics if `map` panicked; [`try_map_collect_index_with`] reports that as an
-/// error.
+/// error. It also panics on an executor failure after work started, which the
+/// `try_` form returns too.
 pub fn map_collect_index_with<P, R, Map>(len: usize, map: Map) -> Vec<R>
 where
     P: ExecutionPolicy,
@@ -100,7 +103,8 @@ where
 /// # Panics
 ///
 /// Panics if `f` panicked; [`try_map_collect_mut_with`] reports that as an
-/// error.
+/// error. It also panics on an executor failure after work started, which the
+/// `try_` form returns too.
 pub fn map_collect_mut_with<P, T, R, F>(data: &mut [T], f: F) -> Vec<R>
 where
     P: ExecutionPolicy,

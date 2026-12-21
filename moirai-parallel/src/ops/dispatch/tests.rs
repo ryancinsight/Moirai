@@ -139,3 +139,38 @@ fn panicking_operators_name_themselves() {
     let data: Vec<u32> = (0..4_096).collect();
     crate::for_each_with::<Parallel, _, _>(&data, |&value| assert_ne!(value, 4_000));
 }
+
+#[test]
+fn refused_scope_runs_tasks_after_the_body_as_a_scheduled_scope_does() {
+    let executor = shut_down_executor();
+    let body_done = std::sync::atomic::AtomicBool::new(false);
+
+    scope_on(&executor, |scope| {
+        scope.spawn(|| {
+            assert!(
+                body_done.load(Ordering::Relaxed),
+                "task ran before the body finished"
+            )
+        });
+        body_done.store(true, Ordering::Relaxed);
+    })
+    .expect("a refused scope runs on the caller");
+}
+
+#[test]
+fn refused_scope_runs_its_tasks_before_propagating_a_body_panic() {
+    let executor = shut_down_executor();
+    let ran = AtomicUsize::new(0);
+
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = scope_on(&executor, |scope| {
+            scope.spawn(|| {
+                ran.fetch_add(1, Ordering::Relaxed);
+            });
+            panic!("body failed");
+        });
+    }));
+
+    assert!(unwound.is_err(), "the body's panic propagates");
+    assert_eq!(ran.load(Ordering::Relaxed), 1, "the spawned task still ran");
+}
