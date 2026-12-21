@@ -25,9 +25,8 @@ submitted independently by the caller.
 
 A Vec-based consumer requires storage proportional to the entire input.
 A scheduler dependency on the portable path breaks the deployment boundary.
-The existing AsyncIterator requires into_vec and its replacement remains
-the separate breaking decision in ADR 0018. This additive API consumes a
-Stream directly. The feature leaves that trait and its implementations intact.
+AsyncIterator is poll-driven since ADR 0018 was accepted (#801). This API
+consumes a Stream directly and is independent of that trait.
 
 ## Scoped execution
 

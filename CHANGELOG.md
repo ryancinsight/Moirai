@@ -19,7 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pulling once satisfied. `AsyncMap`, `AsyncFilter`, `AsyncForEach`,
   `AsyncFold` and `AsyncReduce` gain a `Fut` type parameter and store the
   in-flight future inline instead of boxing one per item; closures may be
-  `FnMut` and no longer need `Sync`, `Unpin` or `'static` futures.
+  `FnMut` and no longer need `Sync`, `Unpin` or `'static` futures. `collect`
+  targets need `FromIterator` (as `Iterator::collect` does) instead of
+  `Default + Extend`, which lets a `Vec` target take the buffer without a copy.
   `ParAsyncMap`/`ParAsyncFilter` name their closure through the new
   `ParMapFn`/`ParFilterFn` traits. Migration: replace `.into_vec()` with
   `.collect::<Vec<_>>().await`, and implement `poll_next` for custom sources.

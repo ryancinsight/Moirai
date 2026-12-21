@@ -108,22 +108,35 @@ where
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let mut this = self.project();
-        loop {
-            if let Some(fut) = this.in_flight.as_mut().as_pin_mut() {
-                let keep = ready!(fut.poll(cx));
-                this.in_flight.set(None);
-                let candidate = this.candidate.take();
-                if keep && candidate.is_some() {
-                    return Poll::Ready(candidate);
-                }
-                continue;
+        // Resume a predicate that was pending on an earlier poll.
+        if let Some(fut) = this.in_flight.as_mut().as_pin_mut() {
+            let keep = ready!(fut.poll(cx));
+            this.in_flight.set(None);
+            let candidate = this.candidate.take();
+            if keep && candidate.is_some() {
+                return Poll::Ready(candidate);
             }
-            match ready!(this.iter.as_mut().poll_next(cx)) {
-                Some(item) => {
-                    this.in_flight.set(Some((this.filter_fn)(&item)));
-                    *this.candidate = Some(item);
+        }
+        loop {
+            let Some(item) = ready!(this.iter.as_mut().poll_next(cx)) else {
+                return Poll::Ready(None);
+            };
+            this.in_flight.set(Some((this.filter_fn)(&item)));
+            let Some(fut) = this.in_flight.as_mut().as_pin_mut() else {
+                return Poll::Ready(None);
+            };
+            match fut.poll(cx) {
+                // Ready predicates never park the item in `candidate`.
+                Poll::Ready(keep) => {
+                    this.in_flight.set(None);
+                    if keep {
+                        return Poll::Ready(Some(item));
+                    }
                 }
-                None => return Poll::Ready(None),
+                Poll::Pending => {
+                    *this.candidate = Some(item);
+                    return Poll::Pending;
+                }
             }
         }
     }

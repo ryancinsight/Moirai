@@ -554,3 +554,62 @@ fn size_hints_are_exact_for_exact_sources() {
         (5, Some(5))
     );
 }
+
+/// Source with no size hint, so `collect` grows its buffer batch by batch.
+struct Unhinted(usize);
+
+impl AsyncIterator for Unhinted {
+    type Item = usize;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if this.0 == 0 {
+            return Poll::Ready(None);
+        }
+        this.0 -= 1;
+        Poll::Ready(Some(this.0))
+    }
+}
+
+#[test]
+fn collect_crosses_batch_boundaries_without_a_size_hint() {
+    let collected: Vec<usize> = block_on(Unhinted(200).collect());
+    assert_eq!(collected, (0..200).rev().collect::<Vec<_>>());
+}
+
+#[test]
+fn collect_keeps_items_buffered_across_pending_polls() {
+    let fut = AsyncRangeIter::new(0, 150)
+        .map(|x| async move {
+            if x % 50 == 0 {
+                PendingOnce::new(x).await
+            } else {
+                x
+            }
+        })
+        .collect::<Vec<_>>();
+    let (collected, pending_polls) = drive_counting_pending(fut);
+    assert_eq!(collected, (0..150).collect::<Vec<_>>());
+    assert_eq!(pending_polls, 3);
+}
+
+#[test]
+fn filtered_collect_returns_excess_presized_capacity() {
+    let kept: Vec<usize> = block_on(
+        AsyncRangeIter::new(0, 1000)
+            .filter(|x| {
+                let x = *x;
+                async move { x % 10 == 0 }
+            })
+            .collect(),
+    );
+    assert_eq!(kept.len(), 100);
+    assert!(
+        kept.capacity() <= 2 * kept.len(),
+        "capacity {}",
+        kept.capacity()
+    );
+}

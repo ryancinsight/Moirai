@@ -113,7 +113,7 @@ pub trait AsyncIterator: Send {
     fn collect<C>(self) -> AsyncCollect<Self, C>
     where
         Self: Sized,
-        C: Default + Extend<Self::Item> + Send,
+        C: FromIterator<Self::Item>,
     {
         AsyncCollect::new(self)
     }
