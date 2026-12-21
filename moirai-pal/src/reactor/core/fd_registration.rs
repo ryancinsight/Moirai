@@ -6,7 +6,7 @@ use std::time::Instant;
 
 #[cfg(windows)]
 use super::super::registration::PlatformUpdateFailure;
-use super::types::{RegisteredFd, FdKey, IoReactor};
+use super::types::{FdKey, IoReactor, RegisteredFd};
 use crate::{Interest, RawFd, Reactor};
 
 impl IoReactor {

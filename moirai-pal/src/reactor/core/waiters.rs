@@ -24,7 +24,10 @@ pub(crate) struct WaiterSet {
 
 impl WaiterSet {
     pub(super) fn push(slot: &mut Option<Self>, id: Option<u64>, waker: Waker) {
-        let entry = Entry { id: id.unwrap_or(0), waker };
+        let entry = Entry {
+            id: id.unwrap_or(0),
+            waker,
+        };
         match slot {
             Some(set) => {
                 debug_assert!(entry.id != 0 && set.is_owned());
@@ -35,11 +38,17 @@ impl WaiterSet {
                         let Storage::One(first) = old.storage else {
                             unreachable!("inline waiter became shared");
                         };
-                        *slot = Some(Self { storage: Storage::Many(vec![first, entry]) });
+                        *slot = Some(Self {
+                            storage: Storage::Many(vec![first, entry]),
+                        });
                     }
                 }
             }
-            None => *slot = Some(Self { storage: Storage::One(entry) }),
+            None => {
+                *slot = Some(Self {
+                    storage: Storage::One(entry),
+                })
+            }
         }
     }
 
@@ -133,11 +142,20 @@ mod tests {
     fn shared_waiters_allocate_only_for_multiple_entries() {
         let mut slot = None;
         WaiterSet::push(&mut slot, Some(1), Waker::noop().clone());
-        assert!(matches!(slot.as_ref().expect("single").storage, Storage::One(_)));
+        assert!(matches!(
+            slot.as_ref().expect("single").storage,
+            Storage::One(_)
+        ));
         WaiterSet::push(&mut slot, Some(2), Waker::noop().clone());
-        assert!(matches!(slot.as_ref().expect("shared").storage, Storage::Many(_)));
+        assert!(matches!(
+            slot.as_ref().expect("shared").storage,
+            Storage::Many(_)
+        ));
         assert!(WaiterSet::remove(&mut slot, 2).is_some());
-        assert!(matches!(slot.as_ref().expect("single again").storage, Storage::One(_)));
+        assert!(matches!(
+            slot.as_ref().expect("single again").storage,
+            Storage::One(_)
+        ));
         assert!(WaiterSet::remove(&mut slot, 2).is_none());
         assert!(WaiterSet::remove(&mut slot, 1).is_some());
         assert!(slot.is_none());

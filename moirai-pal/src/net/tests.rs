@@ -372,7 +372,6 @@ fn reactor_readiness_wakes_an_idle_read_exactly_once() {
     });
 }
 
-
 // A deadline bounds the driver, not the socket futures: never poll a parked
 // future until its own waker has been notified. A timer on the future would
 // mask a lost readiness registration (#787).
@@ -382,7 +381,9 @@ fn drive_until_woken(reactor: &IoReactor, counters: &[&WakeCounter]) {
         let remaining = deadline
             .checked_duration_since(std::time::Instant::now())
             .expect("each parked socket waiter must receive readiness");
-        reactor.run_iteration(Some(remaining)).expect("readiness dispatch");
+        reactor
+            .run_iteration(Some(remaining))
+            .expect("readiness dispatch");
     }
 }
 
@@ -391,7 +392,8 @@ fn concurrent_tcp_accepts_receive_independent_readiness() {
     let reactor = IoReactor::new().expect("reactor");
     let listener = block_on(AsyncTcpListener::bind(
         "127.0.0.1:0".parse().expect("loopback"),
-    )).expect("listener");
+    ))
+    .expect("listener");
     let addr = listener.local_addr().expect("address");
     let a = WakeCounter::new();
     let b = WakeCounter::new();
@@ -404,7 +406,9 @@ fn concurrent_tcp_accepts_receive_independent_readiness() {
     reactor.with_active(|| {
         assert!(first.as_mut().poll(&mut ac).is_pending());
         assert!(second.as_mut().poll(&mut bc).is_pending());
-        reactor.run_iteration(Some(Duration::ZERO)).expect("idle dispatch");
+        reactor
+            .run_iteration(Some(Duration::ZERO))
+            .expect("idle dispatch");
         assert_eq!((a.count(), b.count()), (0, 0));
         let client_a = StdTcpStream::connect(addr).expect("first client");
         let client_b = StdTcpStream::connect(addr).expect("second client");
@@ -431,7 +435,8 @@ fn concurrent_udp_receives_receive_independent_readiness() {
     let reactor = IoReactor::new().expect("reactor");
     let receiver = block_on(AsyncUdpSocket::bind(
         "127.0.0.1:0".parse().expect("loopback"),
-    )).expect("receiver");
+    ))
+    .expect("receiver");
     let sender = std::net::UdpSocket::bind("127.0.0.1:0").expect("sender");
     let addr = receiver.local_addr().expect("receiver address");
     let a = WakeCounter::new();
@@ -447,7 +452,9 @@ fn concurrent_udp_receives_receive_independent_readiness() {
         let mut second = std::pin::pin!(receiver.recv_from(&mut bb));
         assert!(first.as_mut().poll(&mut ac).is_pending());
         assert!(second.as_mut().poll(&mut bc).is_pending());
-        reactor.run_iteration(Some(Duration::ZERO)).expect("idle dispatch");
+        reactor
+            .run_iteration(Some(Duration::ZERO))
+            .expect("idle dispatch");
         assert_eq!((a.count(), b.count()), (0, 0));
         sender.send_to(b"a", addr).expect("first datagram");
         sender.send_to(b"b", addr).expect("second datagram");
@@ -466,7 +473,8 @@ fn cancelling_latest_udp_receive_preserves_earlier_waiter() {
     let reactor = IoReactor::new().expect("reactor");
     let receiver = block_on(AsyncUdpSocket::bind(
         "127.0.0.1:0".parse().expect("loopback"),
-    )).expect("receiver");
+    ))
+    .expect("receiver");
     let sender = std::net::UdpSocket::bind("127.0.0.1:0").expect("sender");
     let a = WakeCounter::new();
     let b = WakeCounter::new();
@@ -483,16 +491,19 @@ fn cancelling_latest_udp_receive_preserves_earlier_waiter() {
             let mut cancelled = std::pin::pin!(receiver.recv_from(&mut bb));
             assert!(cancelled.as_mut().poll(&mut bc).is_pending());
         }
-        sender.send_to(b"x", receiver.local_addr().expect("receiver address"))
+        sender
+            .send_to(b"x", receiver.local_addr().expect("receiver address"))
             .expect("datagram");
         drive_until_woken(&reactor, &[&a]);
         assert_eq!(b.count(), 0, "cancelled waiter must not be woken");
-        assert!(matches!(first.as_mut().poll(&mut ac), Poll::Ready(Ok((1, _)))));
+        assert!(matches!(
+            first.as_mut().poll(&mut ac),
+            Poll::Ready(Ok((1, _)))
+        ));
     });
     assert_eq!(aa, *b"x");
     assert_eq!(bb, [0]);
 }
-
 
 // This is a deterministic writable backpressure seam for the exact helper
 // used by send_to. Real UDP send buffers cannot be forced to WouldBlock
@@ -502,9 +513,12 @@ fn concurrent_udp_send_readiness_preserves_payloads() {
     let reactor = IoReactor::new().expect("reactor");
     let sender = block_on(AsyncUdpSocket::bind(
         "127.0.0.1:0".parse().expect("loopback"),
-    )).expect("sender");
+    ))
+    .expect("sender");
     let receiver = std::net::UdpSocket::bind("127.0.0.1:0").expect("receiver");
-    receiver.set_read_timeout(Some(Duration::from_secs(5))).expect("read deadline");
+    receiver
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read deadline");
     let target = receiver.local_addr().expect("target");
     let a = WakeCounter::new();
     let b = WakeCounter::new();
@@ -516,23 +530,43 @@ fn concurrent_udp_send_readiness_preserves_payloads() {
     let mut second = None;
     let owner = SocketLease::from(&sender.inner);
     reactor.with_active(|| {
-        assert!(poll_ready_op::<usize>(
-            &mut ac, owner.clone(), Interest::WRITABLE, &mut first,
-            || Err(io::ErrorKind::WouldBlock.into()),
-        ).is_pending());
-        assert!(poll_ready_op::<usize>(
-            &mut bc, owner.clone(), Interest::WRITABLE, &mut second,
-            || Err(io::ErrorKind::WouldBlock.into()),
-        ).is_pending());
+        assert!(
+            poll_ready_op::<usize>(
+                &mut ac,
+                owner.clone(),
+                Interest::WRITABLE,
+                &mut first,
+                || Err(io::ErrorKind::WouldBlock.into()),
+            )
+            .is_pending()
+        );
+        assert!(
+            poll_ready_op::<usize>(
+                &mut bc,
+                owner.clone(),
+                Interest::WRITABLE,
+                &mut second,
+                || Err(io::ErrorKind::WouldBlock.into()),
+            )
+            .is_pending()
+        );
         drive_until_woken(&reactor, &[&a, &b]);
-        assert!(matches!(poll_ready_op(
-            &mut ac, owner.clone(), Interest::WRITABLE, &mut first,
-            || sender.inner.send_to(b"a", target),
-        ), Poll::Ready(Ok(1))));
-        assert!(matches!(poll_ready_op(
-            &mut bc, owner, Interest::WRITABLE, &mut second,
-            || sender.inner.send_to(b"b", target),
-        ), Poll::Ready(Ok(1))));
+        assert!(matches!(
+            poll_ready_op(
+                &mut ac,
+                owner.clone(),
+                Interest::WRITABLE,
+                &mut first,
+                || sender.inner.send_to(b"a", target),
+            ),
+            Poll::Ready(Ok(1))
+        ));
+        assert!(matches!(
+            poll_ready_op(&mut bc, owner, Interest::WRITABLE, &mut second, || sender
+                .inner
+                .send_to(b"b", target),),
+            Poll::Ready(Ok(1))
+        ));
     });
     let mut actual = [0_u8; 2];
     for item in &mut actual {
@@ -549,7 +583,8 @@ fn ordinary_udp_receive_and_batched_poller_share_readiness() {
     let reactor = IoReactor::new().expect("reactor");
     let receiver = block_on(AsyncUdpSocket::bind(
         "127.0.0.1:0".parse().expect("loopback"),
-    )).expect("receiver");
+    ))
+    .expect("receiver");
     let sender = std::net::UdpSocket::bind("127.0.0.1:0").expect("sender");
     let addr = receiver.local_addr().expect("receiver address");
     let a = WakeCounter::new();
@@ -564,24 +599,40 @@ fn ordinary_udp_receive_and_batched_poller_share_readiness() {
         let mut ordinary = std::pin::pin!(receiver.recv_from(&mut aa));
         let mut batched = receiver.recv_poller();
         assert!(ordinary.as_mut().poll(&mut ac).is_pending());
-        assert!(batched.poll_io(&mut bc, || receiver.as_std().recv_from(&mut bb)).is_pending());
+        assert!(
+            batched
+                .poll_io(&mut bc, || receiver.as_std().recv_from(&mut bb))
+                .is_pending()
+        );
         sender.send_to(b"a", addr).expect("first datagram");
         drive_until_woken(&reactor, &[&a, &b]);
-        assert!(matches!(ordinary.as_mut().poll(&mut ac), Poll::Ready(Ok((1, _)))));
+        assert!(matches!(
+            ordinary.as_mut().poll(&mut ac),
+            Poll::Ready(Ok((1, _)))
+        ));
         // The first consumer drained the only available packet. The other
         // waiter must re-arm without a self-wake or an unrelated timer.
-        assert!(batched.poll_io(&mut bc, || receiver.as_std().recv_from(&mut bb)).is_pending());
+        assert!(
+            batched
+                .poll_io(&mut bc, || receiver.as_std().recv_from(&mut bb))
+                .is_pending()
+        );
         let before = b.count();
         assert_eq!(before, 1);
         sender.send_to(b"b", addr).expect("second datagram");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while b.count() == before {
-            let remaining = deadline.checked_duration_since(std::time::Instant::now())
+            let remaining = deadline
+                .checked_duration_since(std::time::Instant::now())
                 .expect("rearmed batched receive must wake");
-            reactor.run_iteration(Some(remaining)).expect("readiness dispatch");
+            reactor
+                .run_iteration(Some(remaining))
+                .expect("readiness dispatch");
         }
-        assert!(matches!(batched.poll_io(&mut bc, || receiver.as_std().recv_from(&mut bb)),
-            Poll::Ready(Ok((1, _)))));
+        assert!(matches!(
+            batched.poll_io(&mut bc, || receiver.as_std().recv_from(&mut bb)),
+            Poll::Ready(Ok((1, _)))
+        ));
     });
     assert_eq!(aa, *b"a");
     assert_eq!(bb, *b"b");

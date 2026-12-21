@@ -1,17 +1,21 @@
 use super::*;
 use crate::net::AsyncUdpSocket;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::task::{Wake, Waker};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 #[cfg(windows)]
 use std::os::windows::io::AsRawSocket;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Wake, Waker};
 
 fn raw_id(socket: &AsyncUdpSocket) -> crate::RawFd {
     #[cfg(unix)]
-    { socket.as_std().as_raw_fd() }
+    {
+        socket.as_std().as_raw_fd()
+    }
     #[cfg(windows)]
-    { socket.as_std().as_raw_socket() as crate::RawFd }
+    {
+        socket.as_std().as_raw_socket() as crate::RawFd
+    }
 }
 use std::time::Duration;
 
@@ -137,16 +141,23 @@ fn late_subscriber_arms_fresh_readiness_without_consuming_old_hint() {
         let first_waker = Waker::from(Arc::clone(&first_wake));
         let mut first_cx = Context::from_waker(&first_waker);
         assert!(first.poll_ready(&mut first_cx).is_pending());
-        reactor.run_iteration(Some(Duration::from_secs(1))).expect("first dispatch");
+        reactor
+            .run_iteration(Some(Duration::from_secs(1)))
+            .expect("first dispatch");
         assert_eq!(first_wake.0.load(Ordering::Relaxed), 1);
         let mut late = socket.writable();
         let late_wake = Arc::new(CountWake::default());
         let late_waker = Waker::from(Arc::clone(&late_wake));
         let mut late_cx = Context::from_waker(&late_waker);
         assert!(late.poll_ready(&mut late_cx).is_pending());
-        assert!(matches!(first.poll_ready(&mut first_cx), Poll::Ready(Ok(()))));
+        assert!(matches!(
+            first.poll_ready(&mut first_cx),
+            Poll::Ready(Ok(()))
+        ));
         assert!(reactor.platform_reactor.has_registration(raw_id(&socket)));
-        reactor.run_iteration(Some(Duration::from_secs(1))).expect("late dispatch");
+        reactor
+            .run_iteration(Some(Duration::from_secs(1)))
+            .expect("late dispatch");
         assert_eq!(late_wake.0.load(Ordering::Relaxed), 1);
         assert!(matches!(late.poll_ready(&mut late_cx), Poll::Ready(Ok(()))));
     });

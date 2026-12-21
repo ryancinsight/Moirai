@@ -5,10 +5,10 @@ mod event_dispatch;
 mod fd_registration;
 mod lifecycle;
 mod types;
-mod waker_registration;
 mod waiters;
+mod waker_registration;
 
-pub use types::{FdInfo, FdKey, IoReactor};
 pub(crate) use types::RegisteredFd;
+pub use types::{FdInfo, FdKey, IoReactor};
 #[cfg(any(unix, windows))]
 pub(crate) use waiters::WaiterSet;

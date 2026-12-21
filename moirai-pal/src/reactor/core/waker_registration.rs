@@ -11,7 +11,7 @@ use super::super::registration::PlatformUpdateFailure;
 use super::super::socket_owner::SocketLease;
 #[cfg(any(unix, windows))]
 use super::super::waiter_cancellation::WaiterCancellation;
-use super::types::{RegisteredFd, FdKey, IoReactor};
+use super::types::{FdKey, IoReactor, RegisteredFd};
 use super::waiters::WaiterSet;
 #[cfg(not(windows))]
 use crate::Reactor;

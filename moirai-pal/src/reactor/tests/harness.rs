@@ -3,7 +3,7 @@
 
 use super::super::core::IoReactor;
 #[cfg(any(unix, windows))]
-use super::super::core::{RegisteredFd, FdKey};
+use super::super::core::{FdKey, RegisteredFd};
 #[cfg(windows)]
 use super::super::waiter_cancellation::WaiterCancellation;
 #[cfg(any(unix, windows))]

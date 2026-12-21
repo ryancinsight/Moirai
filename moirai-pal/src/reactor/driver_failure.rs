@@ -6,7 +6,7 @@ use std::fmt;
 use std::io;
 use std::sync::{Arc, Mutex, atomic::Ordering};
 
-use super::core::{RegisteredFd, FdKey, IoReactor};
+use super::core::{FdKey, IoReactor, RegisteredFd};
 
 #[derive(Debug)]
 struct RetainedDriverFailure(Arc<io::Error>);
@@ -108,7 +108,6 @@ impl IoReactor {
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .clear();
-
             })
     }
 

@@ -7,7 +7,7 @@ use std::sync::{
 };
 use std::task::Waker;
 
-use super::core::{RegisteredFd, FdKey, IoReactor, WaiterSet};
+use super::core::{FdKey, IoReactor, RegisteredFd, WaiterSet};
 use super::driver_failure::DriverFailureState;
 #[cfg(windows)]
 use super::registration::RegistrationGeneration;
@@ -67,7 +67,8 @@ impl WaiterCancellationState {
         let fds = self.fds.lock().unwrap_or_else(|poison| poison.into_inner());
         fds.get(&key).is_some_and(|entry| {
             (!interest.readable || entry.read_waker.as_ref().is_some_and(WaiterSet::is_owned))
-                && (!interest.writable || entry.write_waker.as_ref().is_some_and(WaiterSet::is_owned))
+                && (!interest.writable
+                    || entry.write_waker.as_ref().is_some_and(WaiterSet::is_owned))
         })
     }
 
@@ -85,14 +86,16 @@ impl WaiterCancellationState {
         };
         let (read_active, retired_read) = match read {
             Some(waker) => {
-                let (active, retired) = WaiterSet::refresh(&mut info.read_waker, cancellation.id, waker);
+                let (active, retired) =
+                    WaiterSet::refresh(&mut info.read_waker, cancellation.id, waker);
                 (active, Some(retired))
             }
             None => (false, None),
         };
         let (write_active, retired_write) = match write {
             Some(waker) => {
-                let (active, retired) = WaiterSet::refresh(&mut info.write_waker, cancellation.id, waker);
+                let (active, retired) =
+                    WaiterSet::refresh(&mut info.write_waker, cancellation.id, waker);
                 (active, Some(retired))
             }
             None => (false, None),
@@ -133,7 +136,9 @@ impl WaiterCancellationState {
             writable: fd_info.interest.writable && !cancel_write,
             error: fd_info.interest.error,
         };
-        let platform_result = self.platform.update_registration(cancellation.key.0 as RawFd, remaining);
+        let platform_result = self
+            .platform
+            .update_registration(cancellation.key.0 as RawFd, remaining);
         let mut platform_error = None;
         let mut stranded = None;
         let remove = match platform_result {
@@ -174,10 +179,15 @@ impl WaiterCancellationState {
     }
 
     fn publish_failure(&self, error: io::Error) {
-        let _ = self.driver_failure.publish(error, &self.running, &self.fds, || {
-            #[cfg(windows)]
-            self.generations.lock().unwrap_or_else(|poison| poison.into_inner()).clear();
-        });
+        let _ = self
+            .driver_failure
+            .publish(error, &self.running, &self.fds, || {
+                #[cfg(windows)]
+                self.generations
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .clear();
+            });
     }
 }
 
