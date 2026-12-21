@@ -20,17 +20,24 @@ moirai-tls = "0.5"
 ```
 
 ```rust
-use moirai_tls::{ServerName, TlsConnector};
+use moirai_tls::{TlsConnector, TlsServerName};
 
 async fn connect<S>(sock: S)
 where
     S: moirai_async::io::AsyncRead + moirai_async::io::AsyncWrite + Unpin,
 {
     let connector = TlsConnector::with_webpki_roots();
-    let domain = ServerName::try_from("example.com").unwrap();
-    let _tls = connector.connect(domain, sock).await.unwrap();
+    let domain = TlsServerName::new("example.com").unwrap();
+    let _tls = connector.handshake(domain, sock).await.unwrap();
 }
 ```
+
+Every `rustls` type on the API has a Moirai-owned counterpart
+(`TlsServerName`, `TlsCertificate`, `TlsPrivateKey`, `TlsRootStore`,
+`TlsClientConfig`, `TlsServerConfig`, `TlsClientStream`, `TlsAcceptor`,
+`TlsServerStream`, `TlsError`) that converts to and from the raw type. The
+raw `rustls` re-exports remain and move behind a `rustls-compat` feature in
+0.15.0.
 
 Full documentation: <https://docs.rs/moirai-tls>
 
