@@ -126,11 +126,11 @@ commits; the `codex/*` commits also sit on the rescue branch).
 | Ref | Outcome |
 | --- | --- |
 | `fix/idle-hook-drain` | On main (#925). Retire. |
-| `codex/task-deadlines` | Wait deadlines on main (#926); the sleeper-exit test is superseded by the shared timer driver (#927). Retire. |
+| `codex/task-deadlines` | Wait deadlines on main (#926); the sleeper-exit test is superseded on main (#656). Retire. |
 | `fix/pal-webview-limits-gate` | `webview_limits` gating and typed clipboard refusals are on main; the `0.10.1` advisory bump is obsolete. Retire. |
 | `codex/result-wake` | Awaitable handles and waiter release on main (#928); the `StateWord` split is superseded. Left: the result-cell waiter state machine (`b9dcf909`, `885c5474`), additive but an unsafe rewrite on top of main's `take_waiter`. |
 | `codex/task-lifecycle` | Result awaiting and nested results on main (#928, #929). Left: the same result-cell items. |
-| `rescue/moirai-moirai-618-task-lifecycle` | Settlement and retention on main (#929, #930); cancel-before-wake recovered here. Breaking, for 0.15.0: owned completion waiters (ADR 0089), typed executor errors, shared shutdown ownership (ADR 0090), the `ExecutorMetrics` panic counters, and fallible `Timer::new`/`sleep`. Owner's call: the QUIC diagnosis scripts and workflows (about 24 commits). Stale: the dependency floors, which 0.15.4 replaces with current versions. Do not recover from merge `7f08015c`, which drops `KNOWN_DEADLINE_LIMITS`. |
+| `rescue/moirai-moirai-618-task-lifecycle` | Settlement and retention on main (#929, #930); cancel-before-wake recovered in #937. Breaking, for 0.15.0: owned completion waiters (ADR 0089), typed executor errors, shared shutdown ownership (ADR 0090), the `ExecutorMetrics` panic counters, and fallible `Timer::new`/`sleep`. Owner's call: the QUIC diagnosis scripts and workflows (about 24 commits). Stale: the dependency floors, which 0.15.4 replaces with current versions. Do not recover from merge `7f08015c`, which drops `KNOWN_DEADLINE_LIMITS`. |
 
 ### 0.15.0: the breaking freeze
 
