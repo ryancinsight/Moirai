@@ -11,7 +11,7 @@
 //! job. Each job owns one output range. The chunk guard drops a partial
 //! prefix on panic, and the result owner drops completed peers.
 //!
-//! Reduction uses SendPtr to give each job one distinct result slot. All
+//! Reduction gives each job one distinct result slot through a slot writer. All
 //! pointers remain valid until the joined fan-out returns. A sequential
 //! replay is possible only after the scheduler reports that no job ran.
 //!
@@ -26,7 +26,7 @@
 
 use std::num::NonZeroUsize;
 
-use crate::base::SendPtr;
+use crate::execution::ChunkSlots;
 
 /// Default ring buffer capacity (power of 2)
 const DEFAULT_RING_BUFFER_CAPACITY: usize = 1024;
@@ -85,10 +85,18 @@ impl<T: Send + Sync> ParallelIter<T> {
 
     /// Reduce borrowed input items through per-chunk partial reductions.
     ///
-    /// The identity value is cloned once per active chunk, then partial values
-    /// are folded in source-chunk order. Correctness requires `identity` to be
-    /// a neutral element for `f`, matching the standard parallel-reduction
-    /// contract.
+    /// Each chunk folds from its own clone of `identity`, made on the lane
+    /// that runs the chunk, and the partial values are then folded in
+    /// source-chunk order. Correctness requires `identity` to be a neutral
+    /// element for `f`, matching the standard parallel-reduction contract.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `f` or `T::clone` panics. On the chunked path a panic
+    /// inside a chunk surfaces as the indexed fan-out's partial-execution
+    /// panic, as a panicking map or fold closure does, rather than with the
+    /// original payload. The final fold of the partial values runs on the
+    /// caller, so a panic in `f` there keeps its original payload.
     #[inline]
     pub fn reduce<F>(self, identity: T, f: F) -> T
     where
@@ -115,12 +123,13 @@ impl<T: Send + Sync> ParallelIter<T> {
 ///
 /// Generic only over the item type: the caller's fold arrives as one `dyn`
 /// call per chunk, so a new reducer costs its own per-item loop and not
-/// another copy of this fan-out.
+/// another copy of this fan-out. Each lane clones `identity` itself and finds
+/// its chunk by index, so the only allocation is the result slots.
 ///
 /// # Panics
 ///
-/// Panics when `fold_chunk` panics or the fan-out reports a failure after any
-/// chunk has executed.
+/// Panics when `fold_chunk` or `T::clone` panics, or the fan-out reports a
+/// failure after any chunk has executed.
 fn reduce_chunks<T>(
     data: &[T],
     chunk_size: usize,
@@ -130,33 +139,25 @@ fn reduce_chunks<T>(
 where
     T: Clone + Send + Sync,
 {
-    let chunks: Vec<&[T]> = data.chunks(chunk_size).collect();
-    let num_chunks = chunks.len();
-
-    let mut results: Vec<Option<T>> = Vec::with_capacity(num_chunks);
-    for _ in 0..num_chunks {
-        results.push(None);
-    }
-
-    // Identities are cloned on the caller before the fan-out; each lane
-    // clones its own entry again and never writes to the vector.
-    let chunk_identities = vec![identity.clone(); num_chunks];
-    let results_ptr = SendPtr(results.as_mut_ptr());
+    let num_chunks = data.len().div_ceil(chunk_size);
+    let mut results = ChunkSlots::new(num_chunks);
+    let writer = results.writer();
 
     let reduce_chunk = |idx: usize| {
-        let chunk_identity = chunk_identities[idx].clone();
-        let chunk_result = fold_chunk(chunk_identity, chunks[idx]);
+        let chunk = data
+            .chunks(chunk_size)
+            .nth(idx)
+            .expect("invariant: the fan-out visits only chunk indices");
+        let chunk_result = fold_chunk(identity.clone(), chunk);
         // SAFETY: the fan-out visits each index in `0..num_chunks` exactly
         // once, so lane `idx` is the only writer of slot `idx`, and `results`
         // outlives the joined call.
-        unsafe {
-            *results_ptr.as_ptr().add(idx) = Some(chunk_result);
-        }
+        unsafe { writer.write(idx, chunk_result) };
     };
 
     crate::base::fan_out_chunks(num_chunks, &reduce_chunk);
 
-    results
+    results.into_slots()
 }
 
 #[inline]
@@ -332,6 +333,93 @@ mod tests {
         let payload = match result {
             Err(payload) => payload,
             Ok(sum) => panic!("invariant: reducer sentinel must panic, but returned {sum}"),
+        };
+        let message = crate::test_support::panic_message(payload.as_ref());
+        assert!(
+            message.contains("indexed fan-out failed after partial execution"),
+            "unexpected propagated panic: {message}"
+        );
+    }
+
+    /// An accumulator that counts its clones and can panic in `clone`.
+    #[derive(Debug)]
+    struct CountedSum {
+        sum: u64,
+        clones: Arc<AtomicUsize>,
+        panic_on_clone: bool,
+    }
+
+    impl Clone for CountedSum {
+        fn clone(&self) -> Self {
+            assert!(!self.panic_on_clone, "identity clone panic sentinel");
+            self.clones.fetch_add(1, Ordering::Relaxed);
+            Self {
+                sum: self.sum,
+                clones: Arc::clone(&self.clones),
+                panic_on_clone: self.panic_on_clone,
+            }
+        }
+    }
+
+    fn counted_data(clones: &Arc<AtomicUsize>, panic_on_clone: bool) -> Vec<CountedSum> {
+        (0..LEN as u64)
+            .map(|sum| CountedSum {
+                sum,
+                clones: Arc::clone(clones),
+                panic_on_clone,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn parallel_reduce_clones_the_identity_once_per_chunk() {
+        // Each lane clones the identity for its own chunk; nothing is cloned
+        // ahead of the fan-out, and the final fold moves the original.
+        let clones = Arc::new(AtomicUsize::new(0));
+        let identity = CountedSum {
+            sum: 0,
+            clones: Arc::clone(&clones),
+            panic_on_clone: false,
+        };
+        let data = counted_data(&clones, false);
+
+        let reduced = chunked(data, CHUNK).reduce(identity, |mut accumulator, item| {
+            accumulator.sum += item.sum;
+            accumulator
+        });
+
+        assert_eq!(reduced.sum, (0..LEN as u64).sum());
+        assert_eq!(clones.load(Ordering::Relaxed), LEN.div_ceil(CHUNK));
+    }
+
+    #[test]
+    fn parallel_reduce_reports_an_identity_clone_panic_as_a_partial_fan_out() {
+        // The clone runs on the lane, so a panicking `Clone` surfaces as the
+        // fan-out's partial-execution panic, as a panicking reducer does.
+        let clones = Arc::new(AtomicUsize::new(0));
+        let identity = CountedSum {
+            sum: 0,
+            clones: Arc::clone(&clones),
+            panic_on_clone: true,
+        };
+        let data = counted_data(&clones, true);
+
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            chunked(data, CHUNK).reduce(identity, |mut accumulator, item| {
+                accumulator.sum += item.sum;
+                accumulator
+            })
+        }));
+        std::panic::set_hook(previous_hook);
+
+        let payload = match result {
+            Err(payload) => payload,
+            Ok(reduced) => panic!(
+                "invariant: identity clone sentinel must panic, but returned {}",
+                reduced.sum
+            ),
         };
         let message = crate::test_support::panic_message(payload.as_ref());
         assert!(

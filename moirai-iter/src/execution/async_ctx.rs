@@ -2,12 +2,9 @@
 
 use super::base::ExecutionBase;
 use super::error::ExecutionError;
-use super::hybrid::owned_chunks;
-use super::map_owned;
-use crate::base::SendPtr;
+use super::{ChunkLanes, concat_chunks, map_owned, map_owned_chunks};
 use moirai_core::error::{ExecutorError, TaskError};
 use moirai_executor::schedule::BlockingTask;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Async execution context for I/O-bound work
@@ -102,8 +99,9 @@ impl AsyncContext {
 ///
 /// Each lane pulls the next unclaimed batch until none are left, so a slow
 /// batch delays only its own lane. Results land in one slot per batch and are
-/// joined in batch order afterwards. Generic only over the item and result
-/// types: the caller's per-item loop arrives as one `dyn` call per batch.
+/// joined in batch order afterwards. The batch split is keyed by the item type
+/// and the slots and join by the result type; the caller's per-item loop
+/// arrives as one `dyn` call per batch.
 fn map_batches_on_blocking_lane<T, R>(
     items: Vec<T>,
     batch_size: usize,
@@ -115,33 +113,10 @@ where
     R: Send,
 {
     let item_count = items.len();
-    let mut batches = owned_chunks(items, batch_size);
-    let batch_count = batches.len();
-    // `Mutex`, not `OnceLock`: a shared `OnceLock<R>` would need `R: Sync`.
-    let results: Vec<Mutex<Option<Vec<R>>>> = (0..batch_count).map(|_| Mutex::new(None)).collect();
-    let batches_ptr = SendPtr(batches.as_mut_ptr());
-
-    let run_batch = |index: usize| {
-        // SAFETY: `run_lanes` hands each index in `0..batch_count` to exactly
-        // one call, so no two lanes touch the same batch, and `batches`
-        // outlives every lane. Taking a batch leaves an empty `Vec` behind.
-        let batch = unsafe { std::mem::take(&mut *batches_ptr.as_ptr().add(index)) };
-        let mapped = map_batch(batch);
-        *results[index]
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(mapped);
-    };
-    run_lanes(batch_count, lanes, &run_batch);
-
-    let mut output = Vec::with_capacity(item_count);
-    for slot in results {
-        output.extend(
-            slot.into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .expect("invariant: every batch was mapped by a lane or the caller"),
-        );
-    }
-    output
+    concat_chunks(
+        map_owned_chunks(items, batch_size, ChunkLanes::Blocking(lanes), map_batch),
+        item_count,
+    )
 }
 
 /// Run `run_batch` once for every index in `0..batch_count`, on up to `lanes`
@@ -157,9 +132,10 @@ where
 /// # Panics
 ///
 /// Panics if a lane panicked, after every other batch has run.
-fn run_lanes(batch_count: usize, lanes: usize, run_batch: &(dyn Fn(usize) + Sync)) {
-    // Relaxed suffices: the counter only hands out distinct indices, and each
-    // batch's own lock orders its data.
+pub(super) fn run_lanes(batch_count: usize, lanes: usize, run_batch: &(dyn Fn(usize) + Sync)) {
+    // Relaxed suffices: the counter only hands out distinct indices. A lane's
+    // batch data reaches the caller through the scope's join, which waits for
+    // every job before the caller drains the rest and reads the results.
     let next = AtomicUsize::new(0);
     let lane = || {
         loop {

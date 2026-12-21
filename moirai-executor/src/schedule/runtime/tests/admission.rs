@@ -395,3 +395,28 @@ fn blocking_lane_spreads_first_jobs_from_multiple_threads() {
     scheduler.join().unwrap();
     scheduler.shutdown();
 }
+
+#[test]
+fn blocking_lane_threads_finish_starting_before_first_admission_returns() {
+    // A lane thread that finishes starting later would run its start-up
+    // (which allocates) inside whatever work happens to be running then.
+    const WORKERS: usize = 4;
+    let scheduler = ThreadScheduler::new(WORKERS, "blocking-start").unwrap();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    scheduler
+        .schedule::<BlockingTask, _>(Priority::Normal, None, move |_| {
+            let _ = release_rx.recv();
+        })
+        .unwrap();
+
+    let lane = scheduler
+        .inner
+        .blocking_lane
+        .get()
+        .expect("the first blocking admission starts the lane");
+    assert_eq!(lane.registered_threads(), WORKERS);
+
+    release_tx.send(()).unwrap();
+    scheduler.join().unwrap();
+    scheduler.shutdown();
+}

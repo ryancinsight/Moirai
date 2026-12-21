@@ -19,64 +19,111 @@ pub use range::RangeStep;
 /// scope; child drives stop at the same threshold.
 pub(super) const PARALLEL_DRIVE_THRESHOLD: usize = 1024;
 
+/// Drive `left` and `right` as the two halves of one split, `left` on a
+/// scheduler lane and `right` on the caller, and combine their results in
+/// logical order.
+///
+/// Only the claim-once branch state and the combine are generic over the
+/// pipeline. The scope, the lane hand-off, the lock that lets the shutdown
+/// fallback reclaim the left branch, and the fallback itself live in
+/// [`join_branches`], which is generated once for every iterator and consumer.
 fn drive_split<I, C, R>(left: I, right: I, left_consumer: C, right_consumer: C) -> R
 where
     I: ParallelIterator,
     C: Consumer<I::Item, Result = R> + Send + Sync,
     R: Send,
 {
-    let left_branch = Mutex::new(Some((left, left_consumer)));
-    let left_result = Mutex::new(None);
-    let mut right_branch = Some((right, right_consumer));
-    let mut right_result = None;
+    let mut left = SplitBranch::new(left, left_consumer);
+    let mut right = SplitBranch::new(right, right_consumer);
+    join_branches(&mut left, &mut right);
+    C::combine(left.into_result(), right.into_result())
+}
 
-    // Each branch claims its input once, so running it a second time (the
-    // shutdown fallback after a branch already ran) does nothing.
-    let run_left = || {
-        let claimed = left_branch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some((left, left_consumer)) = claimed {
-            let result = left_consumer.consume(left);
-            *left_result
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
-        }
-    };
-    let mut run_right = || {
-        if let Some((right, right_consumer)) = right_branch.take() {
-            right_result = Some(right_consumer.consume(right));
-        }
-    };
-    join_branches(&run_left, &mut run_right);
+/// One half of a split drive: its unconsumed input, then its result.
+///
+/// Both halves of a split have the same type, so one `run` serves the left and
+/// the right branch of a pipeline.
+struct SplitBranch<I, C, R> {
+    work: Option<(I, C)>,
+    result: Option<R>,
+}
 
-    let left_result = left_result
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .expect("parallel iterator left branch must complete");
-    let right_result = right_result.expect("parallel iterator right branch must complete");
-    C::combine(left_result, right_result)
+impl<I, C, R> SplitBranch<I, C, R> {
+    #[inline]
+    fn new(input: I, consumer: C) -> Self {
+        Self {
+            work: Some((input, consumer)),
+            result: None,
+        }
+    }
+
+    #[inline]
+    fn into_result(self) -> R {
+        match self.result {
+            Some(result) => result,
+            None => branch_never_ran(),
+        }
+    }
+}
+
+/// A split-drive branch that consumes its input on the first call and does
+/// nothing on later ones.
+///
+/// The shutdown fallback in [`join_branches`] may call a branch that the
+/// scheduler already ran, so running twice must be harmless.
+trait RunBranch: Send {
+    fn run(&mut self);
+}
+
+impl<I, C, R> RunBranch for SplitBranch<I, C, R>
+where
+    I: ParallelIterator,
+    C: Consumer<I::Item, Result = R> + Send + Sync,
+    R: Send,
+{
+    fn run(&mut self) {
+        if let Some((input, consumer)) = self.work.take() {
+            self.result = Some(consumer.consume(input));
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn branch_never_ran() -> ! {
+    panic!("invariant: parallel iterator split branch must complete")
 }
 
 /// Run `left` on a scheduler lane and `right` on the caller, then wait for both.
 ///
 /// Non-generic, so the scope, flush and shutdown fallback exist once for every
-/// iterator and consumer pair. Each branch must claim its input once, so a
-/// second call after it ran is a no-op.
+/// iterator and consumer pair. Each branch claims its input once, so a second
+/// run after it already ran is a no-op.
 ///
 /// # Panics
 ///
 /// Panics if either branch panicked, or the scope failed for any reason other
 /// than shutdown or exhausted admission.
-fn join_branches(left: &(dyn Fn() + Sync), right: &mut dyn FnMut()) {
+fn join_branches(left: &mut dyn RunBranch, right: &mut dyn RunBranch) {
+    // The left branch is reachable from the scheduler lane and, after a
+    // refused scope, from the caller, so it sits behind one lock. The lane and
+    // the fallback never overlap: the fallback runs only after the scope
+    // returned, and the scope waits for every job it admitted.
+    let left = Mutex::new(left);
+    let run_left = || {
+        left.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .run();
+    };
+    let run_left = &run_left;
+
     let scope_result = global().scope::<SyncTask, _>(|scope| {
-        scope.spawn(move |_| left())?;
+        scope.spawn(move |_| run_left())?;
         // Flush before consuming the caller branch so the two branches overlap
         // whenever scheduler admission succeeds. A refused job is run inline
         // by the scope, preserving the every-job-runs contract under pressure.
         scope.flush()?;
-        right();
+        right.run();
         Ok(())
     });
 
@@ -88,12 +135,22 @@ fn join_branches(left: &(dyn Fn() + Sync), right: &mut dyn FnMut()) {
         match error {
             moirai_core::ExecutorError::ShuttingDown
             | moirai_core::ExecutorError::ResourceExhausted(_) => {
-                left();
-                right();
+                run_left();
+                right.run();
             }
             error => panic!("moirai global executor: parallel iterator drive: {error}"),
         }
     }
+}
+
+/// Split an owned vector source into its logical halves.
+///
+/// Generic over the element type only, so every pipeline over the same
+/// element type shares one copy of the split.
+fn split_vec_halves<T>(mut data: Vec<T>) -> (Vec<T>, Vec<T>) {
+    let mid = data.len() / 2;
+    let right_data = data.split_off(mid);
+    (data, right_data)
 }
 
 fn move_vec_items_into<T>(source: Vec<T>, target: &mut Vec<T>) {
@@ -166,11 +223,7 @@ impl<T: Send + Sync + 'static> ParallelIterator for VecParIter<T> {
         // measured worse than the copy it replaced. Splitting therefore still
         // copies, but only down to the threshold, so copy traffic is
         // proportional to `log(len / threshold)` levels rather than `log(len)`.
-        let mut data = self.data;
-        let mid = data.len() / 2;
-        let right_data = data.split_off(mid);
-        let left_data = std::mem::take(&mut data);
-
+        let (left_data, right_data) = split_vec_halves(self.data);
         let (left_consumer, right_consumer) = consumer.split_at(left_data.len());
 
         drive_split(
