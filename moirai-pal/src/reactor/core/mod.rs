@@ -10,4 +10,5 @@ mod waiters;
 
 pub use types::{FdInfo, FdKey, IoReactor};
 pub(crate) use types::RegisteredFd;
+#[cfg(any(unix, windows))]
 pub(crate) use waiters::WaiterSet;
