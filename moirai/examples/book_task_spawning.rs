@@ -3,11 +3,13 @@
 //! [`Moirai`] is a hybrid async+parallel runtime built on a work-stealing
 //! scheduler.  This example creates a runtime, spawns independent compute
 //! tasks, and demonstrates that results arrive in any order because the
-//! work-stealing scheduler assigns tasks to idle workers dynamically.
+//! work-stealing scheduler assigns tasks to idle workers dynamically.  It then
+//! awaits a handle from async code and cancels a parked async task.
 
 extern crate moirai;
 
-use moirai::{Moirai, Priority};
+use moirai::prelude::TaskManager;
+use moirai::{Moirai, Priority, TaskError};
 
 fn main() {
     let runtime = Moirai::new().expect("failed to create Moirai runtime");
@@ -40,6 +42,26 @@ fn main() {
     println!("high={h}, low={l}");
     assert_eq!(h, 1);
     assert_eq!(l, 0);
+
+    // A `TaskHandle` is also a future.  Awaiting it yields the same
+    // `Option<Result<T, TaskError>>` that `join` returns; inside an async
+    // task it suspends the parent instead of blocking its worker.
+    let awaited = runtime.block_on(async {
+        let child = runtime.spawn_async(async { 6_u64 * 7 });
+        child.await
+    });
+    println!("awaited child   = {awaited:?}");
+    assert_eq!(awaited, Some(Ok(42)));
+
+    // Dropping a handle does not cancel its task; cancel by id instead.  A
+    // parked async task is dropped at its next poll boundary.
+    let parked = runtime.spawn_async(core::future::pending::<u64>());
+    runtime
+        .cancel_task(parked.id())
+        .expect("task id is known to the runtime");
+    let cancelled = parked.join();
+    println!("cancelled task  = {cancelled:?}");
+    assert_eq!(cancelled, Some(Err(TaskError::Cancelled)));
 
     println!("all task-spawning assertions passed");
 }

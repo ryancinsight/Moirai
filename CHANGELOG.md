@@ -230,6 +230,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Docs: the book's task-handle, async-task, and runtime chapters, the task
+  spawning example, the `moirai-runtime` README, and the task-results migration
+  guide describe the current contracts: awaiting a `TaskHandle` yields the same
+  `Option<Result<T, TaskError>>` as `join`, cancellation goes through
+  `TaskManager::cancel_task`, deadline waits end only the wait, and shutdown
+  cancels parked async tasks. Examples that named a nonexistent
+  `TaskHandle::cancel`, `TaskError::RuntimeShutdown`, `TaskStatus::Pending`, or
+  `then`/`inspect` combinators on `TaskExt` are removed, and the book snippets
+  now compile under `mdbook test`.
 - `moirai-executor` (performance): handle-bearing `spawn_async` and its
   completion no longer take a process-wide lock. The executor retained each
   live async task in one `Mutex<HashMap<u64, Waker>>` (SipHash, never shrunk,
