@@ -40,6 +40,17 @@ use super::super::worker::{
     indexed_chunk_bounds, indexed_chunk_count, inline_map_reduce, map_reduce_range,
 };
 
+/// What an indexed fan-out does when the scheduler is shutting down before any
+/// item ran.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OnShutdown {
+    /// Report [`ExecutorError::ShuttingDown`], so the caller can decide; nothing
+    /// ran, so the caller may re-run the work itself.
+    Report,
+    /// Run the whole index domain on the calling lane and report its outcome.
+    RunInline,
+}
+
 /// Whether a refused chunk admission is recovered by running the chunk on the
 /// submitting lane.
 ///
@@ -47,11 +58,12 @@ use super::super::worker::{
 /// after an earlier chunk was admitted: that chunk may already have run, so
 /// reporting `ShuttingDown` would tell the caller nothing ran and invite a full
 /// re-run that applies the item closure twice. Refusal of the first chunk
-/// leaves nothing admitted, and `ShuttingDown` is then accurate.
-fn refusal_runs_inline(error: &ExecutorError, chunk_index: usize) -> bool {
+/// leaves nothing admitted, and `ShuttingDown` is then accurate, unless the
+/// caller asked for the work to run inline instead.
+fn refusal_runs_inline(error: &ExecutorError, chunk_index: usize, on_shutdown: OnShutdown) -> bool {
     match error {
         ExecutorError::ResourceExhausted(_) => true,
-        ExecutorError::ShuttingDown => chunk_index > 1,
+        ExecutorError::ShuttingDown => chunk_index > 1 || on_shutdown == OnShutdown::RunInline,
         _ => false,
     }
 }
@@ -83,7 +95,54 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         C: WorkClass,
         F: Fn(usize) + Send + Sync,
     {
-        if self.inner.shutdown.load(Ordering::Acquire) {
+        self.for_each_indexed_with::<C, F>(priority, locality_hint, count, task, OnShutdown::Report)
+    }
+
+    /// [`for_each_indexed`](Self::for_each_indexed), except that a scheduler
+    /// that is shutting down runs the work on the calling lane instead of
+    /// reporting [`ExecutorError::ShuttingDown`].
+    ///
+    /// This is the form for synchronous callers that need the work done either
+    /// way: refusal is only possible before any item ran, so running the whole
+    /// domain here visits every index exactly once.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExecutorError::SpawnFailed`] when `task` panicked on any lane.
+    pub fn for_each_indexed_or_inline<C, F>(
+        &self,
+        priority: Priority,
+        locality_hint: Option<usize>,
+        count: usize,
+        task: F,
+    ) -> ExecutorResult<()>
+    where
+        C: WorkClass,
+        F: Fn(usize) + Send + Sync,
+    {
+        self.for_each_indexed_with::<C, F>(
+            priority,
+            locality_hint,
+            count,
+            task,
+            OnShutdown::RunInline,
+        )
+    }
+
+    fn for_each_indexed_with<C, F>(
+        &self,
+        priority: Priority,
+        locality_hint: Option<usize>,
+        count: usize,
+        task: F,
+        on_shutdown: OnShutdown,
+    ) -> ExecutorResult<()>
+    where
+        C: WorkClass,
+        F: Fn(usize) + Send + Sync,
+    {
+        let shutting_down = self.inner.shutdown.load(Ordering::Acquire);
+        if shutting_down && on_shutdown == OnShutdown::Report {
             return Err(ExecutorError::ShuttingDown);
         }
 
@@ -94,7 +153,8 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         // A worker already contributes one lane of outer parallelism. Flatten
         // nested indexed regions on that lane: recursively stealing unrelated
         // outer jobs grows the worker stack with every nested tensor reduction.
-        if get_current_worker_id().is_some() || is_in_indexed_region() {
+        // A shutting-down scheduler that was asked to run inline does the same.
+        if shutting_down || get_current_worker_id().is_some() || is_in_indexed_region() {
             return execute_catching_panic(|| {
                 for index in 0..count {
                     task(index);
@@ -140,7 +200,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
                 // Admission dropped the refused job unrun; the branches below
                 // answer that refusal, so it is not a lost job.
                 state.forgive_refused_job();
-                if refusal_runs_inline(&error, chunk_index) {
+                if refusal_runs_inline(&error, chunk_index, on_shutdown) {
                     // The scheduler dropped the refused job, which fired the
                     // completion token (scope counter correct). Run the work
                     // inline so every item is visited exactly once.
@@ -205,7 +265,73 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         Map: Fn(usize) -> T + Send + Sync,
         Reduce: Fn(T, T) -> T + Send + Sync,
     {
-        if self.inner.shutdown.load(Ordering::Acquire) {
+        self.map_reduce_indexed_with::<C, T, Map, Reduce>(
+            priority,
+            locality_hint,
+            count,
+            identity,
+            map,
+            reduce,
+            OnShutdown::Report,
+        )
+    }
+
+    /// [`map_reduce_indexed`](Self::map_reduce_indexed), except that a
+    /// scheduler that is shutting down runs the reduction on the calling lane
+    /// instead of reporting [`ExecutorError::ShuttingDown`].
+    ///
+    /// The caller keeps no copy of `identity`, `map` or `reduce` for a
+    /// fallback of its own, since the scheduler finishes the work either way.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExecutorError::SpawnFailed`] when `map` or `reduce` panicked
+    /// on any lane.
+    pub fn map_reduce_indexed_or_inline<C, T, Map, Reduce>(
+        &self,
+        priority: Priority,
+        locality_hint: Option<usize>,
+        count: usize,
+        identity: T,
+        map: Map,
+        reduce: Reduce,
+    ) -> ExecutorResult<T>
+    where
+        C: WorkClass,
+        T: Send + Clone,
+        Map: Fn(usize) -> T + Send + Sync,
+        Reduce: Fn(T, T) -> T + Send + Sync,
+    {
+        self.map_reduce_indexed_with::<C, T, Map, Reduce>(
+            priority,
+            locality_hint,
+            count,
+            identity,
+            map,
+            reduce,
+            OnShutdown::RunInline,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn map_reduce_indexed_with<C, T, Map, Reduce>(
+        &self,
+        priority: Priority,
+        locality_hint: Option<usize>,
+        count: usize,
+        identity: T,
+        map: Map,
+        reduce: Reduce,
+        on_shutdown: OnShutdown,
+    ) -> ExecutorResult<T>
+    where
+        C: WorkClass,
+        T: Send + Clone,
+        Map: Fn(usize) -> T + Send + Sync,
+        Reduce: Fn(T, T) -> T + Send + Sync,
+    {
+        let shutting_down = self.inner.shutdown.load(Ordering::Acquire);
+        if shutting_down && on_shutdown == OnShutdown::Report {
             return Err(ExecutorError::ShuttingDown);
         }
 
@@ -213,7 +339,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             return Ok(identity);
         }
 
-        if get_current_worker_id().is_some() || is_in_indexed_region() {
+        if shutting_down || get_current_worker_id().is_some() || is_in_indexed_region() {
             return inline_map_reduce(count, identity, map, reduce);
         }
 
@@ -262,7 +388,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
                 // Admission dropped the refused job unrun; the branches below
                 // answer that refusal, so it is not a lost job.
                 state.forgive_refused_job();
-                if refusal_runs_inline(&error, chunk_index) {
+                if refusal_runs_inline(&error, chunk_index, on_shutdown) {
                     // The scheduler dropped the refused job, which fired the
                     // completion token (scope counter correct). Run the
                     // reduction inline and write the result slot so the final

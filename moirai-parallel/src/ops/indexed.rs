@@ -169,7 +169,7 @@ where
         (0..len).for_each(f);
         return Ok(());
     }
-    indexed(len, &f)
+    indexed(len, f)
 }
 
 /// Map-reduce over `data`, scheduled by policy `P`.
@@ -205,7 +205,7 @@ where
     let map = &map;
     // The executor folds each worker chunk locally (seeded by `identity`) then
     // combines chunk results, so `map` is per-element and `reduce` per-pair.
-    map_reduce(n, identity, move |i| map(&data[i]), &reduce)
+    map_reduce(n, identity, move |i| map(&data[i]), reduce)
 }
 
 /// Parallel fold-reduce over the index domain `0..len`, scheduled by policy `P`.
@@ -303,7 +303,7 @@ where
         }
         return Ok(acc);
     }
-    map_reduce(len, identity, &map, &reduce)
+    map_reduce(len, identity, map, reduce)
 }
 
 #[cfg(test)]

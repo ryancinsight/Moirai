@@ -79,19 +79,15 @@ fn base_adapters_expose_components_without_dead_fields() {
 }
 
 #[test]
-fn sequential_fallback_only_on_pre_execution_shutdown() {
-    use moirai_core::error::ExecutorError;
-    assert!(!sequential_fallback_permitted(&Ok(())));
-    assert!(sequential_fallback_permitted(&Err(
-        ExecutorError::ShuttingDown
-    )));
+fn completed_fan_out_passes() {
+    fan_out_completed(Ok(()));
 }
 
 #[test]
 #[should_panic(expected = "partial execution")]
-fn sequential_fallback_rejects_partial_execution_errors() {
+fn fan_out_completed_rejects_partial_execution_errors() {
     use moirai_core::error::ExecutorError;
-    let _ = sequential_fallback_permitted(&Err(ExecutorError::SpawnFailed(
+    fan_out_completed(Err(ExecutorError::SpawnFailed(
         moirai_core::error::TaskError::Panicked,
     )));
 }

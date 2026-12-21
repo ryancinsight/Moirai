@@ -469,3 +469,26 @@ fn refused_scoped_job_is_forgiven_and_an_admitted_drop_is_not() {
         Err(ExecutorError::SpawnFailed(TaskError::Cancelled))
     );
 }
+
+// A scheduler that starts shutting down after the body ran must still run the
+// body's jobs: the body cannot be repeated, so reporting `ShuttingDown` would
+// leave the scope half done (#914).
+#[test]
+fn scope_runs_jobs_refused_by_a_shutdown_during_the_body() {
+    let scheduler = ThreadScheduler::new(2, "test-scope-shutdown").unwrap();
+    let ran = AtomicUsize::new(0);
+
+    scheduler
+        .scope::<SyncTask, _>(Priority::Normal, None, |scope| {
+            for _ in 0..16 {
+                scope.spawn(|_| {
+                    ran.fetch_add(1, Ordering::Relaxed);
+                })?;
+            }
+            scheduler.shutdown();
+            Ok(())
+        })
+        .expect("jobs refused at flush run on the caller");
+
+    assert_eq!(ran.load(Ordering::Relaxed), 16);
+}

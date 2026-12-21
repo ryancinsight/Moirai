@@ -215,6 +215,29 @@ impl<S: WorkScheduler> HybridExecutor<S> {
             .for_each_indexed::<C, _>(Priority::Normal, None, count, task)
     }
 
+    /// [`for_each_indexed`](Self::for_each_indexed), except that an executor
+    /// that is shutting down runs the work on the calling thread instead of
+    /// returning [`ExecutorError::ShuttingDown`](moirai_core::error::ExecutorError::ShuttingDown).
+    ///
+    /// Refusal only happens before any item ran, so the inline run visits each
+    /// index exactly once.
+    ///
+    /// # Errors
+    ///
+    /// Returns an executor error if any chunk panics.
+    pub fn for_each_indexed_or_inline<'scope, C, F>(
+        &'scope self,
+        count: usize,
+        task: F,
+    ) -> ExecutorResult<()>
+    where
+        C: WorkClass,
+        F: Fn(usize) + Send + Sync + 'scope,
+    {
+        self.scheduler
+            .for_each_indexed_or_inline::<C, _>(Priority::Normal, None, count, task)
+    }
+
     /// Run indexed map/reduce in worker-sized chunks on the unified scheduler.
     pub fn map_reduce_indexed<'scope, C, T, Map, Reduce>(
         &'scope self,
@@ -230,6 +253,37 @@ impl<S: WorkScheduler> HybridExecutor<S> {
         Reduce: Fn(T, T) -> T + Send + Sync + 'scope,
     {
         self.scheduler.map_reduce_indexed::<C, _, _, _>(
+            Priority::Normal,
+            None,
+            count,
+            identity,
+            map,
+            reduce,
+        )
+    }
+
+    /// [`map_reduce_indexed`](Self::map_reduce_indexed), except that an
+    /// executor that is shutting down runs the reduction on the calling thread
+    /// instead of returning
+    /// [`ExecutorError::ShuttingDown`](moirai_core::error::ExecutorError::ShuttingDown).
+    ///
+    /// # Errors
+    ///
+    /// Returns an executor error if any chunk panics.
+    pub fn map_reduce_indexed_or_inline<'scope, C, T, Map, Reduce>(
+        &'scope self,
+        count: usize,
+        identity: T,
+        map: Map,
+        reduce: Reduce,
+    ) -> ExecutorResult<T>
+    where
+        C: WorkClass,
+        T: Send + Clone + 'scope,
+        Map: Fn(usize) -> T + Send + Sync + 'scope,
+        Reduce: Fn(T, T) -> T + Send + Sync + 'scope,
+    {
+        self.scheduler.map_reduce_indexed_or_inline::<C, _, _, _>(
             Priority::Normal,
             None,
             count,

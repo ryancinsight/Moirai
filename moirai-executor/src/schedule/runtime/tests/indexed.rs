@@ -371,3 +371,66 @@ fn indexed_fan_out_refused_by_shutdown_after_admission_visits_each_item_once() {
         }
     }
 }
+
+#[test]
+fn indexed_fan_out_reports_shutdown_or_runs_inline_on_request() {
+    let scheduler = ThreadScheduler::new(2, "test-indexed-shutdown").unwrap();
+    scheduler.shutdown();
+
+    assert_eq!(
+        scheduler.for_each_indexed::<SyncTask, _>(Priority::Normal, None, 8, |_| {}),
+        Err(ExecutorError::ShuttingDown),
+        "the reporting form keeps its contract"
+    );
+
+    let visits: Vec<AtomicUsize> = (0..1_000).map(|_| AtomicUsize::new(0)).collect();
+    scheduler
+        .for_each_indexed_or_inline::<SyncTask, _>(Priority::Normal, None, visits.len(), |index| {
+            visits[index].fetch_add(1, Ordering::Relaxed);
+        })
+        .unwrap();
+    assert!(visits.iter().all(|seen| seen.load(Ordering::Relaxed) == 1));
+
+    let panicked =
+        scheduler.for_each_indexed_or_inline::<SyncTask, _>(Priority::Normal, None, 8, |index| {
+            assert_ne!(index, 3, "chunk failed")
+        });
+    assert_eq!(
+        panicked,
+        Err(ExecutorError::SpawnFailed(
+            moirai_core::error::TaskError::Panicked
+        ))
+    );
+}
+
+#[test]
+fn indexed_map_reduce_runs_inline_on_request_after_shutdown() {
+    let scheduler = ThreadScheduler::new(2, "test-indexed-reduce-shutdown").unwrap();
+    scheduler.shutdown();
+
+    assert_eq!(
+        scheduler.map_reduce_indexed::<SyncTask, _, _, _>(
+            Priority::Normal,
+            None,
+            32,
+            0usize,
+            |index| index + 1,
+            usize::wrapping_add,
+        ),
+        Err(ExecutorError::ShuttingDown)
+    );
+    let joined = scheduler
+        .map_reduce_indexed_or_inline::<SyncTask, _, _, _>(
+            Priority::Normal,
+            None,
+            3,
+            String::from(">"),
+            |index| index.to_string(),
+            |mut left, right| {
+                left.push_str(&right);
+                left
+            },
+        )
+        .unwrap();
+    assert_eq!(joined, ">012");
+}

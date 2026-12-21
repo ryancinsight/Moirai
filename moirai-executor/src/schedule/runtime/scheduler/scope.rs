@@ -147,9 +147,9 @@ where
             .get()
             .is_some_and(super::super::blocking::BlockingLane::is_current_worker)
         {
-            if self.scheduler.inner.shutdown.load(Ordering::Acquire) {
-                return Err(ExecutorError::ShuttingDown);
-            }
+            // This lane runs the job itself, so shutdown has nothing to refuse:
+            // the scope body already ran, and the job must run before the
+            // scope returns.
             let _ = job.execute(self.scheduler.caller_lane_id());
             return Ok(());
         }
@@ -189,8 +189,12 @@ where
     /// `for_each_indexed` already makes with a rejected chunk, counted by the
     /// same `admission_caller_runs` surface.
     ///
-    /// Shutdown is not backpressure and is not absorbed: a scheduler that is
-    /// going away refuses the work, and the error reaches the caller.
+    /// Shutdown is handled the same way. `ThreadScheduler::scope` refuses a
+    /// draining scheduler before the body runs, so a refusal here comes after
+    /// the body has registered its jobs and some may already have run.
+    /// Reporting `ShuttingDown` then would leave the scope half done with no
+    /// safe way to retry, so the job runs on this lane and the scope still
+    /// completes every job exactly once (#914).
     fn run_if_refused(
         &self,
         admitted: ExecutorResult<()>,
@@ -198,7 +202,7 @@ where
     ) -> ExecutorResult<()> {
         match (admitted, refused) {
             (Ok(()), _) => Ok(()),
-            (Err(ExecutorError::ResourceExhausted(_)), Some(job)) => {
+            (Err(ExecutorError::ResourceExhausted(_) | ExecutorError::ShuttingDown), Some(job)) => {
                 self.scheduler.record_admission_caller_run();
                 // `execute` contains its own unwind boundary, so a panicking
                 // job marks its completion token failed exactly as it would on

@@ -18,10 +18,11 @@ fn iter_ops_parallel_iter_uses_scoped_borrowed_chunks() {
         "should_execute_scoped",
         "chunk_size > DEFAULT_RING_BUFFER_CAPACITY",
         // The fan-out lends borrowed chunks to scheduler lanes and joins before
-        // returning; the fallback re-runs the same closure on the caller. Both
-        // are what keep the closure non-`'static`, so both are the marker.
-        "for_each_indexed",
-        "sequential_fallback_permitted",
+        // returning, running on the caller when the executor is shutting down.
+        // That join is what keeps the closure non-`'static`, so it is the
+        // marker.
+        "for_each_indexed_or_inline",
+        "fan_out_completed",
         ".chunks(chunk_size)",
         "F: Fn(&T) -> U + Send + Sync",
         "parallel_iter_map_borrows_data_without_static_closure",

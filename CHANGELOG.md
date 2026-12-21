@@ -50,6 +50,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **#914** `moirai-executor`: `for_each_indexed_or_inline` and
+  `map_reduce_indexed_or_inline` on `ThreadScheduler`, `HybridExecutor`, the
+  `DataParallel` seam (provided methods) and the `moirai` runtime. They run the
+  work on the calling thread when the scheduler is shutting down instead of
+  returning `ShuttingDown`, so a synchronous caller needs no fallback of its
+  own. `moirai-parallel`, the `moirai-iter` parallel paths and the Melinoe
+  driver use them, which removes their per-site fallbacks and the identity
+  clone `moirai-parallel` kept for one.
 - `moirai-parallel`: fallible `try_` forms of the element-wise, reduction,
   collect and scope operators (`try_for_each_with`, `try_for_each_mut_with`,
   `try_enumerate_with`, `try_enumerate_mut_with`, `try_for_each_index_with`,
@@ -61,6 +69,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **#914** `moirai-executor`: a scope whose scheduler starts shutting down
+  after the body ran now runs the refused jobs on the calling thread, as it
+  already did for a full admission queue. It used to drop them and report
+  `ShuttingDown` for a body that could not be repeated. The Melinoe parallel
+  driver no longer panics when it races executor shutdown.
 - `moirai-parallel`: every data-parallel operator, and `scope`, now runs its
   work on the calling thread when the global executor is shutting down, as
   `join_with` already did, instead of panicking through `expect`. The executor
