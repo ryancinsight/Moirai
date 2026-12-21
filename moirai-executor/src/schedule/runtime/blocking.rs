@@ -26,6 +26,9 @@ const PRIORITY_LEVELS: usize = 4;
 struct BlockingQueue {
     state: Mutex<BlockingQueueState>,
     wake: Condvar,
+    /// Signalled as each lane thread finishes starting; see
+    /// [`BlockingLane::start`].
+    started: Condvar,
     capacity: usize,
 }
 
@@ -33,6 +36,18 @@ struct BlockingQueueState {
     jobs: [VecDeque<ScheduledJob>; PRIORITY_LEVELS],
     length: usize,
     closed: bool,
+    /// Lane threads that have finished starting.
+    started_threads: usize,
+}
+
+/// Marks one lane thread as started when dropped; see
+/// [`BlockingLane::start`].
+struct StartedSignal<'a>(&'a BlockingQueue);
+
+impl Drop for StartedSignal<'_> {
+    fn drop(&mut self) {
+        self.0.mark_started();
+    }
 }
 
 impl BlockingQueue {
@@ -43,8 +58,10 @@ impl BlockingQueue {
                 jobs: std::array::from_fn(|_| VecDeque::with_capacity(per_priority_capacity)),
                 length: 0,
                 closed: false,
+                started_threads: 0,
             }),
             wake: Condvar::new(),
+            started: Condvar::new(),
             capacity,
         }
     }
@@ -96,6 +113,30 @@ impl BlockingQueue {
             }
             state = self
                 .wake
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    /// Record that one lane thread has finished starting.
+    fn mark_started(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.started_threads += 1;
+        self.started.notify_all();
+    }
+
+    /// Wait until `count` lane threads have finished starting.
+    fn wait_started(&self, count: usize) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while state.started_threads < count {
+            state = self
+                .started
                 .wait(state)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
@@ -160,8 +201,12 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize> BlockingLane<BLOCKING_QUEUE_CAPACITY>
             let inner = Arc::clone(&inner);
             let thread_name = format!("{thread_name_prefix}-blocking-{lane_id}");
             let handle = match thread::Builder::new().name(thread_name).spawn(move || {
+                // Signal through a guard, so a panic before the signal
+                // cannot leave `start` waiting forever.
+                let started = StartedSignal(&queue);
                 let _ = threads[lane_id].set(thread::current());
                 current_blocking_lane::set(lane_id);
+                drop(started);
                 while let Some(job) = queue.pop() {
                     let worker_id = inner.workers.len() + lane_id;
                     execute_blocking_job(&inner, worker_id, job);
@@ -177,6 +222,16 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize> BlockingLane<BLOCKING_QUEUE_CAPACITY>
             };
             handles.push(handle);
         }
+        // A spawned thread starts running only when the OS first schedules
+        // it, and that start-up allocates (the standard library copies the
+        // thread name for its stack-overflow handler) and sets the thread's
+        // locals. Without this wait, a lane that no job reached yet finishes
+        // starting at some arbitrary later point, inside whatever work runs
+        // then. Waiting here keeps the whole start-up in the first blocking
+        // submission, so later submissions pay only for their own jobs.
+        // Each thread signals before it touches the queue's jobs, so this
+        // wait depends on nothing but the OS starting the threads.
+        self.queue.wait_started(handles.len());
         Ok(())
     }
 
@@ -209,6 +264,16 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize> BlockingLane<BLOCKING_QUEUE_CAPACITY>
     pub(super) fn join(&self) {
         let mut handles = std::mem::take(&mut *lock_mutex(&self.handles));
         join_other_threads(&mut handles);
+    }
+
+    /// Lane threads that have registered themselves, that is, finished
+    /// starting.
+    #[cfg(test)]
+    pub(super) fn registered_threads(&self) -> usize {
+        self.threads
+            .iter()
+            .filter(|thread| thread.get().is_some())
+            .count()
     }
 
     pub(super) fn is_current_worker(&self) -> bool {

@@ -284,6 +284,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   map, filter and reduce stay within their run ranges. Panic propagation is
   unchanged and now has tests for the chunked filter and reduce, the per-chunk
   reduce, the split drive and a panicking async batch.
+- `moirai-iter`: the rest of the parallel iterator's split drive and of the
+  context chunking is generated once per item or result type instead of once
+  per pipeline or type pair. Each split half is a claim-once branch behind one
+  `dyn` call, so the lock that lets the shutdown fallback reclaim the left
+  half now lives in the non-generic join, and the owned vector split is keyed
+  by the element type. `ParallelContext` and `AsyncContext` share one chunk
+  runner keyed by the item type and one set of result slots keyed by the
+  result type; `AsyncContext`'s blocking-lane batches drop their per-batch
+  `Mutex`. `ParallelIter::reduce` clones the identity on each lane and finds
+  its chunk by index, so it no longer builds an identity vector or a chunk
+  list: n clones and two allocations fewer per call. A panicking identity
+  `Clone` now surfaces as the fan-out's partial-execution panic, as a
+  panicking reducer already did. A release probe binary with 43 parallel
+  iterator pipelines over four item types and ranges, nine `ParallelContext`
+  and six `AsyncContext` calls, and seven `ParallelIter` map and reduce calls
+  drops from 113,616 to 84,054 LLVM lines (130,541 to 91,259 in debug) and
+  from 958,295 to 890,171 bytes of text; `moirai-iter`'s own library goes
+  from 19,318 to 19,433. The split drive of a map-and-reduce pipeline goes from 696 to 322
+  lines, the probe's `Mutex` code from 10,955 to 210, an `AsyncContext` type
+  pair from about 500 lines to a 10-line wrapper over shared helpers, and a
+  `ParallelIter::reduce` item type from 269 to 182. Allocation counts do not
+  increase, and new allocation-ceiling tests pin the split drive, both
+  contexts and `ParallelIter::reduce`. On a 4-core Linux host, four
+  interleaved rounds of the `parallel_iterator_regression`,
+  `execution_context_comparison` and `iter_ops_parallel_comparison` Moirai
+  rows move by a median of +0.6%, with every row inside run-to-run noise
+  (rows whose code did not change move by up to 7%). Paired 100,000-item runs
+  of the contexts (40 rounds) move by +0.7% to +2.1%, and split drives at
+  2,048 items (30 rounds) by +2.0% to +4.2%, with the new build faster in 12
+  to 19 of the rounds, so neither direction is significant. Order and
+  early-exit behaviour are unchanged; panic propagation is unchanged except
+  for the identity-`Clone` panic noted above.
 - `moirai-iter` (performance, #909): the lazy `AsyncIterator` (#908) closes
   its ready-pipeline gap. A user future that is ready on its first poll is
   written, polled and dropped in place without the adapter marking a slot in
