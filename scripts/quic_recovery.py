@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import threading
 import time
 
@@ -76,6 +77,30 @@ def failure_record(error):
         value = getattr(error, field, None)
         result[field] = value.decode(errors="replace") if isinstance(value, bytes) else value
     return result
+
+
+def last_progress(trace):
+    """The last verified-progress line's elapsed seconds and message count."""
+    for line in reversed((trace or "").splitlines()):
+        if "verified progress and recovery snapshot" not in line:
+            continue
+        elapsed = re.search(r"\bexchange_elapsed_ns=(\d+)", line)
+        messages = re.search(r"\bcompleted_messages=(\d+)", line)
+        if elapsed and messages:
+            return int(elapsed[1]) / 1e9, int(messages[1])
+    return None
+
+
+def flow_summary(flow):
+    """One console clause per flow, so a CI log shows why a pair failed."""
+    head = f"{flow['policy']}/{flow['pair_deadline_seconds']}s"
+    if "error" not in flow:
+        return f"{head} ok in {flow['reports']['client']['exchange_ns'] / 1e9:.1f}s"
+    error = flow["error"].splitlines()[0][:160] if flow["error"] else "error"
+    reached = last_progress(flow.get("stderr"))
+    if reached is None:
+        return f"{head} failed with no verified progress: {error}"
+    return f"{head} failed after {reached[0]:.1f}s at {reached[1]} messages: {error}"
 
 
 def record_pair(binary, network, profile, streams, size, policy, *, competing=False, **options):
@@ -203,8 +228,10 @@ def main():
                 report["runs"].append(record)
                 save()
                 failed = "error" in record or any("error" in flow for flow in record.get("flows", []))
+                summary = "; ".join(flow_summary(flow) for flow in record.get("flows", [record]))
                 print(arguments.suite, record["profile"]["name"], record.get("policy", "competing"),
-                      record["streams"], record["bytes"], "failed" if failed else "verified", flush=True)
+                      record["streams"], record["bytes"], "failed" if failed else "verified",
+                      f"[{summary}]", flush=True)
             expected = 108 if arguments.suite == "matrix" else 10
             if len(report["runs"]) != expected:
                 raise RuntimeError("experiment inventory is incomplete")

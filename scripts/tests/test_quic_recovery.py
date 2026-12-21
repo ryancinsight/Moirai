@@ -11,7 +11,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from quic_profiles import (FRAME_BYTES, LOSS_LIMITED_CASE, LOSS_LIMITED_DEADLINE_SECONDS, MESSAGES,
                            PROFILES, REPETITIONS, STREAMS, verify)
-from quic_recovery import COMPETITORS, POLICIES, competitors, matrix_cases
+from quic_recovery import COMPETITORS, POLICIES, competitors, flow_summary, matrix_cases
 from quic_recovery_audit import (ARCHIVED_POLICIES, audit, audit_default, check_flow,
                                  derive_loss_limited_deadlines, fraction, progress,
                                  projected_completion_seconds, queue_evidence, sampled_fairness)
@@ -195,6 +195,25 @@ class RecoveryContract(unittest.TestCase):
                     with self.subTest(role=role, field=field), self.assertRaises(AssertionError):
                         verify(corrupted, responder, run['streams'], run['bytes'])
 
+
+
+class ConsoleSummaries(unittest.TestCase):
+    def test_flow_summaries_name_policy_deadline_and_outcome(self):
+        ok = {"policy": "bbr", "pair_deadline_seconds": 60,
+              "reports": {"client": {"exchange_ns": 14_250_000_000}}}
+        self.assertEqual(flow_summary(ok), "bbr/60s ok in 14.2s")
+        trace = "\n".join([
+            "x verified progress and recovery snapshot exchange_elapsed_ns=30000000000 completed_messages=700",
+            "x verified progress and recovery snapshot exchange_elapsed_ns=104500000000 completed_messages=1900",
+            "unrelated line"])
+        late = {"policy": "cubic", "pair_deadline_seconds": 140,
+                "error": "TimeoutError: pair exceeded its deadline\ndetail", "stderr": trace}
+        self.assertEqual(flow_summary(late),
+                         "cubic/140s failed after 104.5s at 1900 messages: TimeoutError: pair exceeded its deadline")
+        early = {"policy": "newreno", "pair_deadline_seconds": 185,
+                 "error": "RuntimeError: handshake", "stderr": None}
+        self.assertEqual(flow_summary(early),
+                         "newreno/185s failed with no verified progress: RuntimeError: handshake")
 
 if __name__ == '__main__':
     unittest.main()
