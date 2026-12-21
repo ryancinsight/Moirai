@@ -67,11 +67,12 @@ fn public_handle_metrics_reuse_lifecycle_duration() {
 
     for required in [
         ".schedule::<BlockingTask, _>(Priority::Normal, None, move |worker_id|",
-        "record_task_completed(running.complete()",
-        "let execution_time = running.complete()",
-        "send_task_result(result, result_sender, metrics.get(), execution_time)",
-        "fn send_task_result<T>",
-        "record_task_completed(execution_time)",
+        "let completion = running.complete();",
+        "TaskEnd::Completed(result)",
+        "fn send_task_result<T>(",
+        "metrics.record_task_completed(completion.duration());",
+        "self.metrics.record_task_completed(execution_time);",
+        "TaskCompletion::duration",
     ] {
         assert!(
             source.contains(required),
@@ -94,8 +95,12 @@ fn public_handle_paths_retain_panic_containment() {
     for required in [
         "let result = catch_unwind(AssertUnwindSafe(func));",
         "self.spawn_result::<SyncTask, _>(priority, locality_hint, move || task.execute())",
-        "send_task_result(result, result_sender, metrics.get(), execution_time)",
-        "sender.send(Err(TaskError::Panicked));",
+        "cancel_task_result(func, Some(result_sender), metrics.get(), completion);",
+        "catch_unwind(AssertUnwindSafe(move || drop(func)))",
+        "(Err(TaskError::Panicked), Some(payload))",
+        "Some(sender) => sender.send(result),",
+        "fn notify_published(",
+        "fn complete_panicked(&self, poll_panic: PanicPayload)",
         "fn spawn_blocking_reports_panicked_result()",
         "assert_eq!(handle.join(), Some(Err(moirai_core::TaskError::Panicked)))",
     ] {

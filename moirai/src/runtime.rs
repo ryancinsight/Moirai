@@ -375,9 +375,11 @@ impl Moirai {
 
     /// Shutdown the runtime gracefully.
     ///
-    /// Drains queued and active tasks before shutting down the thread pools.
-    /// Calling this on the process-global handle returned by [`crate::global()`]
-    /// is a no-op so shared parallel helpers remain usable.
+    /// Cancels live async tasks at their poll boundaries, then drains queued
+    /// and active tasks before shutting down the thread pools. Running
+    /// synchronous and blocking closures finish first. Calling this on the
+    /// process-global handle returned by [`crate::global()`] is a no-op so
+    /// shared parallel helpers remain usable.
     pub fn shutdown(&self) {
         if crate::global::is_global_executor(&self.executor) {
             return;
@@ -387,8 +389,9 @@ impl Moirai {
 
     /// Shutdown the runtime, waiting up to `timeout` for drain completion.
     ///
-    /// Signals shutdown and waits up to `timeout` for queued and active tasks
-    /// to finish. Running tasks are **not** forcefully terminated; if the
+    /// Signals shutdown, cancels live async tasks at their poll boundaries,
+    /// and waits up to `timeout` for queued and active tasks to finish.
+    /// Running tasks are **not** forcefully terminated; if the
     /// timeout expires first, this method returns while draining continues in
     /// the background. Calling this on [`crate::global()`] is a no-op.
     pub fn shutdown_timeout(&self, timeout: Duration) {
@@ -463,4 +466,5 @@ impl Default for Moirai {
         Self::new().expect("Failed to create default Moirai runtime")
     }
 }
+mod manager;
 mod spawner;

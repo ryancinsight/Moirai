@@ -32,15 +32,17 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
     /// Contract: a queued task that has not started skips its body when a
     /// worker dequeues it — the task completes with `TaskError::Cancelled` and
     /// status `Cancelled`. A started async task spawned via `spawn_async` is
-    /// woken and observes the request before its next poll, dropping the future
-    /// and completing with `TaskError::Cancelled`. A started sync or blocking
+    /// woken by the executor, which retains it between polls, and observes the
+    /// request at its next poll boundary, dropping the future and completing
+    /// with `TaskError::Cancelled`; its event source need not wake it. A poll
+    /// already returning its value may complete instead. A started sync or blocking
     /// task is **not** preempted and runs to completion. Cancelling an
     /// already-completed task is a no-op `Ok(())`. An unknown task ID is an
     /// error.
     fn cancel_task(&self, id: TaskId) -> ExecutorResult<()> {
         match self.task_registry.request_cancel(id.0) {
             Some(CancelOutcome::Requested) => {
-                self.async_cancel_wakers.wake_and_remove(id.0);
+                self.async_tasks.wake(id.0);
                 Ok(())
             }
             Some(CancelOutcome::AlreadyCompleted) => Ok(()),

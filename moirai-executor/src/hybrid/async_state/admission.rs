@@ -78,9 +78,11 @@ where
     /// Propagates scheduler admission failure (queue saturation or shutdown)
     /// to the spawner. The failed `IDLE → QUEUED` claim is reverted first, so
     /// the returned state is clean: droppable, and retryable by a new spawn
-    /// attempt. Task wakers are minted only inside `poll`; a concurrent
-    /// one-shot `CancelWake` before first admission may observe `QUEUED`
-    /// (no-op) or revert-to-`IDLE` (driving cancellation via `schedule_wake`).
+    /// attempt. Besides the wakers minted inside `poll`, the executor's live
+    /// task table holds one before first admission; a concurrent shutdown or
+    /// cancellation wake through it may observe `QUEUED` (no-op) or the
+    /// reverted `IDLE`, which it only claims after publishing cancellation, so
+    /// the resulting poll completes the task cancelled without polling it.
     /// Woken-path rescheduling instead goes through [`Self::schedule_wake`],
     /// which never drops the wake on a full queue.
     #[inline]

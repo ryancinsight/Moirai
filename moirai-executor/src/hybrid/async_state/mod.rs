@@ -63,19 +63,34 @@
 //! would leave its waiters pending until the last waker clone drops.
 //! The spawn-time `schedule` instead propagates admission failure to the
 //! spawner (the spawn-backpressure contract) after reverting `QUEUED → IDLE`,
-//! which is race-free there because wakers are minted only inside `poll`.
+//! which is race-free there because only a published cancellation can wake
+//! the task before its first admission (see `schedule`).
+//!
+//! # Executor ownership (ADR 0084)
+//!
+//! A handle-bearing task is retained by the executor's live task table
+//! (`tasks::AsyncTasks`) from admission until settlement finishes; the task
+//! keeps only a weak link back. Cancellation publishes the registry flag and
+//! then wakes the task through that table, so the poll owner observes it at
+//! the next poll boundary and alone destroys the future. Shutdown closes the
+//! table, snapshots its entries, cancels and wakes each outside the lock, and
+//! only then drains the scheduler, so no event source has to wake a parked
+//! task for it to settle. Settlement drops the future under an unwind guard,
+//! publishes the result before running lifecycle waiters, destroys caught
+//! panic payloads, and removes the table entry last. Detached futures carry
+//! no handle and are not retained.
 
 mod admission;
-mod cancel;
 mod completion;
 mod future_state;
 mod inline_poll;
 mod lifecycle;
 mod phase;
 mod polling;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod waker;
 
-pub(crate) use cancel::{AsyncCancelWakers, CancelWake};
 pub(crate) use future_state::AsyncFutureState;
+pub(crate) use tasks::AsyncTasks;
