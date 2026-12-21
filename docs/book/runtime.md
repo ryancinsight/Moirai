@@ -5,12 +5,17 @@ task scheduling and parallel work-stealing into a single unified executor.
 
 ## Building the Runtime
 
-```rust,ignore
+```rust,edition2024
+# extern crate moirai;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 use moirai::Moirai;
 
 let runtime = Moirai::builder()
     .worker_threads(4)
     .build()?;
+# drop(runtime);
+# Ok(())
+# }
 ```
 
 `Moirai::builder()` returns a `MoiraiBuilder` that accepts:

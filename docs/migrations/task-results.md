@@ -56,9 +56,9 @@ removal on the cell, as `register` already requires. Nothing existing changes.
   `cancel_task(handle.id())`, `task_status`, `task_stats`, and `wait_for_task`
   work on the facade.
 - A task's result is published before its `wait_for_task` waiters wake, so a
-  woken waiter can collect it from the handle. A panic in a waiter or in the
-  future's destructor no longer replaces the result; a destructor panic reports
-  `TaskError::Panicked`.
+  woken waiter can collect it from the handle. A panic in a waiter no longer
+  replaces the result. A panic in the future's destructor is contained and
+  reports `TaskError::Panicked`, even after the future returned a value.
 
 ## Deadline waits (behavior change, 1.0.0-rc.2)
 

@@ -75,8 +75,10 @@ it.
 
 When a task settles, its result is published before anyone waiting on it is
 woken, so a `wait_for_task` waiter can always collect the result from the
-handle. A panic in the future's destructor or in a waiter is contained and does
-not replace the task's result.
+handle. A panic in a waiter is contained and does not replace the task's
+result. A panic in the future's destructor is contained too, but the handle
+then reports `TaskError::Panicked`, even for a future that had returned a
+value (ADR 0084).
 
 ## `TaskId` and `TaskContext`
 
