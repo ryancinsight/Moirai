@@ -62,3 +62,48 @@ pub struct ExecutorStats {
     /// Average task execution time.
     pub avg_execution_time: core::time::Duration,
 }
+
+#[cfg(feature = "metrics")]
+impl ExecutorStats {
+    /// Statistics from their three measurements.
+    ///
+    /// ```
+    /// use core::time::Duration;
+    /// use moirai_core::executor::ExecutorStats;
+    ///
+    /// let stats = ExecutorStats::new(10, 2, Duration::from_micros(5));
+    /// assert_eq!(stats.tasks_executed(), 10);
+    /// assert_eq!(stats.tasks_queued(), 2);
+    /// assert_eq!(stats.avg_execution_time(), Duration::from_micros(5));
+    /// ```
+    #[must_use]
+    pub const fn new(
+        tasks_executed: u64,
+        tasks_queued: usize,
+        avg_execution_time: core::time::Duration,
+    ) -> Self {
+        Self {
+            tasks_executed,
+            tasks_queued,
+            avg_execution_time,
+        }
+    }
+
+    /// Number of tasks executed.
+    #[must_use]
+    pub const fn tasks_executed(&self) -> u64 {
+        self.tasks_executed
+    }
+
+    /// Number of tasks in queue.
+    #[must_use]
+    pub const fn tasks_queued(&self) -> usize {
+        self.tasks_queued
+    }
+
+    /// Average task execution time.
+    #[must_use]
+    pub const fn avg_execution_time(&self) -> core::time::Duration {
+        self.avg_execution_time
+    }
+}

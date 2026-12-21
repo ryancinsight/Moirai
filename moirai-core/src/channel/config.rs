@@ -44,3 +44,87 @@ impl Default for ChannelConfig {
         }
     }
 }
+
+impl ChannelConfig {
+    /// Set the buffer capacity (rounded to a power of two by the channel).
+    ///
+    /// ```
+    /// use moirai_core::channel::ChannelConfig;
+    ///
+    /// let config = ChannelConfig::default()
+    ///     .with_capacity(256)
+    ///     .with_pooling(false)
+    ///     .with_max_pool_size(512)
+    ///     .with_batching(true)
+    ///     .with_batch_size(32);
+    ///
+    /// assert_eq!(config.capacity(), 256);
+    /// assert!(!config.pooling_enabled());
+    /// assert_eq!(config.max_pool_size(), 512);
+    /// assert!(config.batching_enabled());
+    /// assert_eq!(config.batch_size(), 32);
+    /// ```
+    #[must_use]
+    pub const fn with_capacity(mut self, capacity: usize) -> Self {
+        self.capacity = capacity;
+        self
+    }
+
+    /// Set whether the channel uses memory pooling for overflow.
+    #[must_use]
+    pub const fn with_pooling(mut self, enabled: bool) -> Self {
+        self.enable_pooling = enabled;
+        self
+    }
+
+    /// Set the maximum pool size for overflow handling.
+    #[must_use]
+    pub const fn with_max_pool_size(mut self, size: usize) -> Self {
+        self.max_pool_size = size;
+        self
+    }
+
+    /// Set whether batch operations are enabled.
+    #[must_use]
+    pub const fn with_batching(mut self, enabled: bool) -> Self {
+        self.enable_batching = enabled;
+        self
+    }
+
+    /// Set the batch size for bulk operations.
+    #[must_use]
+    pub const fn with_batch_size(mut self, size: usize) -> Self {
+        self.batch_size = size;
+        self
+    }
+
+    /// Buffer capacity requested for the channel.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Whether the channel uses memory pooling for overflow.
+    #[must_use]
+    pub const fn pooling_enabled(&self) -> bool {
+        self.enable_pooling
+    }
+
+    /// Maximum pool size for overflow handling.
+    #[must_use]
+    pub const fn max_pool_size(&self) -> usize {
+        self.max_pool_size
+    }
+
+    /// Whether batch operations are enabled.
+    #[must_use]
+    pub const fn batching_enabled(&self) -> bool {
+        self.enable_batching
+    }
+
+    /// Batch size for bulk operations.
+    #[must_use]
+    pub const fn batch_size(&self) -> usize {
+        self.batch_size
+    }
+}

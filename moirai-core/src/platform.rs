@@ -75,28 +75,69 @@ pub use std::fmt::{self, Debug, Display};
 pub use core::fmt::{self, Debug, Display};
 
 // Time abstraction for no-std environments
-/// Monotonic instant placeholder for `no_std` environments.
+/// Monotonic tick for `no_std` builds.
+///
+/// Without `std` there is no platform clock, so an `Instant` is a tick, not a
+/// point in wall-clock time. [`Instant::now`] returns the next value of one
+/// process-wide counter: successive calls are strictly ordered, but the
+/// difference between two of them counts calls, not nanoseconds.
+/// [`Instant::duration_since`] reports the tick difference as nanoseconds, so
+/// a duration between two `now()` ticks is an ordering, not a measurement.
+///
+/// To measure time, read a monotonic hardware or OS clock yourself and wrap
+/// its nanosecond reading with [`Instant::from_ticks`]. Durations between two
+/// such instants are then real. Do not mix the two sources: `now()`, and so
+/// [`Instant::elapsed`], keep counting calls.
+///
+/// With the `std` feature this type is [`std::time::Instant`].
 #[cfg(not(feature = "std"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Instant(u64);
 
 #[cfg(not(feature = "std"))]
 impl Instant {
-    /// Create a new instant representing "now"
+    /// The next tick of the process-wide counter.
+    ///
+    /// This counts calls; it does not read a clock. See the type docs.
     pub fn now() -> Self {
-        // In no-std, we can't get real time, so use a counter
-        // Monotonic counter for simulating Instant::now() in no-std environments
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         Instant(COUNTER.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// Get duration since another instant
+    /// An instant from a caller-supplied clock reading.
+    ///
+    /// Pass a monotonic reading in nanoseconds, such as a hardware timer
+    /// scaled to nanoseconds; durations between instants built this way are
+    /// then wall-clock durations.
+    ///
+    /// ```
+    /// use core::time::Duration;
+    /// use moirai_core::platform::Instant;
+    ///
+    /// let start = Instant::from_ticks(1_000);
+    /// let end = Instant::from_ticks(4_500);
+    /// assert_eq!(end.duration_since(start), Duration::from_nanos(3_500));
+    /// assert_eq!(end.ticks(), 4_500);
+    /// ```
+    #[must_use]
+    pub const fn from_ticks(ticks: u64) -> Self {
+        Instant(ticks)
+    }
+
+    /// The tick this instant holds: a counter value from [`Self::now`], or
+    /// the clock reading passed to [`Self::from_ticks`].
+    #[must_use]
+    pub const fn ticks(self) -> u64 {
+        self.0
+    }
+
+    /// Tick difference since `earlier`, as nanoseconds, saturating at zero.
     pub fn duration_since(&self, earlier: Instant) -> Duration {
         let nanos = self.0.saturating_sub(earlier.0);
         Duration::from_nanos(nanos)
     }
 
-    /// Get elapsed time since this instant
+    /// Ticks since this instant, measured against [`Self::now`].
     pub fn elapsed(&self) -> Duration {
         Instant::now().duration_since(*self)
     }
