@@ -262,3 +262,62 @@ fn multicast_membership_delivers_exact_datagrams_on_the_selected_interface() {
         });
     }
 }
+
+#[test]
+fn typed_buffer_sizes_round_trip_clear_and_reject_out_of_range() {
+    use moirai_core::bytes::{ByteSize, ByteSizeError, byte_size};
+
+    let buffers = UdpBufferConfig::default()
+        .with_receive_size(Some(byte_size(4096)))
+        .and_then(|buffers| buffers.with_send_size(Some(byte_size(8192))))
+        .expect("whole non-zero byte counts");
+    assert_eq!(buffers.receive(), NonZeroUsize::new(4096));
+    assert_eq!(buffers.send(), NonZeroUsize::new(8192));
+    assert_eq!(buffers.receive_size(), Ok(Some(byte_size(4096))));
+    assert_eq!(buffers.send_size(), Ok(Some(byte_size(8192))));
+
+    let cleared = buffers
+        .with_receive_size(None)
+        .and_then(|buffers| buffers.with_send_size(None))
+        .expect("clearing needs no conversion");
+    assert_eq!(cleared, UdpBufferConfig::default());
+
+    // One and a half bytes, and zero bytes, are not buffer requests.
+    let partial = ByteSize::from_base(byte_size(1).into_base() + 4);
+    for size in [partial, byte_size(0)] {
+        assert_eq!(
+            UdpBufferConfig::default()
+                .with_receive_size(Some(size))
+                .expect_err("not a buffer request")
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            UdpBufferConfig::default()
+                .with_send_size(Some(size))
+                .expect_err("not a buffer request")
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    let unbounded = UdpBufferConfig::default()
+        .with_receive(NonZeroUsize::MAX)
+        .with_send(NonZeroUsize::MAX);
+    let sizes = UdpBufferSizes {
+        receive: usize::MAX,
+        send: usize::MAX,
+    };
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(unbounded.receive_size(), Err(ByteSizeError::TooLarge));
+        assert_eq!(unbounded.send_size(), Err(ByteSizeError::TooLarge));
+        assert_eq!(sizes.receive_size(), Err(ByteSizeError::TooLarge));
+        assert_eq!(sizes.send_size(), Err(ByteSizeError::TooLarge));
+    }
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        assert!(unbounded.receive_size().is_ok() && unbounded.send_size().is_ok());
+        assert!(sizes.receive_size().is_ok() && sizes.send_size().is_ok());
+    }
+}

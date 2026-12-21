@@ -1,3 +1,5 @@
+use moirai_core::bytes::{ByteSize, ByteSizeError, try_byte_size};
+
 /// Statistics for file operations
 #[derive(Debug, Default, Clone)]
 pub struct FileStats {
@@ -32,6 +34,40 @@ impl FileStats {
     #[must_use]
     pub const fn bytes_written(&self) -> u64 {
         self.bytes_written
+    }
+
+    /// Total data read through stateful stream operations, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::FileStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = FileStats { bytes_read: 4096, ..FileStats::default() };
+    /// assert_eq!(stats.data_read(), Ok(byte_size(4096)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_read(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_read)
+    }
+
+    /// Total data written through this handle, as a typed size.
+    ///
+    /// ```
+    /// use moirai_async::FileStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = FileStats { bytes_written: 1024, ..FileStats::default() };
+    /// assert_eq!(stats.data_written(), Ok(byte_size(1024)));
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::TooLarge`] when the counter is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    pub fn data_written(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.bytes_written)
     }
 
     /// Count of completed stateful stream read calls.

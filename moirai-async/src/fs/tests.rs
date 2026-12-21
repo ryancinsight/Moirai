@@ -256,3 +256,16 @@ fn test_recursive_directory_values() {
         assert!(!root.exists());
     });
 }
+
+#[test]
+fn file_stats_typed_sizes_reject_counters_above_the_byte_budget() {
+    use moirai_core::bytes::{ByteSizeError, MAX_BYTES, byte_size};
+
+    let stats = FileStats {
+        bytes_read: MAX_BYTES + 1,
+        bytes_written: 2048,
+        ..FileStats::default()
+    };
+    assert_eq!(stats.data_read(), Err(ByteSizeError::TooLarge));
+    assert_eq!(stats.data_written(), Ok(byte_size(2048)));
+}

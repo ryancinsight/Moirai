@@ -73,6 +73,7 @@
 //! own view and closes its own descriptor regardless.
 
 use super::error::{IpcError, last_os_error};
+use crate::bytes::{ByteSize, byte_count};
 use core::slice;
 
 #[cfg(unix)]
@@ -465,6 +466,76 @@ impl SharedMemory {
         // SAFETY: as `as_slice`, and `&mut self` excludes any other in-process
         // borrow of the same mapping for the lifetime of the returned slice.
         unsafe { slice::from_raw_parts_mut(self.ptr, self.size) }
+    }
+}
+
+/// A typed segment size as the raw byte length the platform calls take.
+fn segment_length(size: ByteSize) -> Result<usize, IpcError> {
+    byte_count(size).map_err(|_| IpcError::InvalidArgument)
+}
+
+impl SharedMemory {
+    /// [`SharedMemory::create`] with a typed segment size.
+    ///
+    /// ```
+    /// # #[cfg(unix)] {
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_core::ipc::SharedMemory;
+    ///
+    /// let name = format!("/mdcs_{:x}", std::process::id());
+    /// let mut segment = SharedMemory::create_sized(&name, byte_size(4096)).expect("segment");
+    /// // SAFETY: no other handle to this fresh segment exists.
+    /// assert_eq!(unsafe { segment.as_mut_slice() }.len(), 4096);
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`IpcError::InvalidArgument`] when `size` is not a whole number
+    /// of bytes, does not fit in `usize`, or is zero, and otherwise the errors
+    /// of [`SharedMemory::create`].
+    pub fn create_sized(name: &str, size: ByteSize) -> Result<Self, IpcError> {
+        Self::create(name, segment_length(size)?)
+    }
+
+    /// [`SharedMemory::create_with_mode`] with a typed segment size.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_core::ipc::SharedMemory;
+    ///
+    /// let name = format!("/mdcm_{:x}", std::process::id());
+    /// let segment = SharedMemory::create_with_mode_sized(&name, byte_size(4096), 0o600);
+    /// assert!(segment.is_ok());
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`IpcError::InvalidArgument`] when `size` is not a whole number
+    /// of bytes, does not fit in `usize`, or is zero, and otherwise the errors
+    /// of [`SharedMemory::create_with_mode`].
+    #[cfg(unix)]
+    pub fn create_with_mode_sized(name: &str, size: ByteSize, mode: u32) -> Result<Self, IpcError> {
+        Self::create_with_mode(name, segment_length(size)?, mode)
+    }
+
+    /// [`SharedMemory::open`] with a typed segment size.
+    ///
+    /// ```
+    /// # #[cfg(unix)] {
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_core::ipc::SharedMemory;
+    ///
+    /// let name = format!("/mdos_{:x}", std::process::id());
+    /// let _creator = SharedMemory::create_sized(&name, byte_size(4096)).expect("segment");
+    /// assert!(SharedMemory::open_sized(&name, byte_size(4096)).is_ok());
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`IpcError::InvalidArgument`] when `size` is not a whole number
+    /// of bytes, does not fit in `usize`, or is zero, and otherwise the errors
+    /// of [`SharedMemory::open`].
+    pub fn open_sized(name: &str, size: ByteSize) -> Result<Self, IpcError> {
+        Self::open(name, segment_length(size)?)
     }
 }
 

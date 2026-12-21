@@ -16,6 +16,31 @@ pub trait SizeBounded {
     /// [`ShardedResourcePool::recycle`] snapshots this value once during
     /// admission and uses that snapshot until the resource is returned.
     fn size(&self) -> u64;
+
+    /// [`Self::size`] as a typed size.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_sync::SizeBounded;
+    ///
+    /// struct Buffer(Vec<u8>);
+    ///
+    /// impl SizeBounded for Buffer {
+    ///     fn size(&self) -> u64 {
+    ///         u64::try_from(self.0.len()).unwrap_or(u64::MAX)
+    ///     }
+    /// }
+    ///
+    /// assert_eq!(Buffer(vec![0; 256]).byte_size(), Ok(byte_size(256)));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ByteSizeError::TooLarge`] when [`Self::size`] is above
+    /// [`moirai_core::bytes::MAX_BYTES`].
+    fn byte_size(&self) -> Result<ByteSize, ByteSizeError> {
+        try_byte_size(self.size())
+    }
 }
 
 /// Helper to map an arbitrary size to its power-of-two bin index.
@@ -191,6 +216,35 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
             usize::try_from(hash % active_shards)
                 .expect("invariant: reduced shard index fits in usize")
         })
+    }
+
+    /// [`Self::take_at_least`] for a typed minimum size.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_sync::{ShardedResourcePool, SizeBounded};
+    ///
+    /// struct Buffer(Vec<u8>);
+    ///
+    /// impl SizeBounded for Buffer {
+    ///     fn size(&self) -> u64 {
+    ///         u64::try_from(self.0.capacity()).unwrap_or(u64::MAX)
+    ///     }
+    /// }
+    ///
+    /// let pool = ShardedResourcePool::with_byte_budget(4, byte_size(4096))?;
+    /// pool.recycle(Buffer(Vec::with_capacity(1024)));
+    /// let buffer = pool.take_at_least_size(byte_size(512))?.expect("a retained buffer");
+    /// assert!(buffer.0.capacity() >= 512);
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ByteSizeError::NotWholeBytes`] when `size` is not a whole
+    /// number of bytes; the pool is unchanged.
+    pub fn take_at_least_size(&self, size: ByteSize) -> Result<Option<T>, ByteSizeError> {
+        Ok(self.take_at_least(byte_count_u64(size)?))
     }
 
     /// Retrieve a resource of size >= `size` from the pool, or return `None`.

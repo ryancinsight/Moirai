@@ -71,3 +71,65 @@ fn concurrent_pool_conversions_never_over_admit() {
     assert_eq!(state.active.len(), 0);
     assert_eq!(state.reserved, 0);
 }
+
+#[test]
+fn typed_byte_counters_round_trip_and_reject_out_of_range() {
+    use super::{ConnectionStats, ServerStats, TcpServerStats, UdpSocketStats, UdpStats};
+    use moirai_core::bytes::{ByteSize, ByteSizeError, MAX_BYTES, byte_size};
+
+    let pool = ConnectionPool::new(None);
+    let peer: SocketAddr = "127.0.0.1:9".parse().expect("socket address");
+    let id = pool.add_connection(peer);
+    pool.record_data(id, byte_size(7), byte_size(9))
+        .expect("whole bytes");
+    let info = pool
+        .get_active_connections()
+        .remove(&id)
+        .expect("tracked connection");
+    assert_eq!((info.bytes_received(), info.bytes_sent()), (7, 9));
+    assert_eq!(info.data_received(), Ok(byte_size(7)));
+    assert_eq!(info.data_sent(), Ok(byte_size(9)));
+
+    // One and a half bytes is not a byte count; nothing is recorded.
+    let partial = ByteSize::from_base(byte_size(1).into_base() + 4);
+    assert_eq!(
+        pool.record_data(id, partial, byte_size(1)),
+        Err(ByteSizeError::NotWholeBytes)
+    );
+    assert_eq!(
+        pool.get_active_connections()[&id].bytes_received(),
+        7,
+        "a rejected record leaves the counters unchanged"
+    );
+    assert!(matches!(
+        ConnectionStats::from_data(byte_size(1), partial, 0, 0),
+        Err(ByteSizeError::NotWholeBytes)
+    ));
+    let stats = ConnectionStats::from_data(byte_size(3), byte_size(4), 1, 2).expect("whole bytes");
+    assert_eq!(
+        (stats.data_read(), stats.data_written()),
+        (Ok(byte_size(3)), Ok(byte_size(4)))
+    );
+
+    let over = MAX_BYTES + 1;
+    let server = ServerStats::default();
+    server.bytes_received.store(over, Ordering::Relaxed);
+    server.bytes_sent.store(MAX_BYTES, Ordering::Relaxed);
+    assert_eq!(server.data_received(), Err(ByteSizeError::TooLarge));
+    assert!(server.data_sent().is_ok());
+    let snapshot: TcpServerStats = server.snapshot();
+    assert_eq!(snapshot.data_received(), Err(ByteSizeError::TooLarge));
+    assert!(snapshot.data_sent().is_ok());
+
+    let udp = UdpStats::default();
+    udp.bytes_sent.store(over, Ordering::Relaxed);
+    assert_eq!(udp.data_sent(), Err(ByteSizeError::TooLarge));
+    assert_eq!(udp.data_received(), Ok(byte_size(0)));
+    let snapshot: UdpSocketStats = udp.snapshot();
+    assert_eq!(snapshot.data_sent(), Err(ByteSizeError::TooLarge));
+    assert_eq!(snapshot.data_received(), Ok(byte_size(0)));
+
+    let stats = ConnectionStats::new(over, over, 0, 0);
+    assert_eq!(stats.data_read(), Err(ByteSizeError::TooLarge));
+    assert_eq!(stats.data_written(), Err(ByteSizeError::TooLarge));
+}
