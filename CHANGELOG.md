@@ -191,6 +191,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   closure. A probe binary using the common `moirai-parallel` and `moirai-iter`
   operators drops from 54,687 to 37,132 LLVM lines and from 1,173,504 to
   1,069,784 bytes, with no measured slowdown.
+- `moirai-iter`: the execution contexts, `ParallelIter::reduce` and the
+  parallel iterator's split drive keep only their per-item loops generic.
+  `ParallelContext`'s chunk fan-out, `AsyncContext`'s blocking-lane batches,
+  the per-chunk reduce and the two-branch join take the caller's work as one
+  `dyn` call per chunk or branch, so they are generated once per item and
+  result type, or once in all, instead of once per closure. The owned map,
+  filter and reduce loops are shared by all three contexts and by the inline
+  and chunked paths. A probe binary that drives the three contexts, the
+  `MoiraiIterator` facade, `ParallelIter` and four `ParallelIterator`
+  pipelines with several closure and item types drops from 141,792 to 88,379
+  LLVM lines (85,266 from 132,100 in release) and from 1,392,544 to 1,332,288
+  bytes; `moirai-iter`'s own library grows from 11,588 to 14,597 lines for the
+  shared orchestration. Allocation counts are unchanged. On a 4-core Linux
+  host the `execution_context_comparison`, `iter_ops_parallel_comparison` and
+  `parallel_iterator_regression` Moirai rows move by -16% to +5%, within
+  run-to-run noise, and a 100,000-item `ParallelContext` and `AsyncContext`
+  map, filter and reduce stay within their run ranges. Panic propagation is
+  unchanged and now has tests for the chunked filter and reduce, the per-chunk
+  reduce, the split drive and a panicking async batch.
 
 ### Fixed
 

@@ -20,8 +20,9 @@ fn iter_ops_parallel_iter_uses_scoped_borrowed_chunks() {
         // The fan-out lends borrowed chunks to scheduler lanes and joins before
         // returning, running on the caller when the executor is shutting down.
         // That join is what keeps the closure non-`'static`, so it is the
-        // marker.
-        "for_each_indexed_or_inline",
+        // marker. Reduction reaches it through `base::fan_out_chunks`, the
+        // shared non-generic `for_each_indexed_or_inline` call.
+        "fan_out_chunks",
         "fan_out_completed",
         ".chunks(chunk_size)",
         "F: Fn(&T) -> U + Send + Sync",
@@ -174,7 +175,9 @@ fn execution_context_iter_consumes_owned_chunks_without_clone() {
         "let mut iter = items.into_iter();",
         "chunks.push(iter.by_ref().take(take).collect());",
         "if items.len() <= chunk_size",
-        "return Ok(items.into_iter().map(func).collect());",
+        // The inline path and every chunk share one owned per-item loop.
+        "return Ok(map_chunk(items));",
+        "items.into_iter().map(func).collect()",
         "non_clone_parallel_context_execute_iter_consumes_items",
         "non_clone_async_context_execute_iter_consumes_items",
         "owned_chunks_move_values_without_clone_bound",
