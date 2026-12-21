@@ -62,7 +62,7 @@ These items would each force a 2.0 if they shipped in 1.0 unchanged.
      Unix and Windows).
    - Third-party 0.x: `rustls 0.23` and `futures-rustls 0.26` types in
      `moirai-tls`, `moirai-quic` and `moirai-http::conn::Conn`.
-   - Atlas providers: `aequitas 0.11` (`RateLimiter::new`), `melinoe 0.10`
+   - Atlas providers: `aequitas 0.11`, `0.12` from 0.14.0 (`RateLimiter::new`), `melinoe 0.10`
      (`moirai_parallel::melinoe_ext`, default facade feature),
      `themis-topology 0.11` and `mnemosyne-memory-core 0.4` (`moirai-gpu`).
      The same rule applies to aequitas: a 1.0 Moirai that exposes aequitas
@@ -89,7 +89,7 @@ the normal merge rule. Beta, RC and 1.0.0 publish only on Ryan's yes.
 
 | Version | Crates | Work | Exit |
 | --- | --- | --- | --- |
-| 0.14.0 | workspace | This roadmap, then relabel the `1.0.0-rc.1` cohort to `0.14.0`, fold the unpublished `0.14.0`/`0.15.0`/`rc.1`/`rc.2` changelog sections into one `0.14.0` entry with a migration section, bump `moirai-stream`/`moirai-async-macros`/`moirai-crypto` where their sources changed, move to aequitas `0.12` (breaking, its types are public), arm `cohort-json` with QUIC `0.13.0` in the cohort (the facade depends on QUIC unconditionally). Publication waits for #833 and #896, as already decided for the QUIC release. | Fresh-registry consumer builds every published crate; `cargo semver-checks` against each crate's last published version (`0.13.0`, or `0.12.x` for runtime, utils, tls, http, quic, crypto) shows only the listed breaks. |
+| 0.14.0 | workspace | This roadmap, then relabel the `1.0.0-rc.1` cohort to `0.14.0`, fold the unpublished `0.14.0`/`0.15.0`/`rc.1`/`rc.2` changelog sections into one `0.14.0` entry with a migration section, bump `moirai-stream`/`moirai-async-macros`/`moirai-crypto` where their sources changed, move to aequitas `0.12` (breaking, its types are public), arm `cohort-json` with QUIC `0.13.0` in the cohort (the facade depends on QUIC unconditionally). Publication waits for #833 and #896, as already decided for the QUIC release. | Fresh-registry consumer builds every published crate; `cargo semver-checks` against each crate's last published version (`0.13.0`, or `0.12.x` for runtime, utils, tls, http, quic, crypto, stream, async-macros) shows only the listed breaks. |
 
 ### 0.14.x: add the stable forms (additive)
 
@@ -97,9 +97,9 @@ the normal merge rule. Beta, RC and 1.0.0 publish only on Ryan's yes.
 | --- | --- | --- | --- |
 | 0.14.1 | workspace | #791: recover or retire the six held branches (task lifecycle and deadlines among them); retarget or close the HTTP perf drafts #758 and #760, which still name 0.12.8. Evidence-only unless a branch is recovered; a recovered branch that changes public API goes to 0.15.0. | Each ref has a linked PR or retirement proof. |
 | 0.14.2 | iter | #801: `async_iter` `map`/`filter`/`par_map` stop nesting `block_on` inside `poll`, consumers stop running every future at construction, `take`/`skip` become lazy. Public type signatures stay as they are. | Deadlock regression test under `join!`. |
-| 0.14.3 | iter, parallel | Concrete `ExecutionError` and fallible `try_*` variants beside the panicking `par_*` and facade terminals (panicking forms documented under `# Panics`); real `AsyncContext` on the runtime. | Serial-oracle tests for each `try_*`. |
-| 0.14.4 | core, async, iter, scheduler, metrics | #781 durations and rates: add `Duration` and `aequitas::Frequency` forms beside the raw `*_us`/`*_ns`/`permits_per_second` ones and deprecate the raw ones; instant type for `MetricsSnapshot::timestamp`. | Every field in #781 has a typed form; #771-class test (rate vs count) passes. |
-| 0.14.5 | core, executor, async, http, transport, pal | Constructors and builders for every public config and stats struct, so 0.15.0 can make fields private and add `#[non_exhaustive]` without stranding callers; `TaskBuilder` without the dummy id; `no_std` `Instant` documented as a tick, with a caller-supplied clock option. | Doctest per builder. |
+| 0.14.3 | iter, parallel | Concrete `ExecutionError` and fallible `try_*` variants beside the panicking `par_*` and facade terminals (panicking forms documented under `# Panics`); real `AsyncContext` on the runtime behind the existing synchronous `execute`/`execute_iter` signatures. | Serial-oracle tests for each `try_*`. |
+| 0.14.4 | core, async, iter, scheduler, metrics | #781 durations and rates: add `Duration` and `aequitas::Frequency` forms beside the raw `*_us`/`*_ns`/`permits_per_second` ones and deprecate the raw ones. | Every field in #781 has a typed form; #771-class test (rate vs count) passes. |
+| 0.14.5 | core, executor, async, http, transport, pal | Constructors and builders for every public config and stats struct, so 0.15.0 can make fields private and add `#[non_exhaustive]` without stranding callers; a new `TaskBuilder` constructor without the dummy id; `no_std` `Instant` documented as a tick, with a caller-supplied clock through a new constructor. Existing fields and `new()` stay unchanged. | Doctest per builder. |
 | 0.14.6 | executor, scheduler | `HybridExecutorBuilder::try_build -> Result<_, ExecutorError>`; outline the `C`-independent part of `admit_job`. The allocation-free queue-full error needs a new payload, so it waits for 0.15.0. | Doctest for `try_build`; no `spawn` regression. |
 | 0.14.7 | core, executor, iter | Documented replacements for cross-crate `#[doc(hidden)] pub` items (`MapOutput`, `MapOutputChunks`, `diagnostic_*`). | No workspace crate needs a hidden item. |
 | 0.14.8 | http, tests, fuzz | #766: 1xx interim responses, `Connection` token list, HTTP/1.0 keep-alive. #779: `ipc_layout` fuzz reaches its overflow branches; vacuous ordering assertions replaced. | Regression tests; overflow branches covered. |
