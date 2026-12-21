@@ -456,7 +456,7 @@ fn work_class_routing_stays_zero_sized_and_static() {
     for required in [
         "spawn_result::<SyncTask, _>",
         ".schedule::<C, _>",
-        ".schedule::<BlockingTask, _>",
+        "schedule_spawned::<BlockingTask, ()>",
         ".schedule::<AsyncTask, _>",
     ] {
         assert!(

@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use moirai_core::{
@@ -10,9 +9,8 @@ use moirai_core::{
 };
 
 use super::{
-    HybridExecutor, MetricsRef,
+    HybridExecutor,
     async_state::{Admission, AsyncFutureState},
-    result::{TaskEnd, cancel_task_result, send_task_result},
 };
 use crate::schedule::{BlockingTask, SyncTask, WorkScheduler};
 
@@ -158,37 +156,10 @@ impl<S: WorkScheduler> TaskSpawner for HybridExecutor<S> {
         // over routing through `spawn_result`. Lifecycle tracking and metrics
         // are preserved so shutdown drain and counters stay accurate.
         let (_task_id, lifecycle) = self.register_scheduled_task(Priority::Normal)?;
-        let metrics = MetricsRef::new(&self.metrics);
-
-        self.scheduler
-            .schedule::<BlockingTask, _>(Priority::Normal, None, move |worker_id| {
-                // Detached work shares the result path without a handle, so
-                // metrics, capture destruction, and waiter notification follow
-                // the same order as `spawn_result`.
-                match lifecycle.start_unless_cancelled(worker_id) {
-                    Ok(running) => {
-                        let result = catch_unwind(AssertUnwindSafe(func));
-                        let completion = running.finish(result.is_err());
-                        send_task_result(
-                            TaskEnd::Completed(result),
-                            None::<TaskResultSender<()>>,
-                            metrics.get(),
-                            completion,
-                        );
-                    }
-                    Err(lifecycle) => {
-                        cancel_task_result(
-                            func,
-                            None::<TaskResultSender<()>>,
-                            metrics.get(),
-                            lifecycle,
-                        );
-                    }
-                }
-            })?;
-
-        self.metrics.record_task_spawned();
-        Ok(())
+        // Detached work shares the result path without a handle, so metrics,
+        // capture destruction, and waiter notification follow the same order
+        // as `spawn_result`.
+        self.schedule_spawned::<BlockingTask, ()>(Priority::Normal, None, lifecycle, None, func)
     }
 
     fn spawn_with_priority<T>(

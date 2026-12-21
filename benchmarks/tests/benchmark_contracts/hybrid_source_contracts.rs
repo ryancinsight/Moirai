@@ -66,10 +66,10 @@ fn public_handle_metrics_reuse_lifecycle_duration() {
     let source = read_benchmark("../moirai-executor/src/hybrid/mod.rs");
 
     for required in [
-        ".schedule::<BlockingTask, _>(Priority::Normal, None, move |worker_id|",
-        "let completion = running.finish(result.is_err());",
-        "TaskEnd::Completed(result)",
-        "fn send_task_result<T>(",
+        ".schedule::<C, _>(priority, locality_hint, move |worker_id|",
+        "let completion = running.finish(panic.is_some());",
+        "settle_spawned(body, outcome, panic, completion);",
+        "fn settle_spawned(",
         "metrics.record_task_completed(completion.duration());",
         "self.metrics.record_task_completed(execution_time);",
         "TaskCompletion::duration",
@@ -93,11 +93,11 @@ fn public_handle_paths_retain_panic_containment() {
     let source = read_benchmark("../moirai-executor/src/hybrid/mod.rs");
 
     for required in [
-        "let result = catch_unwind(AssertUnwindSafe(func));",
+        "let panic = catch_unwind(AssertUnwindSafe(|| body.run())).err();",
         "self.spawn_result::<SyncTask, _>(priority, locality_hint, move || task.execute())",
-        "cancel_task_result(func, Some(result_sender), metrics.get(), lifecycle);",
-        "catch_unwind(AssertUnwindSafe(move || drop(func)))",
-        "(Err(TaskError::Panicked), Some(payload))",
+        "&mut Spawned::new(func, result_sender),",
+        "let panic = catch_unwind(AssertUnwindSafe(|| body.discard())).err();",
+        "Outcome::Panicked => Err(TaskError::Panicked),",
         "Some(sender) => sender.send(result),",
         "fn notify_published(",
         "fn complete_panicked(&self, poll_panic: PanicPayload)",

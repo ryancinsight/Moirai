@@ -380,6 +380,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `collect` shrinks its result when over half of the source capacity is
   unused, as the copying `collect` did, so a short `take`/`skip` window does
   not hold the whole source allocation.
+- `moirai-executor` (code size): closure spawns (`spawn_fn`, `spawn_compute`,
+  `spawn_blocking`, `spawn_detached`, and `Task` spawns) settle through one
+  non-generic routine that runs, discards, and publishes each closure through
+  a small per-closure table; publication compiles once per output type.
+  Before, each closure type compiled its own settlement, cancellation, and
+  publication. LLVM lines (release, LTO off) per spawned closure type in the
+  new `spawn_monomorphization_probe` example: 813 to 650; the probe drops from
+  70,588 to 66,975 lines and `book_task_spawning` from 17,561 to 16,832.
+  Settlement makes two indirect calls per task; spawn-join, blocking, and
+  1,000-task spawn timings stay within run-to-run noise (median of five
+  alternating runs: `moirai_spawn_join_ready` 16.2 to 13.7 µs,
+  `hybrid_spawn_blocking_ready` 27.3 to 29.6 µs, `moirai_spawn_blocking_ready`
+  27.7 to 27.2 µs).
 
 ### Fixed
 
