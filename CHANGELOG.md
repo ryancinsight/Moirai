@@ -84,6 +84,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `moirai-parallel`: `scope` and `try_scope` keep only a small adapter per
+  body. Lane selection, the shutdown fallback and the caller-lane drain take
+  the body as one `dyn` call and are generated once, so each distinct body
+  costs about 170 LLVM lines instead of about 460, with timings unchanged.
 - `moirai-executor`: the indexed fan-out, the indexed map/reduce and the
   scheduler scope keep only their per-item loop generic. Their chunk
   orchestration takes that loop as one `dyn` call per chunk, so it is

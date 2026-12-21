@@ -143,30 +143,48 @@ where
 }
 
 /// [`try_scope`] against a named executor, so tests can drive a shut-down one.
+#[inline]
 pub(crate) fn scope_on<'env, F, R>(executor: &'env HybridExecutor, body: F) -> ExecutorResult<R>
 where
     F: for<'scope> FnOnce(&Scope<'scope, 'env>) -> R,
     R: Send,
 {
-    // The body is a `FnOnce`; keep it here so a refused scope can still run it.
+    // Only this adapter is generated per body: the lane selection, refusal
+    // handling and caller-lane drain below take it as one `dyn` call and are
+    // generated once.
     let mut body = Some(body);
     let mut result = None;
+    let mut run = |scope: &Scope<'_, 'env>| {
+        let body = body.take().expect("invariant: the scope body runs once");
+        result = Some(body(scope));
+    };
+    scope_erased(executor, &mut run)?;
+    Ok(result.expect("invariant: a completed scope ran its body"))
+}
+
+/// Body of [`scope_on`], over the body erased to `dyn`. `run` is called at
+/// most once, and exactly once when this returns `Ok`.
+fn scope_erased<'env>(
+    executor: &'env HybridExecutor,
+    run: &mut dyn for<'scope> FnMut(&Scope<'scope, 'env>),
+) -> ExecutorResult<()> {
+    let mut ran = false;
     let scheduled = executor.scope::<SyncTask, _>(|inner| {
         let scope = Scope {
             lane: Lane::Scheduled(inner),
         };
-        let body = body.take().expect("invariant: the scope body runs once");
-        result = Some(body(&scope));
+        ran = true;
+        run(&scope);
         ExecutorResult::Ok(())
     });
-    match (scheduled, result) {
-        (Ok(()), Some(result)) => Ok(result),
+    match scheduled {
+        Ok(()) => {
+            debug_assert!(ran, "invariant: a completed scope ran its body");
+            Ok(())
+        }
         // The executor refuses a shutting-down scope before running the body,
         // so nothing has run yet and the whole scope can run here.
-        (Err(ExecutorError::ShuttingDown), None) => {
-            let body = body
-                .take()
-                .expect("invariant: a refused scope keeps its body");
+        Err(ExecutorError::ShuttingDown) if !ran => {
             let scope = Scope {
                 lane: Lane::Caller {
                     tasks: RefCell::new(Vec::new()),
@@ -175,7 +193,7 @@ where
             };
             // As a scheduled scope does, run the spawned tasks even when the
             // body panics, then propagate the body's panic.
-            let result = catch_unwind(AssertUnwindSafe(|| body(&scope)));
+            let result = catch_unwind(AssertUnwindSafe(|| run(&scope)));
             let Lane::Caller { tasks, .. } = scope.lane else {
                 unreachable!("invariant: a caller scope stays on the caller");
             };
@@ -185,11 +203,10 @@ where
             }
             match result {
                 Err(payload) => resume_unwind(payload),
-                Ok(_) if panicked => Err(ExecutorError::SpawnFailed(TaskError::Panicked)),
-                Ok(result) => Ok(result),
+                Ok(()) if panicked => Err(ExecutorError::SpawnFailed(TaskError::Panicked)),
+                Ok(()) => Ok(()),
             }
         }
-        (Err(error), _) => Err(error),
-        (Ok(()), None) => unreachable!("invariant: a completed scope ran its body"),
+        Err(error) => Err(error),
     }
 }
