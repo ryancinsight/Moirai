@@ -134,6 +134,67 @@ impl ServerConfig {
         Ok(self)
     }
 
+    /// Set the maximum number of concurrent accepted connections.
+    ///
+    /// Like the other setters this does not validate; [`Self::validate`]
+    /// runs before the server binds.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_http::ServerConfig;
+    /// use std::time::Duration;
+    ///
+    /// let config = ServerConfig::default()
+    ///     .with_max_connections(32)
+    ///     .with_max_header_count(16)
+    ///     .with_request_timeout(Duration::from_secs(5))
+    ///     .with_max_body_size(byte_size(64 * 1024))?;
+    /// config.validate().expect("bounded limits");
+    ///
+    /// assert_eq!(config.max_connections(), 32);
+    /// assert_eq!(config.max_header_count(), 16);
+    /// assert_eq!(config.request_timeout(), Duration::from_secs(5));
+    /// assert_eq!(config.max_body_size(), Ok(byte_size(64 * 1024)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    #[must_use]
+    pub const fn with_max_connections(mut self, max_connections: usize) -> Self {
+        self.max_connections = max_connections;
+        self
+    }
+
+    /// Set the maximum request and response header count.
+    #[must_use]
+    pub const fn with_max_header_count(mut self, max_header_count: usize) -> Self {
+        self.max_header_count = max_header_count;
+        self
+    }
+
+    /// Set the deadline for one complete request read or response write.
+    #[must_use]
+    pub const fn with_request_timeout(mut self, request_timeout: Duration) -> Self {
+        self.request_timeout = request_timeout;
+        self
+    }
+
+    /// Maximum number of concurrent accepted connections.
+    #[must_use]
+    pub const fn max_connections(&self) -> usize {
+        self.max_connections
+    }
+
+    /// Maximum request and response header count.
+    #[must_use]
+    pub const fn max_header_count(&self) -> usize {
+        self.max_header_count
+    }
+
+    /// Deadline for one complete request read or response write.
+    #[must_use]
+    pub const fn request_timeout(&self) -> Duration {
+        self.request_timeout
+    }
+
     /// Validate this configuration before allocating or binding sockets.
     ///
     /// # Errors

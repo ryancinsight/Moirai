@@ -99,6 +99,37 @@ pub struct RemoteTaskServerStats {
     pub completed: usize,
 }
 
+impl RemoteTaskServerStats {
+    /// A run summary from its two counts.
+    ///
+    /// ```
+    /// use moirai_transport::remote_task::RemoteTaskServerStats;
+    ///
+    /// let stats = RemoteTaskServerStats::new(4, 3);
+    /// assert_eq!(stats.accepted(), 4);
+    /// assert_eq!(stats.completed(), 3);
+    /// ```
+    #[must_use]
+    pub const fn new(accepted: usize, completed: usize) -> Self {
+        Self {
+            accepted,
+            completed,
+        }
+    }
+
+    /// Accepted requests.
+    #[must_use]
+    pub const fn accepted(&self) -> usize {
+        self.accepted
+    }
+
+    /// Completed requests.
+    #[must_use]
+    pub const fn completed(&self) -> usize {
+        self.completed
+    }
+}
+
 /// Remote task server with persistent listener ownership and bounded request buffering.
 #[derive(Debug, Clone)]
 pub struct BoundedRemoteTaskServer {
@@ -153,10 +184,7 @@ impl BoundedRemoteTaskServer {
             completed += worker.join().map_err(|_| TransportError::Closed)??;
         }
 
-        Ok(RemoteTaskServerStats {
-            accepted,
-            completed,
-        })
+        Ok(RemoteTaskServerStats::new(accepted, completed))
     }
 }
 

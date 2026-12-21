@@ -117,16 +117,16 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
     /// `priority` is the value recorded at spawn; timing fields come from the
     /// registry's lifecycle timestamps.
     fn task_stats(&self, id: TaskId) -> Option<TaskStats> {
-        self.task_registry
-            .get_metadata(id.0)
-            .map(|metadata| TaskStats {
+        self.task_registry.get_metadata(id.0).map(|metadata| {
+            TaskStats::new(
                 id,
-                priority: metadata.priority,
-                status: status_of(&metadata),
-                spawn_time: metadata.created_at,
-                start_time: metadata.started_at,
-                completion_time: metadata.completed_at,
-                elapsed: metadata.execution_duration().unwrap_or(Duration::ZERO),
-            })
+                status_of(&metadata),
+                metadata.priority,
+                metadata.created_at,
+            )
+            .with_start_time(metadata.started_at)
+            .with_completion_time(metadata.completed_at)
+            .with_elapsed(metadata.execution_duration().unwrap_or(Duration::ZERO))
+        })
     }
 }

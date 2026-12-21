@@ -54,6 +54,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **0.14.5 roadmap step**: constructors, builders and getters for the
+  public config and stats structs, so 0.15.0 can make their fields private
+  and mark them `#[non_exhaustive]` without stranding callers. Fields and
+  existing `new()` functions are unchanged; every new builder or constructor
+  has a doctest.
+  - `moirai-core`: getters on `ExecutorConfig`, and `ExecutorBuilder::config`
+    and `into_config` so the existing builder can produce one; `with_*`
+    setters and getters on `CleanupConfig` and `ChannelConfig`; getters on
+    `ChannelStatistics`; `TaskStats::new` with `with_start_time`,
+    `with_completion_time` and `with_elapsed`, plus getters;
+    `ExecutorStats::new` and getters (`metrics` feature).
+    `TaskBuilder::from_id` and `TaskBuilder::from_context` build a task
+    without the placeholder `TaskId(0)` that `new()` uses. The new
+    `platform::TickInstant`, available with and without `std`, is a tick
+    with `from_ticks`/`ticks` for a caller-supplied clock reading; the
+    `no_std` `platform::Instant` is now an alias of it, so code that
+    supplies its own clock compiles the same when another crate enables
+    `moirai-core/std`.
+  - `moirai-executor`: read accessors on `ExecutorMetrics` and
+    `ExecutorMetrics::snapshot`, returning the new `ExecutorMetricsSnapshot`;
+    `RetentionPolicy::new` and getters; getters on `ScheduleMetrics`,
+    `RouteSummary` and `TaskMetadata`. The executor builds `TaskStats` and
+    `ExecutorStats` through the new constructors.
+  - `moirai-async`: `with_*` setters and getters on `TcpServerConfig`;
+    getters and `snapshot` on the atomic `ServerStats` and `UdpStats`
+    (`TcpListener::stats` and `UdpSocket::stats` use them);
+    `ConnectionStats::new`; getters on `ConnectionInfo`, `ConnectionStats`,
+    `TcpServerStats`, `UdpSocketStats`, `ExecutorStats` and `FileStats`.
+  - `moirai-http`: `ServerConfig::with_max_connections`,
+    `with_max_header_count` and `with_request_timeout`, and
+    `WebSocketConfig::with_max_header_count`, `with_handshake_timeout` and
+    `with_frame_timeout`, with matching getters, beside the existing typed
+    byte-size setters.
+  - `moirai-transport`: `RemoteTaskServerStats::new` and getters.
+  - `moirai-pal`: `with_*` setters and getters on `UdpBufferConfig`,
+    `UdpConfig` and `FileOpenOptions`; getters on `UdpBufferSizes` and
+    `ReactorMetrics`.
 - `moirai-runtime`: `Moirai` implements `TaskManager` (`cancel_task`,
   `task_status`, `wait_for_task`, `task_stats`), delegating to its executor,
   and the prelude re-exports `TaskManager` (ADR 0084, recovered from the held

@@ -76,6 +76,63 @@ pub struct ChannelStatistics {
     pub current_length: usize,
     /// Maximum capacity of the channel
     pub capacity: usize,
-    /// Ratio of successful operations to total attempts
+    /// Messages sent divided by messages received; infinite when nothing has
+    /// been received yet
     pub throughput_ratio: f64,
+}
+
+impl ChannelStatistics {
+    /// Total number of messages successfully sent through the channel.
+    ///
+    /// ```
+    /// use moirai_core::channel::unified::UnifiedChannel;
+    ///
+    /// let channel = UnifiedChannel::<u32>::with_capacity(8).expect("valid capacity");
+    /// channel.send(7).expect("room for one message");
+    /// let stats = channel.stats();
+    /// assert_eq!(stats.messages_sent(), 1);
+    /// assert_eq!(stats.messages_received(), 0);
+    /// assert_eq!(stats.current_length(), 1);
+    /// assert!(stats.capacity() >= 8);
+    /// ```
+    #[must_use]
+    pub const fn messages_sent(&self) -> usize {
+        self.messages_sent
+    }
+
+    /// Total number of messages successfully received from the channel.
+    #[must_use]
+    pub const fn messages_received(&self) -> usize {
+        self.messages_received
+    }
+
+    /// Number of times the channel had to use overflow handling.
+    #[must_use]
+    pub const fn overflow_events(&self) -> usize {
+        self.overflow_events
+    }
+
+    /// Number of contention events detected during operations.
+    #[must_use]
+    pub const fn contention_count(&self) -> usize {
+        self.contention_count
+    }
+
+    /// Number of messages in the channel when the snapshot was taken.
+    #[must_use]
+    pub const fn current_length(&self) -> usize {
+        self.current_length
+    }
+
+    /// Maximum capacity of the channel.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Ratio of messages sent to messages received.
+    #[must_use]
+    pub const fn throughput_ratio(&self) -> f64 {
+        self.throughput_ratio
+    }
 }
