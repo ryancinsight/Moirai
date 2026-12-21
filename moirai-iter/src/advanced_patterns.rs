@@ -12,7 +12,19 @@ use moirai_utils::CACHE_LINE_SIZE;
 
 use moirai_core::channel::{ChannelConfig, ChannelError, UnifiedReceiver, UnifiedSender};
 
-use std::marker::PhantomData;
+use std::{iter::FusedIterator, marker::PhantomData, time::Duration};
+
+fn backoff_step(attempts: &mut u32) {
+    let n = *attempts;
+    *attempts = n.saturating_add(1);
+    if n < 16 {
+        std::hint::spin_loop();
+    } else if n < 32 {
+        std::thread::yield_now();
+    } else {
+        std::thread::sleep(Duration::from_micros(50));
+    }
+}
 
 /// Zero-copy iterator that operates directly on channel streams
 pub struct StreamingIterator<T> {
@@ -28,38 +40,34 @@ impl<T> StreamingIterator<T> {
         Self {
             receiver,
             buffer: Vec::new().into_iter(),
-            batch_size,
+            batch_size: batch_size.max(1),
             finished: false,
         }
     }
 
-    /// Try to fill buffer from channel
-    fn fill_buffer(&mut self) -> bool {
+    /// Poll once without blocking, distinguishing transient emptiness from closure.
+    pub fn try_next(&mut self) -> Result<T, ChannelError> {
         if self.finished {
-            return false;
+            return Err(ChannelError::Closed);
         }
-
-        // Try to fill buffer with batch receive
+        if let Some(item) = self.buffer.next() {
+            return Ok(item);
+        }
         let new_items = self.receiver.recv_batch(self.batch_size);
-
-        if new_items.is_empty() {
-            // Check if channel is closed
-            if self.receiver.is_closed() {
-                self.finished = true;
-                return false;
-            }
-            // Channel is empty but not closed - try single receive
-            match self.receiver.try_recv() {
-                Ok(item) => {
-                    self.buffer = vec![item].into_iter();
-                    true
-                }
-                Err(_) => false,
-            }
-        } else {
+        if !new_items.is_empty() {
             self.buffer = new_items.into_iter();
-            true
+            return self.buffer.next().ok_or(ChannelError::Empty);
         }
+        if self.receiver.is_closed() {
+            let tail = self.receiver.recv_batch(self.batch_size);
+            if !tail.is_empty() {
+                self.buffer = tail.into_iter();
+                return self.buffer.next().ok_or(ChannelError::Empty);
+            }
+            self.finished = true;
+            return Err(ChannelError::Closed);
+        }
+        Err(ChannelError::Empty)
     }
 }
 
@@ -67,16 +75,17 @@ impl<T> Iterator for StreamingIterator<T> {
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
-        // Check if we have items in buffer
-        if let Some(item) = self.buffer.next() {
-            return Some(item);
-        }
-
-        // Buffer is empty, try to refill
-        if self.fill_buffer() {
-            self.buffer.next()
-        } else {
-            None
+        let mut attempts = 0_u32;
+        loop {
+            match self.try_next() {
+                Ok(item) => return Some(item),
+                Err(ChannelError::Closed) => return None,
+                Err(ChannelError::Empty) => backoff_step(&mut attempts),
+                Err(_) => {
+                    self.finished = true;
+                    return None;
+                }
+            }
         }
     }
 
@@ -85,6 +94,8 @@ impl<T> Iterator for StreamingIterator<T> {
         (self.buffer.len(), None)
     }
 }
+
+impl<T> FusedIterator for StreamingIterator<T> {}
 
 /// Producer-consumer iterator pair for parallel processing
 pub struct ProducerConsumerPair<T> {
@@ -235,18 +246,16 @@ pub use batch::{FilteredPipeline, IteratorPipeline, MappedPipeline};
 pub struct CacheAwareIterator<T> {
     data: Vec<T>,
     chunk_size: usize,
-    current_chunk: usize,
     current_pos: usize,
 }
 
 impl<T: Clone> CacheAwareIterator<T> {
     /// Create a new cache-aware iterator
     pub fn new(data: Vec<T>) -> Self {
-        let chunk_size = CACHE_LINE_SIZE / std::mem::size_of::<T>().max(1);
+        let chunk_size = crate::cache::elements_per_bytes::<T>(CACHE_LINE_SIZE);
         Self {
             data,
             chunk_size,
-            current_chunk: 0,
             current_pos: 0,
         }
     }
@@ -266,8 +275,23 @@ impl<T: Clone> CacheAwareIterator<T> {
         T: Send,
         R: Send,
     {
-        // In a real implementation, we'd add CPU prefetch instructions
-        self.data.into_iter().map(func).collect()
+        let mut results = Vec::with_capacity(self.data.len());
+        let step = self.chunk_size;
+        let mut iter = self.data.into_iter();
+        let mut idx = 0_usize;
+        while let Some(item) = iter.next() {
+            if idx.is_multiple_of(step)
+                && let Some(ahead) = iter.as_slice().get(step - 1)
+            {
+                // SAFETY: `ahead` is a shared reference to a live initialized element.
+                unsafe {
+                    crate::cache::prefetch_read_data(core::ptr::from_ref(ahead).cast::<u8>(), 0);
+                }
+            }
+            results.push(func(item));
+            idx += 1;
+        }
+        results
     }
 }
 
@@ -282,9 +306,13 @@ impl<T: Clone> Iterator for CacheAwareIterator<T> {
         let item = self.data[self.current_pos].clone();
         self.current_pos += 1;
 
-        // Update chunk tracking for prefetching hints
-        if self.current_pos.is_multiple_of(self.chunk_size) {
-            self.current_chunk += 1;
+        if self.current_pos.is_multiple_of(self.chunk_size)
+            && let Some(ahead) = self.data.get(self.current_pos)
+        {
+            // SAFETY: `ahead` is a shared reference to a live initialized element.
+            unsafe {
+                crate::cache::prefetch_read_data(core::ptr::from_ref(ahead).cast::<u8>(), 0);
+            }
         }
 
         Some(item)
@@ -297,6 +325,7 @@ impl<T: Clone> Iterator for CacheAwareIterator<T> {
 }
 
 impl<T: Clone> ExactSizeIterator for CacheAwareIterator<T> {}
+impl<T: Clone> FusedIterator for CacheAwareIterator<T> {}
 
 /// Advanced iterator entry points
 pub fn streaming_from_channel<T>(receiver: UnifiedReceiver<T>) -> StreamingIterator<T> {
