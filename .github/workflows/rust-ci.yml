@@ -528,6 +528,7 @@ jobs:
         # (run 41008882833). These timings exclude the callback filters below.
         # registry::tests:: includes the cancel_before_start regression, and
         # schedule::queue includes the queue shrink tests.
+        # The idle-hook drain test was added after these timings (#925).
         run: >-
           cargo miri test --locked -p moirai-executor --lib --
           hybrid:: schedule::job schedule::queue

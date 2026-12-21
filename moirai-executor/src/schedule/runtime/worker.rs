@@ -104,12 +104,16 @@ fn drain_after_idle_hook_failure<const BLOCKING_QUEUE_CAPACITY: usize>(
     worker_id: usize,
     owner: &mut WorkerQueueOwner,
 ) {
+    // Admission is closed, so `should_stop` (shutdown published and nothing
+    // queued) is the ordinary worker exit: its SeqCst handshake with
+    // `admit_to_worker` rules out a job that was accepted but not yet counted.
+    // Jobs still running on other workers or the blocking lane drain on their
+    // own threads, and the shutdown joiner joins them, so this worker does not
+    // wait for them.
     let mut lifo_polls = 0u8;
-    loop {
+    while !should_stop(inner) {
         if let Some(job) = next_job(inner, worker_id, owner, &mut lifo_polls) {
             execute_job(inner, worker_id, job);
-        } else if is_quiescent(inner) {
-            break;
         } else {
             thread::yield_now();
         }
