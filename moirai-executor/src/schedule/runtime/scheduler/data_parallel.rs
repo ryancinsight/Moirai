@@ -22,6 +22,7 @@
 //! state allocation.
 
 use std::{
+    ops::Range,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::atomic::Ordering,
 };
@@ -36,9 +37,7 @@ use super::super::scope_state::{SchedulerScopeState, ScopedTaskCompletion};
 use super::super::types::{
     IndexedRegionGuard, ThreadScheduler, get_current_worker_id, is_in_indexed_region,
 };
-use super::super::worker::{
-    indexed_chunk_bounds, indexed_chunk_count, inline_map_reduce, map_reduce_range,
-};
+use super::super::worker::{indexed_chunk_bounds, indexed_chunk_count, map_reduce_range};
 
 /// What an indexed fan-out does when the scheduler is shutting down before any
 /// item ran.
@@ -141,6 +140,30 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         C: WorkClass,
         F: Fn(usize) + Send + Sync,
     {
+        // The per-index loop stays generic, so `task` inlines into it; the
+        // chunk orchestration below takes it as one `dyn` call per chunk and is
+        // generated once per work class instead of once per closure.
+        let run = |range: Range<usize>| {
+            for index in range {
+                task(index);
+            }
+        };
+        self.for_each_indexed_ranges::<C>(priority, locality_hint, count, &run, on_shutdown)
+    }
+
+    /// Chunk orchestration for [`Self::for_each_indexed_with`], over a range
+    /// callback erased to `dyn`.
+    fn for_each_indexed_ranges<C>(
+        &self,
+        priority: Priority,
+        locality_hint: Option<usize>,
+        count: usize,
+        run: &(dyn Fn(Range<usize>) + Sync),
+        on_shutdown: OnShutdown,
+    ) -> ExecutorResult<()>
+    where
+        C: WorkClass,
+    {
         let shutting_down = self.inner.shutdown.load(Ordering::Acquire);
         if shutting_down && on_shutdown == OnShutdown::Report {
             return Err(ExecutorError::ShuttingDown);
@@ -155,11 +178,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         // outer jobs grows the worker stack with every nested tensor reduction.
         // A shutting-down scheduler that was asked to run inline does the same.
         if shutting_down || get_current_worker_id().is_some() || is_in_indexed_region() {
-            return execute_catching_panic(|| {
-                for index in 0..count {
-                    task(index);
-                }
-            });
+            return execute_catching_panic(|| run(0..count));
         }
 
         let chunk_count = indexed_chunk_count(count, self.worker_count());
@@ -167,14 +186,11 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         if chunk_count == 1 {
             return execute_catching_panic(|| {
                 let _region = IndexedRegionGuard::enter();
-                for index in 0..caller_end {
-                    task(index);
-                }
+                run(0..caller_end);
             });
         }
 
         let state = SchedulerScopeState::new(&self.inner.wait_lock, &self.inner.wait_signal);
-        let task = &task;
         let mut schedule_result = Ok(());
         let mut inline_result = Ok(());
 
@@ -183,11 +199,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
 
             state.register_task();
             let completion = ScopedTaskCompletion::new(&state);
-            let chunk_task = move |_| {
-                for index in start..end {
-                    task(index);
-                }
-            };
+            let chunk_task = move |_| run(start..end);
             let complete = move |succeeded: bool| completion.finish(succeeded);
 
             if let Err(error) = self.schedule_indexed_job::<C, _, _>(
@@ -207,11 +219,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
                     if matches!(error, ExecutorError::ResourceExhausted(_)) {
                         self.record_admission_caller_run();
                     }
-                    inline_result = execute_catching_panic(|| {
-                        for index in start..end {
-                            task(index);
-                        }
-                    });
+                    inline_result = execute_catching_panic(|| run(start..end));
                     if inline_result.is_err() {
                         break;
                     }
@@ -225,9 +233,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         let caller_result = if schedule_result.is_ok() && inline_result.is_ok() {
             execute_catching_panic(|| {
                 let _region = IndexedRegionGuard::enter();
-                for index in 0..caller_end {
-                    task(index);
-                }
+                run(0..caller_end);
             })
         } else {
             Ok(())
@@ -332,6 +338,42 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         Map: Fn(usize) -> T + Send + Sync,
         Reduce: Fn(T, T) -> T + Send + Sync,
     {
+        // As in `for_each_indexed_with`: the per-index fold stays generic and
+        // inlines `map` and `reduce`; the orchestration takes it, and the
+        // cross-chunk combine, as `dyn` calls once per chunk and is generated
+        // once per work class and result type.
+        let run = |range: Range<usize>, accumulator: T| {
+            map_reduce_range(range.start, range.end, accumulator, &map, &reduce)
+        };
+        let combine = |left: T, right: T| reduce(left, right);
+        self.map_reduce_indexed_ranges::<C, T>(
+            priority,
+            locality_hint,
+            count,
+            identity,
+            &run,
+            &combine,
+            on_shutdown,
+        )
+    }
+
+    /// Chunk orchestration for [`Self::map_reduce_indexed_with`], over a
+    /// range fold and a combine erased to `dyn`.
+    #[allow(clippy::too_many_arguments)]
+    fn map_reduce_indexed_ranges<C, T>(
+        &self,
+        priority: Priority,
+        locality_hint: Option<usize>,
+        count: usize,
+        identity: T,
+        run: &(dyn Fn(Range<usize>, T) -> T + Sync),
+        reduce: &(dyn Fn(T, T) -> T + Sync),
+        on_shutdown: OnShutdown,
+    ) -> ExecutorResult<T>
+    where
+        C: WorkClass,
+        T: Send + Clone,
+    {
         let shutting_down = self.inner.shutdown.load(Ordering::Acquire);
         if shutting_down && on_shutdown == OnShutdown::Report {
             return Err(ExecutorError::ShuttingDown);
@@ -342,20 +384,18 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         }
 
         if shutting_down || get_current_worker_id().is_some() || is_in_indexed_region() {
-            return inline_map_reduce(count, identity, map, reduce);
+            return execute_catching_panic(|| run(0..count, identity));
         }
 
         let chunk_count = indexed_chunk_count(count, self.worker_count());
         let (_, caller_end) = indexed_chunk_bounds(count, chunk_count, 0);
         if chunk_count == 1 {
             let _region = IndexedRegionGuard::enter();
-            return inline_map_reduce(count, identity, map, reduce);
+            return execute_catching_panic(|| run(0..count, identity));
         }
 
         let state = SchedulerScopeState::new(&self.inner.wait_lock, &self.inner.wait_signal);
         let slots = ReduceSlots::new(chunk_count - 1);
-        let map = &map;
-        let reduce = &reduce;
         let mut schedule_result = Ok(());
         let mut inline_result = Ok(());
 
@@ -375,7 +415,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             // in the ResourceExhausted inline fallback below.
             let slots_chunk = &slots;
             let chunk_task = move |_| {
-                let accumulator = map_reduce_range(start, end, identity_chunk, map, reduce);
+                let accumulator = run(start..end, identity_chunk);
                 slots_chunk.write(chunk_index - 1, accumulator);
             };
             let complete = move |succeeded: bool| completion.finish(succeeded);
@@ -399,8 +439,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
                         self.record_admission_caller_run();
                     }
                     inline_result = execute_catching_panic(|| {
-                        let accumulator =
-                            map_reduce_range(start, end, identity.clone(), map, reduce);
+                        let accumulator = run(start..end, identity.clone());
                         slots.write(chunk_index - 1, accumulator);
                     });
                     if inline_result.is_err() {
@@ -416,7 +455,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         let caller_result = (schedule_result.is_ok() && inline_result.is_ok()).then(|| {
             execute_catching_panic(|| {
                 let _region = IndexedRegionGuard::enter();
-                map_reduce_range(0, caller_end, identity.clone(), map, reduce)
+                run(0..caller_end, identity.clone())
             })
         });
 
