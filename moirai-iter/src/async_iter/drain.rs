@@ -1,6 +1,6 @@
 //! Internal iteration for ready runs of items.
 //!
-//! [`AsyncIterator::poll_drain`] pushes every item that is ready now into a
+//! [`AsyncIterator::poll_drain`](super::AsyncIterator::poll_drain) pushes every item that is ready now into a
 //! [`DrainSink`] instead of returning them one `poll_next` at a time. A source
 //! then walks its items in a local loop and each adapter becomes a sink stage
 //! that wraps the next one, so the terminal's loop keeps the cursor, the
