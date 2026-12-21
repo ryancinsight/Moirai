@@ -2,9 +2,8 @@ use std::num::NonZeroUsize;
 
 use melinoe::{MelinoeCell, region::WriterShard};
 use moirai_core::error::ExecutorResult;
-use moirai_core::memory::MapOutput;
 
-use super::dispatch::{completed, indexed};
+use super::dispatch::{completed, map_collect};
 use super::worker_chunk_size;
 use crate::policy::ExecutionPolicy;
 
@@ -83,18 +82,7 @@ where
     }
     let chunk_size = NonZeroUsize::new(worker_chunk_size(len))
         .expect("invariant: each worker chunk holds at least one element");
-    let mut output = MapOutput::new(len, chunk_size);
-    let count = output.chunk_count();
-    let chunks = output.chunks();
-    indexed(count, |index| {
-        let range = chunks
-            .range(index)
-            .expect("invariant: the executor visits only configured chunks");
-        // SAFETY: each scheduled index owns its output chunk until the
-        // joined fan-out returns.
-        unsafe { chunks.write_chunk(index, range.map(&map)) };
-    })?;
-    Ok(output.into_vec())
+    map_collect(len, chunk_size, |_, range| range.map(&map))
 }
 
 /// Map each element in place with `f(index, &mut element)`, collecting the
@@ -138,21 +126,19 @@ where
         .expect("invariant: each worker chunk holds at least one element");
     let partitions =
         WriterShard::new(MelinoeCell::from_mut_slice(data)).par_chunks(chunk_size.get());
-    let mut output = MapOutput::new(len, chunk_size);
-    let chunks = output.chunks();
-    indexed(partitions.len(), |index| {
-        let start = index * chunk_size.get();
-        // SAFETY: each scheduled index identifies a distinct input chunk.
-        let mut shard = unsafe { partitions.get_unchecked_chunk(index) };
-        let values = shard
+    let f = &f;
+    // Input partitions and output chunks share `len` and `chunk_size`, so
+    // output chunk `index` is input partition `index`.
+    map_collect(len, chunk_size, |index, range| {
+        // SAFETY: `map_collect` runs each chunk index exactly once, the
+        // contract `get_unchecked_chunk` documents, and distinct partitions
+        // are disjoint element ranges.
+        let shard = unsafe { partitions.get_unchecked_chunk(index) }.into_mut_slice();
+        shard
             .iter_mut()
-            .enumerate()
-            .map(|(offset, item)| f(start + offset, item));
-        // SAFETY: the output has the input's layout, and each index is
-        // visited once in the joined fan-out.
-        unsafe { chunks.write_chunk(index, values) };
-    })?;
-    Ok(output.into_vec())
+            .zip(range)
+            .map(move |(item, position)| f(position, item))
+    })
 }
 
 #[cfg(test)]

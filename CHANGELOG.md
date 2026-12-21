@@ -50,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `moirai-executor`: `HybridExecutor::map_collect_chunks_or_inline` collects
+  ordered parallel output straight into one allocation, running each chunk
+  closure exactly once. `moirai-parallel` (`map_collect_*`,
+  `par_partition_map*`) and the `moirai-iter` borrowed and zero-copy parallel
+  maps use it in place of the hidden `moirai_core::memory::MapOutput`, which is
+  now deprecated and leaves the public surface in 0.15.0.
 - `moirai-executor`: `ExecutorBuilder::try_build` returns
   `Result<HybridExecutor, ExecutorError>`; `build` keeps its boxed error and
   now forwards to it. `ExecutorBuilder::new` reads the cached
@@ -92,7 +98,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pending` count dropped back to 0 without signalling, so a joiner that had
   seen the brief 1 and parked on an otherwise idle scheduler never woke. The
   rollback now signals quiescence like a finishing job does.
-
+- The `registry-diagnostics` and `result-diagnostics` benchmark probes are no
+  longer `#[doc(hidden)]`. They are documented, like the
+  `scheduler-diagnostics` probes, as unstable feature-gated hooks outside
+  semver.
 - `moirai-iter`: `AsyncContext::execute_iter` is no longer a sequential stub.
   It maps `batch_size` batches on the global executor's blocking lane, at
   most `max_concurrent` at a time, in input order, so I/O-bound closures

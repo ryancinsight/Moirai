@@ -21,12 +21,13 @@ static PROCESS_PARALLELISM: OnceLock<usize> = OnceLock::new();
 /// Admission backpressure never reaches this decision: the scheduler runs a
 /// chunk its queue rejects on the submitting lane (ADR-022, ISSUE-221).
 #[track_caller]
-pub(crate) fn fan_out_completed(fan_out: Result<(), moirai_core::error::ExecutorError>) {
-    if let Err(error) = fan_out {
-        panic!(
+pub(crate) fn fan_out_completed<T>(fan_out: Result<T, moirai_core::error::ExecutorError>) -> T {
+    match fan_out {
+        Ok(value) => value,
+        Err(error) => panic!(
             "invariant: indexed fan-out failed after partial execution ({error}); \
              retrying would duplicate caller side effects"
-        );
+        ),
     }
 }
 

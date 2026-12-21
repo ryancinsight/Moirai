@@ -9,8 +9,6 @@
 
 use std::{mem, num::NonZeroUsize};
 
-use moirai_core::memory::MapOutput;
-
 use super::{CACHE_CHUNK_SIZE, CACHE_LINE_SIZE, prefetch_read_data};
 use crate::base::SendPtr;
 
@@ -112,26 +110,15 @@ impl<'a, T: Sync> ZeroCopyParallelIter<'a, T> {
 
         let chunk_size = NonZeroUsize::new(self.chunk_size)
             .expect("invariant: selected cache chunks are nonempty");
-        let mut output = MapOutput::new(self.data.len(), chunk_size);
-        let num_chunks = output.chunk_count();
-        let chunks = output.chunks();
-        let map_chunk = |index| {
-            let range = chunks
-                .range(index)
-                .expect("invariant: the executor visits only configured chunks");
-            let values = self.data[range].iter().map(&func);
-            // SAFETY: joined indexed fan-out gives each index one writer.
-            unsafe { chunks.write_chunk(index, values) };
-        };
-
+        let func = &func;
         crate::base::fan_out_completed(
             moirai_executor::global()
-                .for_each_indexed_or_inline::<moirai_executor::schedule::SyncTask, _>(
-                    num_chunks, map_chunk,
+                .map_collect_chunks_or_inline::<moirai_executor::schedule::SyncTask, _, _, _>(
+                    self.data.len(),
+                    chunk_size,
+                    |_, range| self.data[range].iter().map(func),
                 ),
-        );
-
-        output.into_vec()
+        )
     }
 
     /// Reduce all elements with associative func, or return None when empty.

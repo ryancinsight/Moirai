@@ -17,10 +17,9 @@
 use std::{iter, num::NonZeroUsize};
 
 use super::policy::{ExecutionPolicy, Parallel};
-use crate::ops::dispatch::{completed, indexed};
+use crate::ops::dispatch::{completed, indexed, map_collect};
 use melinoe::cell::MelinoeCell;
 use melinoe::region::WriterShard;
-use moirai_core::memory::MapOutput;
 use moirai_executor::initialize;
 
 mod fallible;

@@ -4,6 +4,9 @@
 //! scheduler internals. They let the benchmark/diagnostic contract exercise
 //! queue publication, worker wakeup, job representation, and join behavior
 //! without adding a second scheduler implementation.
+//!
+//! Compiled only with the `scheduler-diagnostics` feature, which is unstable:
+//! not covered by semver and open to change in any release.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
