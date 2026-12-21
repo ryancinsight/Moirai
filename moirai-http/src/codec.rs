@@ -7,7 +7,11 @@ use moirai_async::io::{AsyncReadExt, AsyncWrite};
 
 use crate::wire::{CRLF, append_content_length, append_field, write_head_and_body};
 
+mod framing;
 mod response_buffer;
+#[cfg(test)]
+mod response_tests;
+use framing::{Framing, MAX_INTERIM_RESPONSES};
 use response_buffer::{ResponseBuffer, eof};
 
 /// Default ceiling on the total bytes buffered while parsing one response
@@ -79,8 +83,16 @@ pub async fn write_request<S: AsyncWrite + Unpin>(
 
 /// Parse a full HTTP response from `stream`. `is_head` suppresses body reading.
 ///
+/// Interim `1xx` responses other than `101` are read and discarded until the
+/// final response arrives (RFC 9110 §15.2). `keep_alive` is set only when
+/// the response is framed, its `Connection` options and HTTP version allow
+/// persistence, and no bytes past the response were already read, so a
+/// pooled connection never carries a later message's bytes.
+///
 /// # Errors
-/// Propagates I/O errors and returns `InvalidData` on malformed responses.
+/// Propagates I/O errors and returns `InvalidData` on malformed responses,
+/// conflicting or non-digit `Content-Length` values, or more than 32 interim
+/// responses.
 pub async fn read_response<S: AsyncReadExt + Unpin>(
     stream: &mut S,
     is_head: bool,
@@ -89,8 +101,10 @@ pub async fn read_response<S: AsyncReadExt + Unpin>(
 ) -> io::Result<Response> {
     let mut r = ResponseBuffer::new(stream, max_response_bytes);
 
-    // Read until the header block is complete.
-    let (status, headers) = loop {
+    let mut interim = 0usize;
+    // Read heads until a final one; interim heads are skipped without
+    // materializing their fields.
+    let (status, minor_version, headers) = loop {
         let mut header_storage = [httparse::EMPTY_HEADER; 96];
         let mut resp = httparse::Response::new(&mut header_storage);
         match resp.parse(r.pending()) {
@@ -98,6 +112,18 @@ pub async fn read_response<S: AsyncReadExt + Unpin>(
                 let status = resp
                     .code
                     .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no status code"))?;
+                if framing::is_skippable_interim(status) {
+                    r.consume(consumed);
+                    interim = interim.saturating_add(1);
+                    if interim > MAX_INTERIM_RESPONSES {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "too many interim responses",
+                        ));
+                    }
+                    continue;
+                }
+                let minor_version = resp.version.unwrap_or(1);
                 let headers: Vec<(String, String)> = resp
                     .headers
                     .iter()
@@ -109,7 +135,7 @@ pub async fn read_response<S: AsyncReadExt + Unpin>(
                     })
                     .collect();
                 r.consume(consumed);
-                break (status, headers);
+                break (status, minor_version, headers);
             }
             Ok(httparse::Status::Partial) => {
                 if r.fill().await? == 0 {
@@ -125,53 +151,59 @@ pub async fn read_response<S: AsyncReadExt + Unpin>(
         }
     };
 
-    let find = |n: &str| {
+    let values = |n: &'static str| {
         headers
             .iter()
-            .find(|(k, _)| k == n)
+            .filter(move |(k, _)| k == n)
             .map(|(_, v)| v.as_str())
     };
-    let chunked = find("transfer-encoding").is_some_and(|v| {
-        v.as_bytes()
-            .windows(b"chunked".len())
-            .any(|encoding| encoding.eq_ignore_ascii_case(b"chunked"))
-    });
-    // RFC 9112 §6.3: a present-but-unparseable Content-Length is a framing
-    // error that must fail the message (response-desync hazard) — it must NOT
-    // silently degrade to read-to-EOF framing. Absent header => EOF framing.
-    let content_length: Option<usize> = match find("content-length") {
-        Some(v) => Some(v.trim().parse().map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("malformed Content-Length: {v:?}"),
-            )
-        })?),
-        None => None,
-    };
-    let conn_close = find("connection")
-        .map(|v| v.eq_ignore_ascii_case("close"))
-        .unwrap_or(false);
-    // Bodyless per RFC 9112: HEAD, 1xx, 204, 304.
-    let bodyless = is_head || status == 204 || status == 304 || (100..200).contains(&status);
-
-    let (body, framed) = if bodyless {
-        (Vec::new(), true)
-    } else if chunked {
-        (r.read_chunked().await?, true)
-    } else if let Some(len) = content_length {
-        let mut body = Vec::new();
-        r.append_body(&mut body, len).await?;
-        (body, true)
+    let transfer_encoding_present = values("transfer-encoding").next().is_some();
+    let chunked_final = framing::chunked_is_final(values("transfer-encoding"));
+    // RFC 9112 §6.3: a present-but-unparseable or conflicting Content-Length is
+    // a framing error that must fail the message (response-desync hazard). It
+    // is ignored when Transfer-Encoding governs the framing.
+    let content_length = if transfer_encoding_present {
+        framing::content_length(values("content-length"))
+            .ok()
+            .flatten()
     } else {
-        // No framing: body runs to EOF; the connection cannot be reused.
-        (r.read_to_eof().await?, false)
+        framing::content_length(values("content-length"))?
     };
+    let persistence = framing::persistence(values("connection"));
+    // Bodyless per RFC 9112: HEAD, 1xx (here only 101), 204, 304.
+    let bodyless = is_head || status == 204 || status == 304 || (100..200).contains(&status);
+    let (framing, framing_reusable) = framing::framing(
+        bodyless,
+        transfer_encoding_present,
+        chunked_final,
+        content_length,
+    );
+
+    // `drained` is true when no byte past this response was read ahead.
+    let (body, drained) = match framing {
+        Framing::None => (Vec::new(), r.pending().is_empty()),
+        Framing::Chunked => {
+            let body = r.read_chunked().await?;
+            (body, r.pending().is_empty())
+        }
+        Framing::Length(len) => {
+            let mut body = Vec::new();
+            r.append_body(&mut body, len).await?;
+            (body, r.pending().is_empty())
+        }
+        Framing::UntilClose => (r.read_to_eof().await?, false),
+    };
+
+    let keep_alive = framing_reusable
+        && drained
+        && status != 101
+        && framing::reusable(minor_version, persistence);
 
     Ok(Response {
         status,
         headers,
         body,
-        keep_alive: framed && !conn_close,
+        keep_alive,
     })
 }
 
@@ -266,14 +298,14 @@ mod tests {
 
     /// In-memory reader that yields a fixed byte script, then EOF. Never returns
     /// `Pending`, so the response future resolves on a single poll.
-    struct MockReader {
+    pub(super) struct MockReader {
         data: Vec<u8>,
         pos: usize,
         max_read: usize,
     }
 
     impl MockReader {
-        fn new(data: Vec<u8>) -> Self {
+        pub(super) fn new(data: Vec<u8>) -> Self {
             Self {
                 data,
                 pos: 0,
@@ -303,7 +335,7 @@ mod tests {
         }
     }
 
-    fn read(data: Vec<u8>, max: usize) -> io::Result<Response> {
+    pub(super) fn read(data: Vec<u8>, max: usize) -> io::Result<Response> {
         moirai::block_on(read_response(&mut MockReader::new(data), false, max))
     }
 
