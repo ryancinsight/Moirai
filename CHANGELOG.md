@@ -117,6 +117,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `moirai-executor`: a panicking idle hook no longer kills its worker with
+  accepted work still queued. The worker closes admission, drains the jobs
+  already accepted, then resumes the hook's panic (recovered from the held
+  `fix/idle-hook-drain` branch, #791).
 - `moirai-pal`: a browser file size above `Number.MAX_SAFE_INTEGER` is
   rejected, since the browser can no longer report it exactly.
 - `ThreadScheduler::join` no longer returns while work is still queued. Its

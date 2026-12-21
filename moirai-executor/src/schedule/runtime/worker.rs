@@ -104,8 +104,9 @@ fn drain_after_idle_hook_failure<const BLOCKING_QUEUE_CAPACITY: usize>(
     worker_id: usize,
     owner: &mut WorkerQueueOwner,
 ) {
+    let mut lifo_polls = 0u8;
     loop {
-        if let Some(job) = next_job(inner, worker_id, owner) {
+        if let Some(job) = next_job(inner, worker_id, owner, &mut lifo_polls) {
             execute_job(inner, worker_id, job);
         } else if is_quiescent(inner) {
             break;
