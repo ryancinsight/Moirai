@@ -328,6 +328,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `shutdown_timeout` runs that cancellation on its helper thread and counts
   setup time against the caller's bound (ADR 0084, recovered from the held
   `rescue/moirai-moirai-618-task-lifecycle` branch, #791).
+- `moirai-executor`: the shutdown sweep publishes the cancel request of
+  every live async task before it wakes any of them. A task woken early used
+  to settle, and run its completion, while later tasks of the same sweep
+  still looked live (recovered from the held
+  `rescue/moirai-moirai-618-task-lifecycle` branch, #791).
 - `moirai-executor`: every task publishes its result before running
   `wait_for_task` waiters, so a woken waiter can collect it; a waiter used to
   run first and could not even `join` the handle. A panicking waiter no longer

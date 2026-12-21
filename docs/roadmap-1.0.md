@@ -100,7 +100,7 @@ row says so.
 
 | Version | Crates | Work | Exit |
 | --- | --- | --- | --- |
-| 0.14.1 | workspace | #791: recover or retire the six held branches (task lifecycle and deadlines among them); retarget or close the HTTP perf drafts #758 and #760, which still name 0.12.8. Evidence-only unless a branch is recovered; a recovered branch that changes public API goes to 0.15.0. Recovered so far (additive): the idle-hook drain, task-wait deadlines, awaitable task handles with waiter release on drop (ADR 0083), and async task ownership and settlement: shutdown cancels parked async work, results publish before waiters, and destructor and waiter panics are contained (ADR 0084). Held for 0.15.0: the `ExecutorMetrics` `publication_panics` and `waiter_panics` counters, which add fields to an exhaustive public struct. | Each ref has a linked PR or retirement proof. |
+| 0.14.1 | workspace | #791: recover or retire the six held branches (task lifecycle and deadlines among them); retarget or close the HTTP perf drafts #758 and #760, which still name 0.12.8. Evidence-only unless a branch is recovered; a recovered branch that changes public API goes to 0.15.0. Recovered so far (additive): the idle-hook drain, task-wait deadlines, awaitable task handles with waiter release on drop (ADR 0083), and async task ownership and settlement: shutdown cancels parked async work, results publish before waiters, and destructor and waiter panics are contained (ADR 0084). The shutdown sweep now cancels every task before waking any. Each held ref's outcome is in [#791 held refs](#791-held-refs). Held for 0.15.0: the `ExecutorMetrics` `publication_panics` and `waiter_panics` counters, which add fields to an exhaustive public struct. | Each ref has a linked PR or retirement proof. |
 | 0.14.2 | iter | Moved into 0.14.0: #801 landed before 0.14.0 was published, so its breaking parts ride in that release. `AsyncIterator` is poll-driven (ADR 0018), adapters are lazy and never `block_on` inside `poll`, `take`/`skip` stop pulling, and terminals store the in-flight future inline. | Done (#801 regression tests). |
 | 0.14.3 | iter, parallel | Typed `ExecutionError` for the `moirai-iter` execution contexts (no `Box<dyn Error>`; landed before 0.14.0, so it rides in 0.14.0). In `moirai-parallel`, fallible `try_*` variants beside the panicking `par_*` functions and a sequential fallback when the executor is shutting down, matching `join_with`; real `AsyncContext` on the runtime behind the existing synchronous `execute`/`execute_iter` signatures. Done: #912, #913, #915 (executor `_or_inline` fan-out, scope flush), #916, and the `AsyncContext` blocking-lane batches. | Serial-oracle tests for each `try_*`. |
 | 0.14.4 | core, async, iter, scheduler, metrics | Done before this roadmap: #830 moved the #781 durations to `Duration`/`Instant` and the rate limiter to `aequitas::Frequency`. Byte budgets remain for 0.14.10. | #781 stays open for bytes only. |
@@ -117,6 +117,20 @@ row says so.
 QUIC runs beside this line: #833, #896 and #831 (owned by the Atlas release
 task) land, then QUIC `0.13.0` publishes with the `0.14` cohort it needs.
 Its throughput, memory and allocation work continues as QUIC patches.
+
+#### #791 held refs
+
+Every commit on the six held refs was compared with main (112 unique
+commits; the `codex/*` commits also sit on the rescue branch).
+
+| Ref | Outcome |
+| --- | --- |
+| `fix/idle-hook-drain` | On main (#925). Retire. |
+| `codex/task-deadlines` | Wait deadlines on main (#926); the sleeper-exit test is superseded by the shared timer driver (#927). Retire. |
+| `fix/pal-webview-limits-gate` | `webview_limits` gating and typed clipboard refusals are on main; the `0.10.1` advisory bump is obsolete. Retire. |
+| `codex/result-wake` | Awaitable handles and waiter release on main (#928); the `StateWord` split is superseded. Left: the result-cell waiter state machine (`b9dcf909`, `885c5474`), additive but an unsafe rewrite on top of main's `take_waiter`. |
+| `codex/task-lifecycle` | Result awaiting and nested results on main (#928, #929). Left: the same result-cell items. |
+| `rescue/moirai-moirai-618-task-lifecycle` | Settlement and retention on main (#929, #930); cancel-before-wake recovered here. Breaking, for 0.15.0: owned completion waiters (ADR 0089), typed executor errors, shared shutdown ownership (ADR 0090), the `ExecutorMetrics` panic counters, and fallible `Timer::new`/`sleep`. Owner's call: the QUIC diagnosis scripts and workflows (about 24 commits). Stale: the dependency floors, which 0.15.4 replaces with current versions. Do not recover from merge `7f08015c`, which drops `KNOWN_DEADLINE_LIMITS`. |
 
 ### 0.15.0: the breaking freeze
 
