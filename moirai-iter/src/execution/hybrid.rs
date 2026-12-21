@@ -10,6 +10,10 @@ use super::base::ExecutionBase;
 use super::parallel::ParallelContext;
 
 /// Hybrid context that adapts between parallel and async execution
+///
+/// Its [`ExecutionStrategy::Async`] arm runs CPU-bound work on the calling
+/// thread, which is the right lane for inputs too small to pay for a parallel
+/// fan-out; use [`AsyncContext`] directly for I/O-bound closures.
 #[derive(Clone)]
 pub struct HybridContext {
     pub(super) parallel_context: ParallelContext,
@@ -103,7 +107,8 @@ pub struct PerformanceHistory {
 pub enum ExecutionStrategy {
     /// Run work on the parallel (CPU thread) context.
     Parallel,
-    /// Run work on the async context.
+    /// Run work on the calling thread, the hybrid context's choice for
+    /// inputs too small for a parallel fan-out to pay off.
     Async,
 }
 
@@ -305,7 +310,10 @@ impl HybridContext {
         let start = Instant::now();
         let result = match strategy {
             ExecutionStrategy::Parallel => self.parallel_context.execute_iter(items, func),
-            ExecutionStrategy::Async => self.async_context.execute_iter(items, func),
+            // The hybrid context adapts CPU-bound work between the compute
+            // pool and the caller; it does not move work to the blocking lane
+            // as `AsyncContext::execute_iter` does for I/O-bound closures.
+            ExecutionStrategy::Async => Ok(items.into_iter().map(func).collect()),
         };
         self.record_sample(strategy, start.elapsed(), item_count);
 

@@ -398,3 +398,54 @@ fn hybrid_and_async_contexts_dispatch_filter_and_reduce_and_record_samples() {
         assert_eq!(facade_reduced, Some("0-2-4-6-8-10".to_string()));
     });
 }
+
+// I/O-bound batches overlap on the blocking lane, at most `max_concurrent` at a
+// time, and the results keep input order.
+#[test]
+fn async_context_execute_iter_overlaps_blocking_batches_within_its_bound() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let (active_in, peak_in) = (active.clone(), peak.clone());
+
+    let mapped = AsyncContext::with_batch_size(1)
+        .with_max_concurrent(2)
+        .execute_iter((0..8_u64).collect(), move |value| {
+            let now = active_in.fetch_add(1, Ordering::SeqCst) + 1;
+            peak_in.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            active_in.fetch_sub(1, Ordering::SeqCst);
+            value * 10
+        })
+        .expect("async context map");
+
+    assert_eq!(mapped, (0..8).map(|value| value * 10).collect::<Vec<_>>());
+    assert!(
+        peak.load(Ordering::SeqCst) <= 2,
+        "never more than max_concurrent at once"
+    );
+    if std::thread::available_parallelism().map_or(1, usize::from) >= 2 {
+        assert_eq!(peak.load(Ordering::SeqCst), 2, "blocking batches overlap");
+    }
+}
+
+#[test]
+fn async_context_execute_iter_runs_a_single_batch_on_the_caller() {
+    let caller = std::thread::current().id();
+    let mapped = AsyncContext::with_batch_size(16)
+        .execute_iter((0..16_u32).collect(), move |value| {
+            assert_eq!(std::thread::current().id(), caller);
+            value + 1
+        })
+        .expect("async context map");
+    assert_eq!(mapped, (1..=16).collect::<Vec<_>>());
+}
+
+#[test]
+#[should_panic(expected = "AsyncContext::execute_iter")]
+fn async_context_execute_iter_reports_a_panicking_batch() {
+    let _ = AsyncContext::with_batch_size(1).execute_iter((0..8_u32).collect(), |value| {
+        assert_ne!(value, 5, "batch failed");
+        value
+    });
+}
