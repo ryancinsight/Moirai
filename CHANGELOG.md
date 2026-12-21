@@ -122,6 +122,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MAX_BYTES` on 64-bit targets. The raw forms stay undeprecated until
   0.15.0, so a downstream `-D warnings` build does not break on a patch
   update.
+- Typed byte budgets, audit completion (roadmap 0.14.10). The remaining
+  public byte counts outside QUIC gain `ByteSize` forms beside the raw ones:
+  - `moirai-pal`: `UdpBufferConfig::with_receive_size`/`with_send_size`, which
+    take `Option<ByteSize>` so `None` clears a request back to the kernel
+    default (the raw `NonZeroUsize` setters cannot), and reject zero, partial
+    or oversized sizes with `InvalidInput`; `UdpBufferConfig::receive_size`/
+    `send_size` and `UdpBufferSizes::receive_size`/`send_size` getters.
+  - `moirai-core`: `SharedMemory::create_sized`, `open_sized` and (Unix)
+    `create_with_mode_sized`, rejecting an unusable size as
+    `IpcError::InvalidArgument`.
+  - `moirai-sync`: `ShardedResourcePool::take_at_least_size` and a provided
+    `SizeBounded::byte_size`.
+  - `moirai-async`: `data_received`/`data_sent` on `ServerStats`,
+    `TcpServerStats`, `UdpStats`, `UdpSocketStats` and `ConnectionInfo`;
+    `data_read`/`data_written` on `ConnectionStats` and `FileStats`;
+    `ConnectionStats::from_data` and `ConnectionPool::record_data`.
+  Getters return `Result`, since a raw counter or request can exceed
+  `MAX_BYTES`. Left raw on purpose: element counts, I/O transfer counts
+  (`read`/`write` return values, `Payload::len`), `pub const` limits, the
+  `moirai-parallel` `unit_bytes` kernel arguments (`units_per_task_of` is their
+  typed planning entry), `moirai-utils` (below `moirai-core`), and the
+  presentation surface leaving in #848 (WebView bridge, canvas, Win32).
 - `moirai-executor`: `HybridExecutor::map_collect_chunks_or_inline` collects
   ordered parallel output straight into one allocation, running each chunk
   closure exactly once. `moirai-parallel` (`map_collect_*`,
