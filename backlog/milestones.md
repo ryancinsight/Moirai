@@ -33,6 +33,8 @@ Publish the stable unified execution surface after the core and transport
 exits, the 0.14 platform/distribution sprints, the 0.15 API sprints and the
 release candidates. The [release checklist](../docs/checklist.md#v100-release-checklist)
 defines the evidence and publication sequence.
+The [1.0 roadmap](../docs/roadmap-1.0.md) schedules the API freeze, the
+release candidates and the 1.0.x patches.
 
 - standing: Pass the workspace quality, documentation, SemVer and package gates.
   Close open correctness items affecting the supported release.
