@@ -87,6 +87,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   interleaving; this was the occasional `lifo_slot_budget_prevents_starvation_of_external_job`
   failure in CI.
 
+- `ThreadScheduler::join` no longer waits forever after an admission is rolled
+  back. When a submission was refused (shutdown or a full queue), its
+  `pending` count dropped back to 0 without signalling, so a joiner that had
+  seen the brief 1 and parked on an otherwise idle scheduler never woke. The
+  rollback now signals quiescence like a finishing job does.
+
 - `moirai-iter`: `AsyncContext::execute_iter` is no longer a sequential stub.
   It maps `batch_size` batches on the global executor's blocking lane, at
   most `max_concurrent` at a time, in input order, so I/O-bound closures

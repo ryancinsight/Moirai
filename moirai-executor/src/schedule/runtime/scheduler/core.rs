@@ -10,7 +10,8 @@ use moirai_core::{
 use super::super::super::{class::WorkClass, job::ScheduledJob};
 use super::super::types::{BoundedContendedWake, ThreadScheduler, get_current_worker_id};
 use super::super::worker::{
-    JOIN_FAST_SPIN_ATTEMPTS, is_quiescent, lock_mutex, wake_contended_workers, wake_worker,
+    JOIN_FAST_SPIN_ATTEMPTS, is_quiescent, lock_mutex, notify_quiescent, wake_contended_workers,
+    wake_worker,
 };
 
 /// A per-thread round-robin ticket for spreading queued submissions across
@@ -175,7 +176,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         // Either admission sees shutdown and rolls back, or a draining worker
         // sees this pending publication and remains available to execute it.
         if self.inner.shutdown.load(Ordering::SeqCst) {
-            self.inner.pending_tasks.fetch_sub(1, Ordering::SeqCst);
+            self.rollback_pending();
             return Err(ExecutorError::ShuttingDown);
         }
 
@@ -198,7 +199,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         };
 
         if let Some(rejected) = rejected {
-            self.inner.pending_tasks.fetch_sub(1, Ordering::SeqCst);
+            self.rollback_pending();
             // Back in the caller's slot: it never entered a queue, so whoever
             // owns the slot can still run it.
             *job = Some(rejected);
@@ -234,6 +235,20 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             }
         }
         Ok(())
+    }
+
+    /// Undo an admission's `pending_tasks` increment.
+    ///
+    /// A joiner may have seen the transient 1 and parked, and nothing else
+    /// would wake it if the scheduler is otherwise idle, so the decrement that
+    /// returns the counter to 0 signals quiescence like a finishing job does.
+    /// SeqCst: the store half of the same Dekker handshake as the `active`
+    /// decrement in `execute_job` (store `pending -> 0`, then load
+    /// `join_waiters`, against the joiner's register-then-check).
+    pub(in crate::schedule::runtime) fn rollback_pending(&self) {
+        if self.inner.pending_tasks.fetch_sub(1, Ordering::SeqCst) == 1 {
+            notify_quiescent(&self.inner);
+        }
     }
 
     /// Approximate number of queued jobs.

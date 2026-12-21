@@ -334,11 +334,13 @@ fn execute_job_with_counters<const BLOCKING_QUEUE_CAPACITY: usize>(
     active_workers.fetch_add(1, Ordering::Release);
     pending_tasks.fetch_sub(1, Ordering::Release);
 
-    // SeqCst: these counters double as the completion epoch that
-    // `is_quiescent` brackets its counter reads with. A job's increment must
-    // follow, in the SeqCst total order, every admission the job made, so a
-    // joiner whose snapshot missed a child admission also sees the epoch move.
-    // (On x86 every `lock xadd` is already a full barrier, so this is free.)
+    // These counters double as the completion epoch that `is_quiescent`
+    // brackets its counter reads with. The increment must be a release that
+    // follows the job's admissions and precedes its `active` decrement, so a
+    // joiner whose zero `active` read acquired that decrement sees the epoch
+    // move. SeqCst is stronger than the proof needs; it keeps every quiescence
+    // atom in one total order and is free on x86, where every `lock xadd` is
+    // already a full barrier.
     if job.execute(worker_id) {
         inner.completed_tasks.fetch_add(1, Ordering::SeqCst);
     } else {
