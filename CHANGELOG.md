@@ -63,6 +63,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `counter`/`gauge`/`histogram` to panic on colliding/reserved names instead of
   emitting duplicate families, and preserves zero-allocation lookup hits.
 
+### Fixed
+
+- `moirai-quic`: QUIC admission uses atomic `try_update`; ordering and
+  overflow behavior are unchanged.
+- Archived QUIC measurements are verified against the lockfile they were
+  measured with (a snapshot beside them), so a later workspace lock change no
+  longer fails the recovery evidence tests. Live recovery runs continue to use
+  the workspace lockfile.
+
 ## [1.0.0-rc.1] - Unreleased
 
 ### Changed

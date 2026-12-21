@@ -90,7 +90,7 @@ def protocol_trace(text, success):
             "before_drain": terminal[0] if terminal else None, "last": samples[-1]}
 
 
-def trace_audit(shards):
+def trace_audit(shards, *, archived=False):
     result = audit(shards)
     observed = any("engine_observation" in s for s in shards)
     if observed:
@@ -102,7 +102,7 @@ def trace_audit(shards):
         require(all(s.get("engine_observation") == shards[0].get("engine_observation")
                     for s in shards), "mixed diagnostic engine provenance")
         provenance = shards[0]["engine_observation"]
-        verify_provenance(provenance, root)
+        verify_provenance(provenance, root, archived=archived)
         require(provenance["patch_sha256"] == patch and provenance["version"] == "0.11.19",
                 "diagnostic patch identity differs")
         require(all(s["lock_sha256"] == provenance["canonical_lock_sha256"] for s in shards),
@@ -144,10 +144,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shards", nargs="+", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--archive-03dcc4a3", action="store_true",
+                        help="verify the archived 03dcc4a3 observation against its measured lock")
     args = parser.parse_args()
     shards = [json.loads(gzip.decompress(p.read_bytes()) if p.suffix == ".gz" else p.read_bytes())
               for p in args.shards]
-    result = trace_audit(shards)
+    result = trace_audit(shards, archived=args.archive_03dcc4a3)
     args.output.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result["counts"], indent=2))
 

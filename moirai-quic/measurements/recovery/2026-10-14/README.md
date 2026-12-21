@@ -293,9 +293,14 @@ Run the Python contract tests, then independently recompute:
 python3 -m unittest discover -s scripts/tests -p 'test_quic*.py'
 python3 scripts/quic_trace_audit.py moirai-quic/measurements/recovery/2026-10-14/140d60cf-{matrix,fairness}-*.json.gz --output /tmp/quic-trace-audit.json
 python3 scripts/quic_recovery_audit.py --original-gate moirai-quic/measurements/recovery/2026-10-14/140d60cf-default-matrix.json.gz --output /tmp/quic-original-audit.json
-python3 scripts/quic_trace_audit.py moirai-quic/measurements/recovery/2026-10-14/state/03dcc4a3-{matrix,fairness}-*.json.gz --output /tmp/quic-state-audit.json
+python3 scripts/quic_trace_audit.py --archive-03dcc4a3 moirai-quic/measurements/recovery/2026-10-14/state/03dcc4a3-{matrix,fairness}-*.json.gz --output /tmp/quic-state-audit.json
 python3 scripts/quic_recovery_audit.py --original-gate moirai-quic/measurements/recovery/2026-10-14/state/03dcc4a3-original-matrix.json.gz --output /tmp/quic-state-original-audit.json
 ```
+
+The archive option checks `Cargo.lock.snapshot` against the SHA-256 of
+[the measured lock](https://github.com/ryancinsight/Moirai/blob/03dcc4a31d7f793e4cb1cb7d96ff74f47033946c/Cargo.lock).
+It reconstructs the diagnostic lock and verifies the registry source and patch.
+Omit this option for live runs, which use the current workspace lockfile.
 
 To reproduce the supplementary local fault experiment, choose a fresh task-owned
 output directory and build the observer as in the workflow. Preserve its baseline
