@@ -121,6 +121,39 @@ impl ExecutorBuilder {
         self.config.cleanup = config;
         self
     }
+
+    /// The configuration built so far.
+    ///
+    /// ```
+    /// use moirai_core::executor::ExecutorBuilder;
+    ///
+    /// let builder = ExecutorBuilder::new().worker_threads(3);
+    /// assert_eq!(builder.config().worker_threads(), 3);
+    /// ```
+    #[must_use]
+    pub const fn config(&self) -> &ExecutorConfig {
+        &self.config
+    }
+
+    /// Finish the builder and return its [`ExecutorConfig`].
+    ///
+    /// The configuration is what an executor constructor such as
+    /// `moirai_executor::HybridExecutor::new` takes.
+    ///
+    /// ```
+    /// use moirai_core::executor::ExecutorBuilder;
+    ///
+    /// let config = ExecutorBuilder::new()
+    ///     .worker_threads(2)
+    ///     .thread_name_prefix("io")
+    ///     .into_config();
+    /// assert_eq!(config.worker_threads(), 2);
+    /// assert_eq!(config.thread_name_prefix(), "io");
+    /// ```
+    #[must_use]
+    pub fn into_config(self) -> ExecutorConfig {
+        self.config
+    }
 }
 
 impl Default for ExecutorBuilder {

@@ -193,14 +193,50 @@ pub struct TaskBuilder {
 impl TaskBuilder {
     /// Creates a new task builder with default settings.
     ///
+    /// The builder's context carries the placeholder id `TaskId(0)`. The
+    /// executors assign their own ids at spawn and do not read it; use
+    /// [`Self::from_id`] when the task's context should carry a real id.
+    ///
     /// # Returns
     /// A new builder instance ready for configuration
     #[must_use]
     pub fn new() -> Self {
-        // Generate a dummy ID for now - this should be replaced by the executor
-        Self {
-            context: TaskContext::new(TaskId::new(0)),
-        }
+        Self::from_id(TaskId::new(0))
+    }
+
+    /// Creates a task builder whose context carries `id`.
+    ///
+    /// ```
+    /// use moirai_core::{Priority, Task, TaskBuilder, TaskId};
+    ///
+    /// let task = TaskBuilder::from_id(TaskId::new(42))
+    ///     .priority(Priority::High)
+    ///     .build(|| 6 * 7);
+    /// assert_eq!(task.context().id, TaskId::new(42));
+    /// assert_eq!(task.context().priority, Priority::High);
+    /// assert_eq!(task.execute(), 42);
+    /// ```
+    #[must_use]
+    pub const fn from_id(id: TaskId) -> Self {
+        Self::from_context(TaskContext::new(id))
+    }
+
+    /// Creates a task builder from an existing context, keeping its id,
+    /// priority and name.
+    ///
+    /// ```
+    /// use moirai_core::{Priority, Task, TaskBuilder, TaskContext, TaskId};
+    ///
+    /// let context = TaskContext::new(TaskId::new(9))
+    ///     .with_priority(Priority::Low)
+    ///     .with_name("flush");
+    /// let task = TaskBuilder::from_context(context).build(|| ());
+    /// assert_eq!(task.context().id, TaskId::new(9));
+    /// assert_eq!(task.context().name, Some("flush"));
+    /// ```
+    #[must_use]
+    pub const fn from_context(context: TaskContext) -> Self {
+        Self { context }
     }
 
     /// Sets the priority level for the task.

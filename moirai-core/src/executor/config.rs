@@ -64,6 +64,82 @@ impl Default for ExecutorConfig {
     }
 }
 
+impl ExecutorConfig {
+    /// Number of worker threads for parallel tasks.
+    ///
+    /// Build a configuration with [`ExecutorBuilder`](super::ExecutorBuilder)
+    /// and read it back through these getters:
+    ///
+    /// ```
+    /// use moirai_core::executor::{CleanupConfig, ExecutorBuilder, WorkerPlacement};
+    ///
+    /// let config = ExecutorBuilder::new()
+    ///     .worker_threads(2)
+    ///     .async_threads(1)
+    ///     .max_global_queue_size(64)
+    ///     .local_queue_initial_capacity(16)
+    ///     .thread_name_prefix("app-worker")
+    ///     .worker_placement(WorkerPlacement::Unbound)
+    ///     .cleanup_config(CleanupConfig::default().with_max_retained_tasks(2_048))
+    ///     .into_config();
+    ///
+    /// assert_eq!(config.worker_threads(), 2);
+    /// assert_eq!(config.async_threads(), 1);
+    /// assert_eq!(config.max_global_queue_size(), 64);
+    /// assert_eq!(config.local_queue_initial_capacity(), 16);
+    /// assert_eq!(config.thread_name_prefix(), "app-worker");
+    /// assert_eq!(config.worker_placement(), WorkerPlacement::Unbound);
+    /// assert_eq!(config.cleanup().max_retained_tasks(), 2_048);
+    /// ```
+    #[must_use]
+    pub const fn worker_threads(&self) -> usize {
+        self.worker_threads
+    }
+
+    /// Number of threads dedicated to async tasks.
+    #[must_use]
+    pub const fn async_threads(&self) -> usize {
+        self.async_threads
+    }
+
+    /// Maximum aggregate size of the workers' external admission queues.
+    #[must_use]
+    pub const fn max_global_queue_size(&self) -> usize {
+        self.max_global_queue_size
+    }
+
+    /// Initial slot count for each resizable per-worker local priority queue.
+    #[must_use]
+    pub const fn local_queue_initial_capacity(&self) -> usize {
+        self.local_queue_initial_capacity
+    }
+
+    /// Thread name prefix for worker threads.
+    #[must_use]
+    pub fn thread_name_prefix(&self) -> &str {
+        &self.thread_name_prefix
+    }
+
+    /// Whether each worker is confined to one logical processor.
+    #[must_use]
+    pub const fn worker_placement(&self) -> WorkerPlacement {
+        self.worker_placement
+    }
+
+    /// Whether metrics collection is enabled.
+    #[cfg(feature = "metrics")]
+    #[must_use]
+    pub const fn metrics_enabled(&self) -> bool {
+        self.enable_metrics
+    }
+
+    /// Completed-task retention configuration.
+    #[must_use]
+    pub const fn cleanup(&self) -> &CleanupConfig {
+        &self.cleanup
+    }
+}
+
 /// Configuration for completed-task retention.
 ///
 /// The executor releases the state of finished tasks in whole blocks of 1,024
@@ -106,5 +182,60 @@ impl Default for CleanupConfig {
             enable_automatic_cleanup: true,
             max_retained_tasks: 10_000,
         }
+    }
+}
+
+impl CleanupConfig {
+    /// Set how long finished-task metadata stays observable.
+    ///
+    /// ```
+    /// use core::time::Duration;
+    /// use moirai_core::executor::CleanupConfig;
+    ///
+    /// let cleanup = CleanupConfig::default()
+    ///     .with_task_retention_duration(Duration::from_secs(30))
+    ///     .with_automatic_cleanup(true)
+    ///     .with_max_retained_tasks(4_096);
+    ///
+    /// assert_eq!(cleanup.task_retention_duration(), Duration::from_secs(30));
+    /// assert!(cleanup.automatic_cleanup_enabled());
+    /// assert_eq!(cleanup.max_retained_tasks(), 4_096);
+    /// ```
+    #[must_use]
+    pub const fn with_task_retention_duration(mut self, duration: core::time::Duration) -> Self {
+        self.task_retention_duration = duration;
+        self
+    }
+
+    /// Set whether the executor releases finished-task metadata at all.
+    #[must_use]
+    pub const fn with_automatic_cleanup(mut self, enabled: bool) -> Self {
+        self.enable_automatic_cleanup = enabled;
+        self
+    }
+
+    /// Set the most finished tasks retained regardless of age.
+    #[must_use]
+    pub const fn with_max_retained_tasks(mut self, tasks: usize) -> Self {
+        self.max_retained_tasks = tasks;
+        self
+    }
+
+    /// How long finished-task metadata stays observable.
+    #[must_use]
+    pub const fn task_retention_duration(&self) -> core::time::Duration {
+        self.task_retention_duration
+    }
+
+    /// Whether the executor releases finished-task metadata at all.
+    #[must_use]
+    pub const fn automatic_cleanup_enabled(&self) -> bool {
+        self.enable_automatic_cleanup
+    }
+
+    /// Most finished tasks retained regardless of age.
+    #[must_use]
+    pub const fn max_retained_tasks(&self) -> usize {
+        self.max_retained_tasks
     }
 }

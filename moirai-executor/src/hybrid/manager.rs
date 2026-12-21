@@ -8,7 +8,7 @@ use moirai_core::{
     task::TaskId,
 };
 
-use super::HybridExecutor;
+use super::{HybridExecutor, async_state::AsyncTasks};
 use crate::registry::CancelOutcome;
 use crate::schedule::WorkScheduler;
 use crate::task::TaskMetadata;
@@ -40,12 +40,8 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
     /// already-completed task is a no-op `Ok(())`. An unknown task ID is an
     /// error.
     fn cancel_task(&self, id: TaskId) -> ExecutorResult<()> {
-        match self.task_registry.request_cancel(id.0) {
-            Some(CancelOutcome::Requested) => {
-                self.async_tasks.wake(id.0);
-                Ok(())
-            }
-            Some(CancelOutcome::AlreadyCompleted) => Ok(()),
+        match AsyncTasks::cancel(&self.task_registry, id.0) {
+            Some(CancelOutcome::Requested | CancelOutcome::AlreadyCompleted) => Ok(()),
             None => Err(ExecutorError::SpawnFailed(TaskError::InvalidOperation)),
         }
     }
@@ -122,16 +118,16 @@ impl<S: WorkScheduler> TaskManager for HybridExecutor<S> {
     /// `priority` is the value recorded at spawn; timing fields come from the
     /// registry's lifecycle timestamps.
     fn task_stats(&self, id: TaskId) -> Option<TaskStats> {
-        self.task_registry
-            .get_metadata(id.0)
-            .map(|metadata| TaskStats {
+        self.task_registry.get_metadata(id.0).map(|metadata| {
+            TaskStats::new(
                 id,
-                priority: metadata.priority,
-                status: status_of(&metadata),
-                spawn_time: metadata.created_at,
-                start_time: metadata.started_at,
-                completion_time: metadata.completed_at,
-                elapsed: metadata.execution_duration().unwrap_or(Duration::ZERO),
-            })
+                status_of(&metadata),
+                metadata.priority,
+                metadata.created_at,
+            )
+            .with_start_time(metadata.started_at)
+            .with_completion_time(metadata.completed_at)
+            .with_elapsed(metadata.execution_duration().unwrap_or(Duration::ZERO))
+        })
     }
 }

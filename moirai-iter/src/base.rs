@@ -31,6 +31,23 @@ pub(crate) fn fan_out_completed<T>(fan_out: Result<T, moirai_core::error::Execut
     }
 }
 
+/// Runs `run_chunk` for every index in `0..count` on the global executor's
+/// compute lane and finishes the fan-out with [`fan_out_completed`].
+///
+/// Non-generic, so the scheduling call exists once for every chunked
+/// operation; callers keep their per-chunk work generic inside the closure.
+///
+/// # Panics
+///
+/// Panics as [`fan_out_completed`] does when a chunk panicked or the fan-out
+/// stopped after some chunks ran.
+pub(crate) fn fan_out_chunks(count: usize, run_chunk: &(dyn Fn(usize) + Sync)) {
+    fan_out_completed(
+        moirai_executor::global()
+            .for_each_indexed_or_inline::<moirai_executor::schedule::SyncTask, _>(count, run_chunk),
+    );
+}
+
 /// Returns the process-available parallelism count without discovering machine
 /// topology that iterator chunk planning does not consume.
 ///

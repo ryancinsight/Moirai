@@ -54,6 +54,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **0.14.5 roadmap step**: constructors, builders and getters for the
+  public config and stats structs, so 0.15.0 can make their fields private
+  and mark them `#[non_exhaustive]` without stranding callers. Fields and
+  existing `new()` functions are unchanged; every new builder or constructor
+  has a doctest.
+  - `moirai-core`: getters on `ExecutorConfig`, and `ExecutorBuilder::config`
+    and `into_config` so the existing builder can produce one; `with_*`
+    setters and getters on `CleanupConfig` and `ChannelConfig`; getters on
+    `ChannelStatistics`; `TaskStats::new` with `with_start_time`,
+    `with_completion_time` and `with_elapsed`, plus getters;
+    `ExecutorStats::new` and getters (`metrics` feature).
+    `TaskBuilder::from_id` and `TaskBuilder::from_context` build a task
+    without the placeholder `TaskId(0)` that `new()` uses. The new
+    `platform::TickInstant`, available with and without `std`, is a tick
+    with `from_ticks`/`ticks` for a caller-supplied clock reading; the
+    `no_std` `platform::Instant` is now an alias of it, so code that
+    supplies its own clock compiles the same when another crate enables
+    `moirai-core/std`.
+  - `moirai-executor`: read accessors on `ExecutorMetrics` and
+    `ExecutorMetrics::snapshot`, returning the new `ExecutorMetricsSnapshot`;
+    `RetentionPolicy::new` and getters; getters on `ScheduleMetrics`,
+    `RouteSummary` and `TaskMetadata`. The executor builds `TaskStats` and
+    `ExecutorStats` through the new constructors.
+  - `moirai-async`: `with_*` setters and getters on `TcpServerConfig`;
+    getters and `snapshot` on the atomic `ServerStats` and `UdpStats`
+    (`TcpListener::stats` and `UdpSocket::stats` use them);
+    `ConnectionStats::new`; getters on `ConnectionInfo`, `ConnectionStats`,
+    `TcpServerStats`, `UdpSocketStats`, `ExecutorStats` and `FileStats`.
+  - `moirai-http`: `ServerConfig::with_max_connections`,
+    `with_max_header_count` and `with_request_timeout`, and
+    `WebSocketConfig::with_max_header_count`, `with_handshake_timeout` and
+    `with_frame_timeout`, with matching getters, beside the existing typed
+    byte-size setters.
+  - `moirai-transport`: `RemoteTaskServerStats::new` and getters.
+  - `moirai-pal`: `with_*` setters and getters on `UdpBufferConfig`,
+    `UdpConfig` and `FileOpenOptions`; getters on `UdpBufferSizes` and
+    `ReactorMetrics`.
 - `moirai-runtime`: `Moirai` implements `TaskManager` (`cancel_task`,
   `task_status`, `wait_for_task`, `task_stats`), delegating to its executor,
   and the prelude re-exports `TaskManager` (ADR 0084, recovered from the held
@@ -119,6 +156,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `moirai-executor` (performance): handle-bearing `spawn_async` and its
+  completion no longer take a process-wide lock. The executor retained each
+  live async task in one `Mutex<HashMap<u64, Waker>>` (SipHash, never shrunk,
+  plus a shared weak link bumped on every spawn and completion); it now
+  publishes the retention, one strong reference, in a word beside the task's
+  registry slot with one store, and settlement releases it with one exchange.
+  `cancel_task` reaches it through its existing registry lookup, and shutdown
+  walks the resident blocks. A block allocates these words only once it holds
+  a retained task and retires only after they are released. ADR 0084's
+  semantics are unchanged: retention until settlement, the shutdown sweep,
+  cancellation wakes, no waker or destructor under a lock, and settlement
+  releasing retention last. The new `async_spawn_producers` benchmark
+  (4 workers, 2,048 ready tasks per producer, three interleaved runs, median)
+  moves from 366 to 419 K tasks/s with one producer, 528 to 685 K with four,
+  and 625 to 835 K with eight; the run ranges do not overlap. Each async
+  task's state grows by 8 bytes, the type-erased header the retention word
+  points to; detached tasks carry it too. A new
+  `loom_async_retention` model checks the admission, release, and block
+  retirement handoffs (ADR 0084, implementation notes).
 - `moirai-executor`, `moirai-runtime`: shutdown, `shutdown_timeout` and
   executor drop now cancel async tasks that are still parked, so their
   handles resolve to `TaskError::Cancelled` instead of staying unresolved.
@@ -155,6 +211,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   closure. A probe binary using the common `moirai-parallel` and `moirai-iter`
   operators drops from 54,687 to 37,132 LLVM lines and from 1,173,504 to
   1,069,784 bytes, with no measured slowdown.
+- `moirai-iter`: the execution contexts, `ParallelIter::reduce` and the
+  parallel iterator's split drive keep only their per-item loops generic.
+  `ParallelContext`'s chunk fan-out, `AsyncContext`'s blocking-lane batches,
+  the per-chunk reduce and the two-branch join take the caller's work as one
+  `dyn` call per chunk or branch, so they are generated once per item and
+  result type, or once in all, instead of once per closure. The owned map,
+  filter and reduce loops are shared by all three contexts and by the inline
+  and chunked paths. A probe binary that drives the three contexts, the
+  `MoiraiIterator` facade, `ParallelIter` and four `ParallelIterator`
+  pipelines with several closure and item types drops from 141,792 to 88,379
+  LLVM lines (85,266 from 132,100 in release) and from 1,392,544 to 1,332,288
+  bytes; `moirai-iter`'s own library grows from 11,588 to 14,597 lines for the
+  shared orchestration. Allocation counts are unchanged. On a 4-core Linux
+  host the `execution_context_comparison`, `iter_ops_parallel_comparison` and
+  `parallel_iterator_regression` Moirai rows move by -16% to +5%, within
+  run-to-run noise, and a 100,000-item `ParallelContext` and `AsyncContext`
+  map, filter and reduce stay within their run ranges. Panic propagation is
+  unchanged and now has tests for the chunked filter and reduce, the per-chunk
+  reduce, the split drive and a panicking async batch.
 
 ### Fixed
 

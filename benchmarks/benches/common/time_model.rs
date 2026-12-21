@@ -3,7 +3,7 @@
 //! `scripts/bench_suite.py` bounds the whole suite by a 300-second wall clock,
 //! so the runtime of every benchmark binary is a designed quantity: each
 //! benchmark function costs its warm-up, its measurement window, and Criterion's
-//! analysis, about 0.4 seconds in all. The suite registers 567 functions;
+//! analysis, about 0.4 seconds in all. The suite registers 570 functions;
 //! `WARM_UP + MEASUREMENT` for each, plus process start-up and setup, is the
 //! model the budget is checked against, and the runner reports the measured
 //! total.

@@ -34,6 +34,75 @@ impl RouteSummary {
         self.thread_routes + self.process_routes + self.server_routes + self.accelerator_routes
     }
 
+    /// Number of local thread routes.
+    ///
+    /// ```
+    /// use moirai_executor::RouteSummary;
+    ///
+    /// let summary = RouteSummary::default();
+    /// assert_eq!(summary.thread_routes(), 0);
+    /// assert_eq!(summary.total_routes(), 0);
+    /// assert_eq!(summary.checksum(), 0);
+    /// ```
+    #[must_use]
+    pub const fn thread_routes(self) -> usize {
+        self.thread_routes
+    }
+
+    /// Number of process routes.
+    #[must_use]
+    pub const fn process_routes(self) -> usize {
+        self.process_routes
+    }
+
+    /// Number of server routes.
+    #[must_use]
+    pub const fn server_routes(self) -> usize {
+        self.server_routes
+    }
+
+    /// Number of accelerator metadata routes.
+    #[must_use]
+    pub const fn accelerator_routes(self) -> usize {
+        self.accelerator_routes
+    }
+
+    /// Number of CPU accelerator metadata routes.
+    #[must_use]
+    pub const fn cpu_routes(self) -> usize {
+        self.cpu_routes
+    }
+
+    /// Number of GPU accelerator metadata routes.
+    #[must_use]
+    pub const fn gpu_routes(self) -> usize {
+        self.gpu_routes
+    }
+
+    /// Number of TPU accelerator metadata routes.
+    #[must_use]
+    pub const fn tpu_routes(self) -> usize {
+        self.tpu_routes
+    }
+
+    /// Number of NPU accelerator metadata routes.
+    #[must_use]
+    pub const fn npu_routes(self) -> usize {
+        self.npu_routes
+    }
+
+    /// Number of routes with an async lane.
+    #[must_use]
+    pub const fn async_lane_routes(self) -> usize {
+        self.async_lane_routes
+    }
+
+    /// Deterministic checksum over route placements.
+    #[must_use]
+    pub const fn checksum(self) -> usize {
+        self.checksum
+    }
+
     #[inline]
     pub(crate) fn record(&mut self, route: SchedulerRoute) {
         match route {

@@ -102,6 +102,63 @@ impl WebSocketConfig {
         Ok(self)
     }
 
+    /// Set the maximum number of HTTP request headers.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_http::WebSocketConfig;
+    /// use std::time::Duration;
+    ///
+    /// let config = WebSocketConfig::default()
+    ///     .with_max_header_count(16)
+    ///     .with_handshake_timeout(Duration::from_secs(2))
+    ///     .with_frame_timeout(Duration::from_secs(15))
+    ///     .with_max_message_size(byte_size(1024 * 1024))?;
+    ///
+    /// assert_eq!(config.max_header_count(), 16);
+    /// assert_eq!(config.handshake_timeout(), Duration::from_secs(2));
+    /// assert_eq!(config.frame_timeout(), Duration::from_secs(15));
+    /// assert_eq!(config.max_message_size(), Ok(byte_size(1024 * 1024)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    #[must_use]
+    pub const fn with_max_header_count(mut self, max_header_count: usize) -> Self {
+        self.max_header_count = max_header_count;
+        self
+    }
+
+    /// Set the deadline for reading and answering the HTTP upgrade.
+    #[must_use]
+    pub const fn with_handshake_timeout(mut self, handshake_timeout: Duration) -> Self {
+        self.handshake_timeout = handshake_timeout;
+        self
+    }
+
+    /// Set the deadline for each WebSocket frame operation.
+    #[must_use]
+    pub const fn with_frame_timeout(mut self, frame_timeout: Duration) -> Self {
+        self.frame_timeout = frame_timeout;
+        self
+    }
+
+    /// Maximum number of HTTP request headers.
+    #[must_use]
+    pub const fn max_header_count(&self) -> usize {
+        self.max_header_count
+    }
+
+    /// Deadline for reading and answering the HTTP upgrade.
+    #[must_use]
+    pub const fn handshake_timeout(&self) -> Duration {
+        self.handshake_timeout
+    }
+
+    /// Deadline for each WebSocket frame operation.
+    #[must_use]
+    pub const fn frame_timeout(&self) -> Duration {
+        self.frame_timeout
+    }
+
     pub(crate) fn validate(self) -> io::Result<()> {
         if self.max_header_bytes == 0
             || self.max_header_count == 0

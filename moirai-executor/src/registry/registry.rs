@@ -4,12 +4,14 @@ use std::{
         Arc, RwLock,
         atomic::{AtomicU64, Ordering},
     },
+    task::Waker,
 };
 
 use super::super::task::TaskMetadata;
 use super::directory::{BlockDirectory, BlockLookup};
+use super::retained::RetainedCell;
 use super::retention::RetentionPolicy;
-use super::state::{TaskState, TaskStateBlock, task_location};
+use super::state::{TASK_STATE_BLOCK_SIZE, TaskState, TaskStateBlock, task_location};
 use super::token::{SchedulerStateLease, TaskLifecycleToken};
 
 /// Outcome of a cooperative cancel request against a registered task.
@@ -29,6 +31,13 @@ enum Observation<R> {
     Unregistered,
     /// The task's state, as seen by the observer.
     Registered(R),
+}
+
+/// A block index resolved out of the directory guard.
+enum Resolved {
+    Live(Arc<TaskStateBlock>),
+    Retired,
+    Absent,
 }
 
 /// A task id issued by the registry and not yet registered.
@@ -139,11 +148,41 @@ impl TaskRegistry {
         // The scheduled token borrows the slot rather than owning the block, so
         // this path never needs the `Arc`; keeping the insert under the shared
         // guard avoids a refcount bump on every spawn.
-        let state = self.insert_slot(id);
+        let (state, ()) = self.insert_slot(id, |_, _| ());
         (
             task_id,
             // SAFETY: forwarded from this method's caller contract.
             unsafe { TaskLifecycleToken::new_scheduled(state) },
+        )
+    }
+
+    /// Register a task that the executor will retain, and return its
+    /// retention cell with it.
+    ///
+    /// The cell is resolved under the same shared guard as the slot, so a
+    /// retained spawn takes the directory lock once.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::register_next_scheduled_task`]. The returned cell is
+    /// valid while the token is active or the cell retains a task, and while
+    /// the registry is alive: the block retires only after both are released.
+    pub(crate) unsafe fn register_next_retained_task(
+        &self,
+    ) -> (
+        u64,
+        TaskLifecycleToken<SchedulerStateLease>,
+        NonNull<RetainedCell>,
+    ) {
+        let id = self.issue_id();
+        let task_id = id.get();
+        let (state, cell) =
+            self.insert_slot(id, |block, slot| NonNull::from(block.retained_cell(slot)));
+        (
+            task_id,
+            // SAFETY: forwarded from this method's caller contract.
+            unsafe { TaskLifecycleToken::new_scheduled(state) },
+            cell,
         )
     }
 
@@ -155,14 +194,19 @@ impl TaskRegistry {
         TaskLifecycleToken::new_owned(block, state)
     }
 
-    /// Register a slot and return only its state pointer.
+    /// Register a slot and return its state pointer, plus whatever `with`
+    /// reads from the block while it is resolved.
     ///
     /// The owned-token path needs the block `Arc`; the scheduled path does not,
     /// and it is the one every spawn takes. Resolving the block under the
     /// shared guard and inserting there keeps that path free of a refcount
     /// bump. Falls back to the growing path when the block does not exist yet,
     /// which happens once per 1024 ids.
-    fn insert_slot(&self, id: IssuedId) -> NonNull<TaskState> {
+    fn insert_slot<R>(
+        &self,
+        id: IssuedId,
+        with: impl FnOnce(&TaskStateBlock, usize) -> R,
+    ) -> (NonNull<TaskState>, R) {
         let (block_index, slot_index) = id.location();
         {
             let blocks = self
@@ -172,12 +216,14 @@ impl TaskRegistry {
             if let BlockLookup::Live(block) = blocks.lookup(block_index) {
                 // SAFETY: `id` was issued once by the counter and registration
                 // consumes it.
-                return unsafe { block.insert(slot_index) };
+                let state = unsafe { block.insert(slot_index) };
+                return (state, with(block, slot_index));
             }
         }
         let block = self.ensure_block(block_index);
         // SAFETY: as above.
-        unsafe { block.insert(slot_index) }
+        let state = unsafe { block.insert(slot_index) };
+        (state, with(&block, slot_index))
     }
 
     /// Mark a task as started.
@@ -295,16 +341,10 @@ impl TaskRegistry {
     /// directory guard, so the shared lock is released before `f` runs.
     fn observe<R>(&self, task_id: u64, f: impl FnOnce(&TaskState) -> R) -> Observation<R> {
         let (block_index, slot_index) = task_location(task_id);
-        let block = {
-            let blocks = self
-                .blocks
-                .read()
-                .expect("task registry block directory is never poisoned");
-            match blocks.lookup(block_index) {
-                BlockLookup::Live(block) => Arc::clone(block),
-                BlockLookup::Retired => return Observation::Retired,
-                BlockLookup::Absent => return Observation::Unregistered,
-            }
+        let block = match self.resolve(block_index) {
+            Resolved::Live(block) => block,
+            Resolved::Retired => return Observation::Retired,
+            Resolved::Absent => return Observation::Unregistered,
         };
         block
             .get(slot_index)
@@ -332,6 +372,92 @@ impl TaskRegistry {
             Observation::Retired => Some(CancelOutcome::AlreadyCompleted),
             Observation::Unregistered => None,
             Observation::Registered(outcome) => Some(outcome),
+        }
+    }
+
+    /// Request cooperative cancellation and mint a waker for the task if the
+    /// executor retains it, from one lookup.
+    ///
+    /// The waker is minted after the flag is published, so waking it delivers
+    /// the request at the task's next poll boundary. The caller wakes it with
+    /// no registry lock held.
+    pub(crate) fn request_cancel_retained(
+        &self,
+        task_id: u64,
+    ) -> Option<(CancelOutcome, Option<Waker>)> {
+        let (block_index, slot_index) = task_location(task_id);
+        let block = match self.resolve(block_index) {
+            Resolved::Live(block) => block,
+            Resolved::Retired => return Some((CancelOutcome::AlreadyCompleted, None)),
+            Resolved::Absent => return None,
+        };
+        let state = block.get(slot_index)?;
+        if state.is_completed() {
+            return Some((CancelOutcome::AlreadyCompleted, None));
+        }
+        state.request_cancel();
+        let waker = block
+            .retained_cells()
+            .and_then(|cells| cells[slot_index].waker());
+        Some((CancelOutcome::Requested, waker))
+    }
+
+    /// Mint a waker for every task the executor retains, with its id.
+    ///
+    /// The directory lock is held only to list resident blocks; each cell is
+    /// locked only while its waker is minted, so no waker or destructor runs
+    /// under a lock. A task whose retention is published after its cell was
+    /// passed is missed, so callers that must not miss one order a closing
+    /// flag against publication (see the executor's `AsyncTasks`).
+    pub(crate) fn retained_wakers(&self) -> Vec<(u64, Waker)> {
+        let resident: Vec<_> = self
+            .blocks
+            .read()
+            .expect("task registry block directory is never poisoned")
+            .resident_indexed()
+            .filter(|(_, block)| block.retained_cells().is_some())
+            .map(|(index, block)| (index, Arc::clone(block)))
+            .collect();
+        let mut wakers = Vec::new();
+        for (block_index, block) in &resident {
+            let Some(cells) = block.retained_cells() else {
+                continue;
+            };
+            for (slot, cell) in cells.iter().enumerate() {
+                if let Some(waker) = cell.waker() {
+                    // Lossless: a resident block's ids were issued as `u64`.
+                    let id = (block_index * TASK_STATE_BLOCK_SIZE + slot) as u64;
+                    wakers.push((id, waker));
+                }
+            }
+        }
+        // `resident` drops here, after every cell was released.
+        wakers
+    }
+
+    /// Whether the executor still retains task `task_id`.
+    #[cfg(test)]
+    pub(crate) fn retains(&self, task_id: u64) -> bool {
+        let (block_index, slot_index) = task_location(task_id);
+        match self.resolve(block_index) {
+            Resolved::Live(block) => block
+                .retained_cells()
+                .is_some_and(|cells| !cells[slot_index].is_empty()),
+            Resolved::Retired | Resolved::Absent => false,
+        }
+    }
+
+    /// Resolve a block by index, cloning it out of the directory guard so the
+    /// shared lock is released before the caller reads it.
+    fn resolve(&self, block_index: usize) -> Resolved {
+        let blocks = self
+            .blocks
+            .read()
+            .expect("task registry block directory is never poisoned");
+        match blocks.lookup(block_index) {
+            BlockLookup::Live(block) => Resolved::Live(Arc::clone(block)),
+            BlockLookup::Retired => Resolved::Retired,
+            BlockLookup::Absent => Resolved::Absent,
         }
     }
 

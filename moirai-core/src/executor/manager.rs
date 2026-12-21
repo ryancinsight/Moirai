@@ -183,6 +183,115 @@ pub struct TaskStats {
 }
 
 impl TaskStats {
+    /// Statistics for a task that has not started: no start or completion
+    /// instant and a zero elapsed interval.
+    ///
+    /// Executors fill the remaining lifecycle fields with the `with_*`
+    /// setters.
+    ///
+    /// ```
+    /// use moirai_core::executor::{TaskStats, TaskStatus};
+    /// use moirai_core::platform::Instant;
+    /// use moirai_core::{Priority, TaskId};
+    ///
+    /// let spawned = Instant::now();
+    /// let started = Instant::now();
+    /// let finished = Instant::now();
+    /// let stats = TaskStats::new(TaskId::new(7), TaskStatus::Completed, Priority::High, spawned)
+    ///     .with_start_time(Some(started))
+    ///     .with_completion_time(Some(finished))
+    ///     .with_elapsed(finished.duration_since(started));
+    ///
+    /// assert_eq!(stats.id(), TaskId::new(7));
+    /// assert_eq!(stats.status(), TaskStatus::Completed);
+    /// assert_eq!(stats.priority(), Priority::High);
+    /// assert_eq!(stats.spawn_time(), spawned);
+    /// assert_eq!(stats.start_time(), Some(started));
+    /// assert_eq!(stats.completion_time(), Some(finished));
+    /// assert_eq!(stats.execution_time(), Some(stats.elapsed()));
+    /// ```
+    #[must_use]
+    pub const fn new(
+        id: TaskId,
+        status: TaskStatus,
+        priority: Priority,
+        spawn_time: Instant,
+    ) -> Self {
+        Self {
+            id,
+            status,
+            priority,
+            spawn_time,
+            start_time: None,
+            completion_time: None,
+            elapsed: core::time::Duration::ZERO,
+        }
+    }
+
+    /// Set when the task started executing, or `None` if it has not.
+    #[must_use]
+    pub const fn with_start_time(mut self, start_time: Option<Instant>) -> Self {
+        self.start_time = start_time;
+        self
+    }
+
+    /// Set when the task completed, or `None` if it has not.
+    #[must_use]
+    pub const fn with_completion_time(mut self, completion_time: Option<Instant>) -> Self {
+        self.completion_time = completion_time;
+        self
+    }
+
+    /// Set the wall-clock interval from start to completion.
+    #[must_use]
+    pub const fn with_elapsed(mut self, elapsed: core::time::Duration) -> Self {
+        self.elapsed = elapsed;
+        self
+    }
+
+    /// Task identifier.
+    #[must_use]
+    pub const fn id(&self) -> TaskId {
+        self.id
+    }
+
+    /// Status when the statistics were taken.
+    #[must_use]
+    pub const fn status(&self) -> TaskStatus {
+        self.status
+    }
+
+    /// Priority level.
+    #[must_use]
+    pub const fn priority(&self) -> Priority {
+        self.priority
+    }
+
+    /// When the task was spawned.
+    #[must_use]
+    pub const fn spawn_time(&self) -> Instant {
+        self.spawn_time
+    }
+
+    /// When the task started executing, if it has.
+    #[must_use]
+    pub const fn start_time(&self) -> Option<Instant> {
+        self.start_time
+    }
+
+    /// When the task completed, if it has.
+    #[must_use]
+    pub const fn completion_time(&self) -> Option<Instant> {
+        self.completion_time
+    }
+
+    /// Wall-clock interval from start to completion, or zero when either
+    /// instant is absent.
+    #[must_use]
+    pub const fn elapsed(&self) -> core::time::Duration {
+        self.elapsed
+    }
+
     /// Returns the total execution time of the task, if available.
     ///
     /// # Returns

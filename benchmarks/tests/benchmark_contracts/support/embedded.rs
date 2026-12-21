@@ -157,6 +157,7 @@ embedded_sources![
     "../moirai-executor/src/registry/diagnostics.rs",
     "../moirai-executor/src/registry/mod.rs",
     "../moirai-executor/src/registry/registry.rs",
+    "../moirai-executor/src/registry/retained.rs",
     "../moirai-executor/src/registry/state.rs",
     "../moirai-executor/src/registry/tests.rs",
     "../moirai-executor/src/registry/token.rs",

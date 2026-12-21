@@ -252,6 +252,7 @@ jobs:
           --test loom_chase_lev_slot_claim
           -p moirai-executor
           --test loom_async_future_state
+          --test loom_async_retention
           --test loom_wake_handshake
           --test loom_join_quiescence
           --test loom_join_snapshot
@@ -534,7 +535,7 @@ jobs:
           hybrid:: schedule::job schedule::queue
           schedule::runtime::tests::scope
           schedule::runtime::tests::worker_failures::idle_hooks::idle_hook_failure_closes_admission_and_drains_accepted_work
-          registry::tests:: registry::state
+          registry::tests:: registry::state registry::retained_tests::
           registry::token_tests::
           registry::waiter_tests::raw_waker_
           registry::waiter_tests::discarded_raw_waker_

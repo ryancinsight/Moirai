@@ -25,33 +25,58 @@ where
     C: Consumer<I::Item, Result = R> + Send + Sync,
     R: Send,
 {
-    let left_result = Mutex::new(None);
     let left_branch = Mutex::new(Some((left, left_consumer)));
-    let right_branch = Mutex::new(Some((right, right_consumer)));
+    let left_result = Mutex::new(None);
+    let mut right_branch = Some((right, right_consumer));
     let mut right_result = None;
 
-    let scope_result = global().scope::<SyncTask, _>(|scope| {
-        scope.spawn(|_| {
-            let (left, left_consumer) = left_branch
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-                .expect("parallel iterator left branch must be claimed once");
+    // Each branch claims its input once, so running it a second time (the
+    // shutdown fallback after a branch already ran) does nothing.
+    let run_left = || {
+        let claimed = left_branch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some((left, left_consumer)) = claimed {
             let result = left_consumer.consume(left);
             *left_result
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
-        })?;
+        }
+    };
+    let mut run_right = || {
+        if let Some((right, right_consumer)) = right_branch.take() {
+            right_result = Some(right_consumer.consume(right));
+        }
+    };
+    join_branches(&run_left, &mut run_right);
+
+    let left_result = left_result
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .expect("parallel iterator left branch must complete");
+    let right_result = right_result.expect("parallel iterator right branch must complete");
+    C::combine(left_result, right_result)
+}
+
+/// Run `left` on a scheduler lane and `right` on the caller, then wait for both.
+///
+/// Non-generic, so the scope, flush and shutdown fallback exist once for every
+/// iterator and consumer pair. Each branch must claim its input once, so a
+/// second call after it ran is a no-op.
+///
+/// # Panics
+///
+/// Panics if either branch panicked, or the scope failed for any reason other
+/// than shutdown or exhausted admission.
+fn join_branches(left: &(dyn Fn() + Sync), right: &mut dyn FnMut()) {
+    let scope_result = global().scope::<SyncTask, _>(|scope| {
+        scope.spawn(move |_| left())?;
         // Flush before consuming the caller branch so the two branches overlap
         // whenever scheduler admission succeeds. A refused job is run inline
         // by the scope, preserving the every-job-runs contract under pressure.
         scope.flush()?;
-        let (right, right_consumer) = right_branch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .expect("parallel iterator right branch must be claimed once");
-        right_result = Some(right_consumer.consume(right));
+        right();
         Ok(())
     });
 
@@ -63,36 +88,12 @@ where
         match error {
             moirai_core::ExecutorError::ShuttingDown
             | moirai_core::ExecutorError::ResourceExhausted(_) => {
-                let fallback = left_branch
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take();
-                if let Some((left, left_consumer)) = fallback {
-                    let result = left_consumer.consume(left);
-                    *left_result
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
-                }
-                if right_result.is_none() {
-                    let fallback = right_branch
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
-                    if let Some((right, right_consumer)) = fallback {
-                        right_result = Some(right_consumer.consume(right));
-                    }
-                }
+                left();
+                right();
             }
             error => panic!("moirai global executor: parallel iterator drive: {error}"),
         }
     }
-
-    let left_result = left_result
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .expect("parallel iterator left branch must complete");
-    let right_result = right_result.expect("parallel iterator right branch must complete");
-    C::combine(left_result, right_result)
 }
 
 fn move_vec_items_into<T>(source: Vec<T>, target: &mut Vec<T>) {

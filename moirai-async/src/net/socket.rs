@@ -62,24 +62,7 @@ impl UdpSocket {
 
     /// Get UDP socket statistics
     pub fn stats(&self) -> UdpSocketStats {
-        UdpSocketStats {
-            packets_sent: self
-                .stats
-                .packets_sent
-                .load(std::sync::atomic::Ordering::Relaxed),
-            packets_received: self
-                .stats
-                .packets_received
-                .load(std::sync::atomic::Ordering::Relaxed),
-            bytes_sent: self
-                .stats
-                .bytes_sent
-                .load(std::sync::atomic::Ordering::Relaxed),
-            bytes_received: self
-                .stats
-                .bytes_received
-                .load(std::sync::atomic::Ordering::Relaxed),
-        }
+        self.stats.snapshot()
     }
 
     /// Return the local socket address this UDP socket is bound to.

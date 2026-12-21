@@ -35,6 +35,48 @@ pub struct ScheduleMetrics {
     pub failed_tasks: u64,
 }
 
+impl ScheduleMetrics {
+    /// Number of scheduler workers.
+    ///
+    /// ```
+    /// use moirai_executor::ThreadScheduler;
+    ///
+    /// let scheduler = ThreadScheduler::<256>::new(2, "doc-worker").expect("two workers start");
+    /// let metrics = scheduler.metrics();
+    /// assert_eq!(metrics.worker_count(), 2);
+    /// assert_eq!(metrics.failed_tasks(), 0);
+    /// scheduler.shutdown();
+    /// ```
+    #[must_use]
+    pub const fn worker_count(&self) -> usize {
+        self.worker_count
+    }
+
+    /// Number of queued jobs not yet executing.
+    #[must_use]
+    pub const fn pending_tasks(&self) -> usize {
+        self.pending_tasks
+    }
+
+    /// Number of jobs currently executing.
+    #[must_use]
+    pub const fn active_workers(&self) -> usize {
+        self.active_workers
+    }
+
+    /// Number of jobs completed without panic at the scheduler boundary.
+    #[must_use]
+    pub const fn completed_tasks(&self) -> u64 {
+        self.completed_tasks
+    }
+
+    /// Number of jobs that panicked at the scheduler boundary.
+    #[must_use]
+    pub const fn failed_tasks(&self) -> u64 {
+        self.failed_tasks
+    }
+}
+
 /// Single scheduler used by all executor task classes.
 ///
 /// `BLOCKING_QUEUE_CAPACITY` is the hard per-queue admission bound of the lazy
