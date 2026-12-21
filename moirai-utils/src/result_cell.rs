@@ -13,11 +13,14 @@
 //! - the **producer** calls [`complete`](ResultCell::complete) exactly once — the tail
 //!   of a spawned unit of work;
 //! - the **consumer** calls [`try_take_ready`](ResultCell::try_take_ready) and
-//!   [`register`](ResultCell::register) from its own poll or park loop.
+//!   [`register`](ResultCell::register) from its own poll or park loop, and
+//!   [`take_waiter`](ResultCell::take_waiter) when it abandons the result.
 //!
 //! Because those are the only two owners, the `result` and `waiter` cells need
-//! no lock. The type does not enforce that, so [`register`](ResultCell::register)
-//! is `unsafe` and its caller vouches for the single consumer. The producer runs
+//! no lock. The type does not enforce that, so the consumer's waiter operations
+//! ([`register`](ResultCell::register), [`register_owned`](ResultCell::register_owned)
+//! and [`take_waiter`](ResultCell::take_waiter)) are `unsafe` and their caller
+//! vouches for the single consumer. The producer runs
 //! once; the consumer is serialized with itself (`poll` takes `Pin<&mut Self>`
 //! on the async side, and the blocking side registers once per wait); and `Drop`
 //! runs only after the last `Arc`, so it has exclusive access and races neither
@@ -33,6 +36,7 @@
 //!   PENDING --C claim--> UPDATING_WAITER --C publish--> WAITING
 //!   PENDING --P complete--> WRITING
 //!   WAITING --C replace--> UPDATING_WAITER
+//!   WAITING --C remove--> UPDATING_WAITER --C publish--> PENDING
 //!   WAITING --P complete--> WRITING
 //!   WRITING --P publish--> READY --C take--> TAKEN
 //! ```
@@ -42,7 +46,11 @@
 //! while it installs the first waiter or replaces a stale one, past which the
 //! producer spins. Every first registration enters that state. A repeat enters it
 //! only when [`Waiter::REPLACE_ON_REPEAT`] is set; otherwise registration returns
-//! before cloning or claiming the cell.
+//! before cloning or claiming the cell. Removal enters it from `WAITING` only,
+//! takes the waiter out and publishes `PENDING`, so a later registration or a
+//! completion sees an empty, unclaimed cell. Removal never waits on the
+//! producer: once completion has claimed `WAITING -> WRITING` the waiter is the
+//! producer's to wake, and removal returns `None`.
 //!
 //! # Cell-access invariants (what the per-site `// SAFETY:` comments rely on)
 //!
@@ -59,7 +67,10 @@
 //!    waiter, so a reentrant or unwinding destructor sees a consistent published
 //!    state. A failed claim leaves the shared option unchanged and drops only the
 //!    uninstalled clone. The producer reads the option exactly once, on `WAITING
-//!    -> WRITING`; otherwise `Drop` at `WAITING` drops it.
+//!    -> WRITING`; the consumer may instead take it back on `WAITING ->
+//!    UPDATING_WAITER -> PENDING`; otherwise `Drop` at `WAITING` drops it.
+//!    Removal publishes `PENDING` before returning the waiter, so the caller
+//!    destroys it outside the claim.
 //! 3. **No lost wakeup.** [`complete`](ResultCell::complete) on the `PENDING ->
 //!    WRITING` path (it beat registration) deliberately does not wake: no waiter
 //!    is registered yet. Liveness therefore requires the consumer to check →
@@ -75,7 +86,9 @@
 //! claim acquires the current waiter before replacement. The single
 //! `UPDATING_WAITER -> WAITING` release publishes both initial and replacement
 //! waiters; `WAITING -> WRITING` acquires whichever was published before reading
-//! it. `READY -> TAKEN` likewise acquires `result`. The `PENDING -> WRITING`
+//! it. Removal acquires the waiter on its `WAITING -> UPDATING_WAITER` claim and
+//! releases the emptied cell with `UPDATING_WAITER -> PENDING`, which the next
+//! registration's claim acquires. `READY -> TAKEN` likewise acquires `result`. The `PENDING -> WRITING`
 //! success is `Relaxed`: that path reads neither cell before its own
 //! `store(READY, Release)` publishes `result`, so it carries no incoming edge to
 //! establish.
@@ -90,6 +103,15 @@
 //! waker, which a re-poll may legitimately replace. Each instantiation therefore
 //! compiles to its own machine, and both share this one copy of the protocol,
 //! its invariants and its ordering argument.
+//!
+//! # Code size
+//!
+//! Only the result write and take touch `T`. Registration, removal and the
+//! producer's claim and wake read only the state word and the waiter, so they
+//! live in private functions generic over the waiter and state word alone. Each
+//! `ResultCell<T, ..>` method that does not move a `T` is a thin forwarder, and a
+//! crate with many result types compiles the waiter machine once per waiter
+//! type instead of once per `T`.
 //!
 //! # Layout
 //!
@@ -185,7 +207,7 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
     ///
     /// Called exactly once by the producer; a second call is a no-op.
     pub fn complete(&self, result: T) {
-        let Some(waiting) = self.begin_completion() else {
+        let Some(waiting) = begin_completion(&self.state) else {
             return;
         };
 
@@ -198,11 +220,10 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
         self.state.store(RESULT_READY, Ordering::Release);
 
         if waiting {
-            // SAFETY: WAITING is reachable only after `register` writes the
-            // waiter and publishes it with a release transition.
-            let waiter = unsafe { (*self.waiter.get()).take() }
-                .expect("invariant: WAITING state owns an initialized waiter");
-            waiter.wake();
+            // SAFETY: `begin_completion` won `WAITING -> WRITING`, which
+            // acquired the waiter published by registration and excludes the
+            // consumer from the waiter cell.
+            unsafe { wake_claimed_waiter(&self.waiter) };
         }
     }
 
@@ -262,10 +283,10 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
     /// Park a clone of `waiter`, or replace the parked one when
     /// [`REPLACE_ON_REPEAT`](Waiter::REPLACE_ON_REPEAT) is set.
     ///
-    /// Registration retries until the state is settled. It clones before
+    /// Registration retries until the state is settled. It clones once, before
     /// claiming the waiter cell, installs through one [`Option::replace`], and
     /// publishes `WAITING` before dropping a replaced waiter. A failed claim
-    /// therefore drops only the uninstalled clone, and unwinding from cloning or
+    /// retries with the same uninstalled clone, and unwinding from cloning or
     /// replacement destruction leaves the published state consistent. The
     /// caller must re-check [`try_take_ready`](ResultCell::try_take_ready) after this
     /// returns: a `complete` that raced in before the registration does not wake,
@@ -274,94 +295,267 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
     ///
     /// # Safety
     ///
-    /// The waiter cell has one writer at a time, so no other call to `register`
-    /// may run on this cell concurrently, and `waiter.clone()` must not reach
+    /// The waiter cell has one writer at a time, so no other consumer waiter
+    /// operation (`register`, [`register_owned`](ResultCell::register_owned) or
+    /// [`take_waiter`](ResultCell::take_waiter)) may run on this cell concurrently, and `waiter.clone()` must not reach
     /// back into this cell. The cell has one consumer by construction (a blocking
     /// join takes the handle by value; an async poll takes `Pin<&mut Self>`), and
     /// the caller is that consumer.
     pub unsafe fn register(&self, waiter: &W) {
-        loop {
-            let observed = match self.state.load(Ordering::Acquire) {
-                RESULT_PENDING => RESULT_PENDING,
-                RESULT_WAITING if W::REPLACE_ON_REPEAT => RESULT_WAITING,
-                RESULT_WAITING => return,
-                RESULT_UPDATING_WAITER | RESULT_WRITING => {
-                    core::hint::spin_loop();
-                    continue;
-                }
-                _ => return,
-            };
-
-            // Cloning may unwind, so the published state and waiter remain
-            // untouched until the replacement exists and this consumer claims
-            // the waiter cell.
-            let replacement = waiter.clone();
-            if self
-                .state
-                .compare_exchange(
-                    observed,
-                    RESULT_UPDATING_WAITER,
-                    Ordering::Acquire,
-                    Ordering::Acquire,
-                )
-                .is_err()
-            {
-                drop(replacement);
-                continue;
-            }
-
-            // SAFETY: UPDATING_WAITER excludes the producer. PENDING owns None;
-            // WAITING owns Some, so one replace installs both first and repeated
-            // registrations without exposing a partially updated slot.
-            let replaced = unsafe { (*self.waiter.get()).replace(replacement) };
-            debug_assert_eq!(replaced.is_some(), observed == RESULT_WAITING);
-            self.state.store(RESULT_WAITING, Ordering::Release);
-            // A waiter destructor may re-enter completion or unwind. Both require
-            // the replacement and WAITING state to be published first.
-            drop(replaced);
-            return;
-        }
+        // SAFETY: forwarded from this method's contract.
+        unsafe { register_waiter(&self.state, &self.waiter, waiter) };
     }
 
-    /// Claim the producer side of the hand-off.
+    /// Park `waiter` itself, or replace the parked one when
+    /// [`REPLACE_ON_REPEAT`](Waiter::REPLACE_ON_REPEAT) is set.
     ///
-    /// Returns `Some(waiting)` with the result cell claimed for writing, or
-    /// `None` when the result was already published (or taken) and the caller
-    /// must abandon its value.
-    fn begin_completion(&self) -> Option<bool> {
-        loop {
-            match self.state.load(Ordering::Acquire) {
-                RESULT_PENDING => {
-                    if self
-                        .state
-                        .compare_exchange(
-                            RESULT_PENDING,
-                            RESULT_WRITING,
-                            Ordering::Relaxed,
-                            Ordering::Acquire,
-                        )
-                        .is_ok()
-                    {
-                        return Some(false);
-                    }
-                }
-                RESULT_WAITING => {
-                    if self
-                        .state
-                        .compare_exchange(
-                            RESULT_WAITING,
-                            RESULT_WRITING,
-                            Ordering::Acquire,
-                            Ordering::Acquire,
-                        )
-                        .is_ok()
-                    {
-                        return Some(true);
-                    }
-                }
-                RESULT_UPDATING_WAITER => core::hint::spin_loop(),
-                _ => return None,
+    /// The by-value form of [`register`](ResultCell::register), for a caller
+    /// that already built a fresh waiter (for example by wrapping a cloned
+    /// `Waker`): the cell installs that value instead of cloning it again. The
+    /// protocol is otherwise identical; when registration does not install the
+    /// waiter (a result is already published, or a non-replacing waiter is
+    /// already parked) `waiter` is dropped before this returns. The same
+    /// re-check after registration is required.
+    ///
+    /// # Safety
+    ///
+    /// The same contract as [`register`](ResultCell::register): no other
+    /// consumer waiter operation may run on this cell concurrently.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::task::Waker;
+    /// use moirai_utils::ResultCell;
+    ///
+    /// let cell = ResultCell::<usize, Waker>::new();
+    /// // SAFETY: this scope is the cell's only consumer.
+    /// unsafe { cell.register_owned(Waker::noop().clone()) };
+    /// assert!(cell.has_registered_waiter());
+    /// ```
+    pub unsafe fn register_owned(&self, waiter: W) {
+        // SAFETY: forwarded from this method's contract.
+        unsafe { install_waiter(&self.state, &self.waiter, waiter) };
+    }
+
+    /// Remove and return the parked waiter without waking it.
+    ///
+    /// The consumer calls this when it abandons the result (a dropped handle),
+    /// so the cell stops retaining a waiter nobody will poll and completion
+    /// does not wake it. Removal makes no claim on the result: a later
+    /// [`complete`](ResultCell::complete) still publishes, and a later
+    /// registration still works.
+    ///
+    /// Returns `None` when no waiter is parked, or when completion already
+    /// claimed it; the producer then wakes it as usual. The cell is back to
+    /// `PENDING` (or past it) before this returns, so destroying the returned
+    /// waiter may re-enter this cell.
+    ///
+    /// # Safety
+    ///
+    /// No other consumer waiter operation ([`register`](ResultCell::register),
+    /// [`register_owned`](ResultCell::register_owned) or `take_waiter`) may run
+    /// on this cell concurrently.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::task::Waker;
+    /// use moirai_utils::ResultCell;
+    ///
+    /// let cell = ResultCell::<usize, Waker>::new();
+    /// // SAFETY: this scope is the cell's only consumer.
+    /// unsafe { cell.register(Waker::noop()) };
+    /// // SAFETY: registration returned and this scope is still the only consumer.
+    /// let waiter = unsafe { cell.take_waiter() };
+    /// assert!(waiter.is_some());
+    /// assert!(!cell.has_registered_waiter());
+    /// cell.complete(7);
+    /// assert_eq!(cell.try_take_ready(), Some(7));
+    /// ```
+    #[must_use = "the removed waiter is returned so the caller drops it outside the claim"]
+    pub unsafe fn take_waiter(&self) -> Option<W> {
+        // SAFETY: forwarded from this method's contract.
+        unsafe { remove_waiter(&self.state, &self.waiter) }
+    }
+}
+
+// ── Waiter machine (independent of `T`) ──────────────────────────────────────
+//
+// These functions read and write only the state word and the waiter cell, so
+// they are generic over `W` and `S` alone. Keeping them out of the
+// `ResultCell<T, W, S>` impl means each result type does not instantiate its
+// own copy; see the module's code-size note.
+
+/// Register a clone of `waiter`, skipping the clone when registration would
+/// return without installing.
+///
+/// # Safety
+///
+/// The caller is the cell's only consumer, as [`ResultCell::register`] states.
+unsafe fn register_waiter<W: Waiter, S: StateWord>(
+    state: &S,
+    slot: &UnsafeCell<Option<W>>,
+    waiter: &W,
+) {
+    loop {
+        match state.load(Ordering::Acquire) {
+            RESULT_PENDING => break,
+            RESULT_WAITING if W::REPLACE_ON_REPEAT => break,
+            RESULT_UPDATING_WAITER | RESULT_WRITING => core::hint::spin_loop(),
+            _ => return,
+        }
+    }
+    // Cloning may unwind, so the published state and waiter remain untouched
+    // until the replacement exists and the install claims the waiter cell.
+    // SAFETY: forwarded from this function's contract.
+    unsafe { install_waiter(state, slot, waiter.clone()) };
+}
+
+/// Install `replacement` as the parked waiter.
+///
+/// # Safety
+///
+/// The caller is the cell's only consumer, as [`ResultCell::register`] states.
+unsafe fn install_waiter<W: Waiter, S: StateWord>(
+    state: &S,
+    slot: &UnsafeCell<Option<W>>,
+    replacement: W,
+) {
+    loop {
+        let observed = match state.load(Ordering::Acquire) {
+            RESULT_PENDING => RESULT_PENDING,
+            RESULT_WAITING if W::REPLACE_ON_REPEAT => RESULT_WAITING,
+            RESULT_UPDATING_WAITER | RESULT_WRITING => {
+                core::hint::spin_loop();
+                continue;
             }
+            // A parked non-replacing waiter stays; a published result needs no
+            // waiter. Either way `replacement` was never installed.
+            _ => return,
+        };
+
+        if state
+            .compare_exchange(
+                observed,
+                RESULT_UPDATING_WAITER,
+                Ordering::Acquire,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            continue;
+        }
+
+        // SAFETY: UPDATING_WAITER excludes the producer. PENDING owns None;
+        // WAITING owns Some, so one replace installs both first and repeated
+        // registrations without exposing a partially updated slot.
+        let replaced = unsafe { (*slot.get()).replace(replacement) };
+        debug_assert_eq!(replaced.is_some(), observed == RESULT_WAITING);
+        state.store(RESULT_WAITING, Ordering::Release);
+        // A waiter destructor may re-enter completion or unwind. Both require
+        // the replacement and WAITING state to be published first.
+        drop(replaced);
+        return;
+    }
+}
+
+/// Take the parked waiter back without waking it.
+///
+/// # Safety
+///
+/// The caller is the cell's only consumer, as [`ResultCell::take_waiter`] states.
+unsafe fn remove_waiter<W: Waiter, S: StateWord>(
+    state: &S,
+    slot: &UnsafeCell<Option<W>>,
+) -> Option<W> {
+    loop {
+        match state.load(Ordering::Acquire) {
+            RESULT_WAITING => {}
+            // Only this consumer enters UPDATING_WAITER, and its operations are
+            // serialized, so this arm is unreachable under the contract; spin
+            // like registration does rather than read a claimed cell.
+            RESULT_UPDATING_WAITER => {
+                core::hint::spin_loop();
+                continue;
+            }
+            // PENDING holds no waiter. WRITING after WAITING means the producer
+            // owns the waiter and will wake it; READY/TAKEN mean it already
+            // did, or none was parked.
+            _ => return None,
+        }
+        if state
+            .compare_exchange(
+                RESULT_WAITING,
+                RESULT_UPDATING_WAITER,
+                Ordering::Acquire,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            // The producer claimed WAITING -> WRITING first; re-classify.
+            continue;
+        }
+        // SAFETY: WAITING -> UPDATING_WAITER acquired the published waiter and
+        // excludes the producer, which spins until the claim is released.
+        let removed = unsafe { (*slot.get()).take() };
+        debug_assert!(removed.is_some(), "WAITING owns an initialized waiter");
+        // The emptied cell is published before the caller destroys `removed`,
+        // whose destructor may re-enter completion or registration.
+        state.store(RESULT_PENDING, Ordering::Release);
+        return removed;
+    }
+}
+
+/// Wake the waiter the producer claimed with `WAITING -> WRITING`.
+///
+/// # Safety
+///
+/// The caller won `WAITING -> WRITING` on this cell's state word.
+unsafe fn wake_claimed_waiter<W: Waiter>(slot: &UnsafeCell<Option<W>>) {
+    // SAFETY: forwarded from this function's contract: the claim acquired the
+    // registration's release of the waiter and excludes the consumer.
+    let waiter = unsafe { (*slot.get()).take() }
+        .expect("invariant: WAITING state owns an initialized waiter");
+    waiter.wake();
+}
+
+/// Claim the producer side of the hand-off.
+///
+/// Returns `Some(waiting)` with the result cell claimed for writing, or `None`
+/// when the result was already published (or taken) and the caller must abandon
+/// its value.
+fn begin_completion<S: StateWord>(state: &S) -> Option<bool> {
+    loop {
+        match state.load(Ordering::Acquire) {
+            RESULT_PENDING => {
+                if state
+                    .compare_exchange(
+                        RESULT_PENDING,
+                        RESULT_WRITING,
+                        Ordering::Relaxed,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    return Some(false);
+                }
+            }
+            RESULT_WAITING => {
+                if state
+                    .compare_exchange(
+                        RESULT_WAITING,
+                        RESULT_WRITING,
+                        Ordering::Acquire,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    return Some(true);
+                }
+            }
+            RESULT_UPDATING_WAITER => core::hint::spin_loop(),
+            _ => return None,
         }
     }
 }

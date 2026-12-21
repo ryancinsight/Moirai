@@ -42,3 +42,17 @@ impl<T> Future for AsyncHandle<T> {
             .map_or(Poll::Pending, Poll::Ready)
     }
 }
+
+impl<T> Drop for AsyncHandle<T> {
+    /// Release a parked waker, so an abandoned handle no longer keeps its
+    /// task's waker alive until the executor completes the work, and the
+    /// completion does not wake it. Dropping does not cancel the task.
+    fn drop(&mut self) {
+        // SAFETY: `drop` has `&mut self`, and the handle is the slot's only
+        // consumer, so no registration can run concurrently.
+        let waker = unsafe { self.result_slot.take_waker() };
+        // Removal published the emptied slot before returning, so the waker's
+        // destructor may run arbitrary code, including completing this slot.
+        drop(waker);
+    }
+}

@@ -54,6 +54,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `moirai-core`: `TaskHandle<T>` implements `Future` with
+  `Output = Option<Result<T, TaskError>>`, the value `join` returns. An async
+  parent awaits its children instead of blocking its worker, so a parent on a
+  one-worker runtime can await a child that needs that worker. A pending poll
+  may be followed by `join`. After an await takes the result, `is_finished`
+  stays true and polling again or `join` returns `None` (ADR 0083, recovered
+  from the held `codex/task-lifecycle` branch, #791).
+- `moirai-utils`: `ResultCell::take_waiter` takes a parked waiter back without
+  waking it, and `ResultCell::register_owned` registers a waiter by value so a
+  caller that built a fresh one does not clone it twice. Both are `unsafe`
+  consumer operations under the same contract as `register`. The cell's waiter
+  machine now compiles once per waiter type instead of once per result type.
 - Typed byte budgets (aequitas#223). `moirai_core::bytes` adds `ByteSize`,
   aequitas `Information` stored as an exact integer bit count, with
   `byte_size`/`try_byte_size` and `byte_count`/`byte_count_u64`. Every public
@@ -137,6 +149,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `moirai-core`, `moirai-async`: dropping a `TaskHandle` or `AsyncHandle`
+  that was polled releases its waker. The result cell used to keep it, and with
+  it the awaiting task, until the producer completed, then woke it for nothing.
+  Dropping still does not cancel the task, and a waker the producer has already
+  claimed is woken once (recovered from the held
+  `rescue/moirai-moirai-618-task-lifecycle` branch, #791).
 - `moirai-executor`: a panicking idle hook no longer kills its worker with
   accepted work still queued. The worker closes admission, so the scheduler
   stops accepting work (`ShuttingDown`), drains the jobs already queued, then
