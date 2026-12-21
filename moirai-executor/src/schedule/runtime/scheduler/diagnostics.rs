@@ -46,8 +46,8 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
 
     /// Increment and decrement the pending counter, returning its prior value.
     pub fn diagnostic_pending_counter_pair(&self) -> usize {
-        let previous = self.inner.pending_tasks.fetch_add(1, Ordering::Release);
-        self.inner.pending_tasks.fetch_sub(1, Ordering::Release);
+        let previous = self.inner.pending_tasks.fetch_add(1, Ordering::SeqCst);
+        self.rollback_pending();
         previous
     }
 
@@ -263,7 +263,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
 
     /// Probe the fast join spin while one task remains pending.
     pub fn diagnostic_join_fast_spin_pending(&self) -> usize {
-        self.inner.pending_tasks.fetch_add(1, Ordering::Release);
+        self.inner.pending_tasks.fetch_add(1, Ordering::SeqCst);
         let mut misses = 0usize;
         for _ in 0..JOIN_FAST_SPIN_ATTEMPTS {
             if !is_quiescent(&self.inner) {
@@ -271,7 +271,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             }
             core::hint::spin_loop();
         }
-        self.inner.pending_tasks.fetch_sub(1, Ordering::Release);
+        self.rollback_pending();
         misses
     }
 

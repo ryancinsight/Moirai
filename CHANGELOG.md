@@ -94,6 +94,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ThreadScheduler::join` no longer returns while work is still queued. Its
+  quiescence check read the pending and active counters one at a time, so a
+  running job that admitted a child and then finished could pass between the
+  reads and leave `join` returning with the child unrun. The check now
+  brackets those reads with the completion count and treats any job finishing
+  in between as activity. A loom model (`loom_join_snapshot`) covers the
+  interleaving; this was the occasional `lifo_slot_budget_prevents_starvation_of_external_job`
+  failure in CI.
+
+- `ThreadScheduler::join` no longer waits forever after an admission is rolled
+  back. When a submission was refused (shutdown or a full queue), its
+  `pending` count dropped back to 0 without signalling, so a joiner that had
+  seen the brief 1 and parked on an otherwise idle scheduler never woke. The
+  rollback now signals quiescence like a finishing job does.
 - The `registry-diagnostics` and `result-diagnostics` benchmark probes are no
   longer `#[doc(hidden)]`. They are documented, like the
   `scheduler-diagnostics` probes, as unstable feature-gated hooks outside
