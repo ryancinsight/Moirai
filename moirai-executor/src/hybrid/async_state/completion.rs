@@ -121,20 +121,30 @@ where
         resume_callback(callback_panic);
     }
 
-    /// Settle a task whose future panicked while being destroyed.
-    fn complete_destruction_panic(&self, destruction_panic: PanicPayload) {
+    /// Publish `Panicked` for a task whose future panicked while being
+    /// destroyed, and destroy that payload.
+    ///
+    /// Returns the contained callback panic instead of resuming it: the
+    /// caller destroys whatever else it still holds (a displaced output or a
+    /// poll payload), then calls [`Self::finish_settlement`]. Every payload is
+    /// therefore destroyed inside the scheduler's guard and before retention
+    /// is released, never during a resumed callback unwind.
+    #[must_use = "pass the callback panic to finish_settlement after disposal"]
+    fn publish_destruction_panic(&self, destruction_panic: PanicPayload) -> Option<PanicPayload> {
         let completion = self.complete_lifecycle();
         self.metrics.record_task_failed();
         let callback_panic = self.finish_result(Err(TaskError::Panicked), completion);
         drop_payload(destruction_panic);
-        self.finish_settlement(callback_panic);
+        callback_panic
     }
 
     pub(super) fn complete_with_result(&self, result: Result<F::Output, TaskError>) {
         if let Some(destruction_panic) = self.store_completed() {
-            // The displaced output is destroyed after the error is published.
-            self.complete_destruction_panic(destruction_panic);
+            // The displaced output is destroyed after the error is published
+            // and before retention is released.
+            let callback_panic = self.publish_destruction_panic(destruction_panic);
             drop_after_settlement(result);
+            self.finish_settlement(callback_panic);
             return;
         }
         let completion = self.complete_lifecycle();
@@ -157,18 +167,18 @@ where
 
     /// Settle a poll panic; its payload is destroyed only after settlement.
     pub(super) fn complete_panicked(&self, poll_panic: PanicPayload) {
-        match self.store_completed() {
-            Some(destruction_panic) => {
-                self.complete_destruction_panic(destruction_panic);
-            }
+        let callback_panic = match self.store_completed() {
+            Some(destruction_panic) => self.publish_destruction_panic(destruction_panic),
             None => {
                 let completion = self.complete_lifecycle();
                 self.metrics.record_task_failed();
-                let callback_panic = self.finish_result(Err(TaskError::Panicked), completion);
-                self.finish_settlement(callback_panic);
+                self.finish_result(Err(TaskError::Panicked), completion)
             }
-        }
+        };
+        // Destroy the poll payload before retention is released and before a
+        // callback panic resumes, so its destructor never runs mid-unwind.
         drop_payload(poll_panic);
+        self.finish_settlement(callback_panic);
     }
 
     /// Complete the task as cancelled: its future is dropped unfinished, the
@@ -181,7 +191,8 @@ where
     /// that scheduler shutdown refused.
     pub(super) fn complete_cancelled(&self) {
         if let Some(destruction_panic) = self.store_completed() {
-            self.complete_destruction_panic(destruction_panic);
+            let callback_panic = self.publish_destruction_panic(destruction_panic);
+            self.finish_settlement(callback_panic);
             return;
         }
         let completion = self.cancel_lifecycle();

@@ -119,6 +119,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `moirai-executor`, `moirai-runtime`: shutdown, `shutdown_timeout` and
+  executor drop now cancel async tasks that are still parked, so their
+  handles resolve to `TaskError::Cancelled` instead of staying unresolved.
+  A graceful shutdown that waits for parked work to finish must finish or
+  cancel that work before shutting down (ADR 0084).
 - `moirai-parallel`: `scope` and `try_scope` keep only a small adapter per
   body. Lane selection, the shutdown fallback and the caller-lane drain take
   the body as one `dyn` call and are generated once, so each distinct body

@@ -426,3 +426,42 @@ fn shutdown_timeout_bounds_inline_cancellation_callbacks() {
     assert_eq!(probe.drops(), 1);
     shutdown.join().unwrap();
 }
+
+/// Poll panic payload whose destructor panics, counting each destruction.
+struct PanicOnDropPayload(Arc<AtomicUsize>);
+
+impl Drop for PanicOnDropPayload {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+        panic!("poll panic payload destructor panic");
+    }
+}
+
+#[test]
+fn poll_panic_payload_is_destroyed_before_a_waiter_panic_resumes() {
+    // The payload is destroyed inside the scheduler's guard, before retention
+    // is released and before the waiter's panic resumes. Destroying it during
+    // that unwind instead would make its destructor panic abort the process.
+    let executor = executor(1);
+    let (release, gate) = gate_single_worker::<AsyncTask>(&executor);
+    let drops = Arc::new(AtomicUsize::new(0));
+    let payload_drops = Arc::clone(&drops);
+    let handle = executor
+        .spawn_async(async move {
+            std::panic::panic_any(PanicOnDropPayload(payload_drops));
+            #[allow(unreachable_code)]
+            0usize
+        })
+        .unwrap();
+    register_waiter(&executor, handle.id(), &Waker::from(Arc::new(PanicOnWake)));
+    release.send(()).unwrap();
+
+    assert_eq!(join_within(handle), Some(Some(Err(TaskError::Panicked))));
+    executor.join().unwrap();
+    assert_eq!(drops.load(Ordering::Acquire), 1);
+    // The worker survives both contained panics.
+    let next = executor.spawn_async(async { 7usize }).unwrap();
+    assert_eq!(join_within(next), Some(Some(Ok(7))));
+    assert_eq!(gate.join(), Some(Ok(())));
+    ExecutorControl::shutdown(&executor);
+}
