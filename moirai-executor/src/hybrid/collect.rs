@@ -2,9 +2,9 @@
 
 use std::{num::NonZeroUsize, ops::Range};
 
+use moirai_core::error::ExecutorResult;
 #[allow(deprecated)]
 use moirai_core::memory::MapOutput;
-use moirai_core::error::ExecutorResult;
 
 use super::HybridExecutor;
 use crate::schedule::{WorkClass, WorkScheduler};
@@ -14,14 +14,15 @@ impl<S: WorkScheduler> HybridExecutor<S> {
     ///
     /// The output is split into `len.div_ceil(chunk_size)` chunks of
     /// `chunk_size` slots (the last may be shorter). `chunk(index, range)` runs
-    /// exactly once for each chunk index, on some lane, and must yield exactly
-    /// `range.len()` values, which land in `range` of the result. Values go
+    /// at most once for each chunk index, on some lane (exactly once when the
+    /// call returns `Ok`), and must yield exactly `range.len()` values, which
+    /// land in `range` of the result. Values go
     /// straight into the final allocation, with no per-chunk buffers and no
     /// copy at the end. A shutting-down executor runs the chunks on the
     /// calling thread, as [`for_each_indexed_or_inline`](Self::for_each_indexed_or_inline)
     /// does.
     ///
-    /// Because each index is visited exactly once, `chunk` may hand out
+    /// Because no index is visited twice, `chunk` may hand out
     /// disjoint per-index state (for example a mutable input partition keyed
     /// by `index`) under that guarantee.
     ///
@@ -43,7 +44,9 @@ impl<S: WorkScheduler> HybridExecutor<S> {
     ///
     /// Returns [`ExecutorError::SpawnFailed`](moirai_core::error::ExecutorError::SpawnFailed)
     /// when `chunk` panicked, or yielded a different number of values than its
-    /// range holds, on any lane. Values already produced are dropped.
+    /// range holds, on any lane, and `SpawnFailed(Cancelled)` or another
+    /// scheduling error when a chunk was dropped unrun. Values already produced
+    /// are dropped.
     pub fn map_collect_chunks_or_inline<'scope, C, R, F, I>(
         &'scope self,
         len: usize,
@@ -91,7 +94,10 @@ mod tests {
                 |_, range| range.map(|index| index as u64 * 3),
             )
             .expect("healthy executor");
-        assert_eq!(values, (0..10_007_u64).map(|index| index * 3).collect::<Vec<_>>());
+        assert_eq!(
+            values,
+            (0..10_007_u64).map(|index| index * 3).collect::<Vec<_>>()
+        );
         assert!(
             global()
                 .map_collect_chunks_or_inline::<SyncTask, u8, _, _>(
@@ -110,7 +116,11 @@ mod tests {
             1_000,
             NonZeroUsize::new(10).expect("nonzero"),
             |index, range| {
-                let take = if index == 7 { range.len() - 1 } else { range.len() };
+                let take = if index == 7 {
+                    range.len() - 1
+                } else {
+                    range.len()
+                };
                 range.take(take).map(|value| vec![value])
             },
         );

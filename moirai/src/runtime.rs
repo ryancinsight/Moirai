@@ -283,6 +283,29 @@ impl Moirai {
             .map_reduce_indexed_or_inline::<SyncTask, _, _, _>(count, identity, map, reduce)
     }
 
+    /// Collect `len` values in order, running `chunk(index, range)` once per
+    /// `chunk_size` output chunk; see
+    /// [`HybridExecutor::map_collect_chunks_or_inline`](moirai_executor::HybridExecutor::map_collect_chunks_or_inline).
+    ///
+    /// # Errors
+    ///
+    /// Returns an executor error if a chunk panics or yields the wrong number
+    /// of values.
+    pub fn map_collect_chunks_or_inline<'scope, R, F, I>(
+        &'scope self,
+        len: usize,
+        chunk_size: std::num::NonZeroUsize,
+        chunk: F,
+    ) -> ExecutorResult<Vec<R>>
+    where
+        R: Send + 'scope,
+        F: Fn(usize, std::ops::Range<usize>) -> I + Send + Sync + 'scope,
+        I: IntoIterator<Item = R>,
+    {
+        self.executor
+            .map_collect_chunks_or_inline::<SyncTask, _, _, _>(len, chunk_size, chunk)
+    }
+
     /// Spawn a task with a specific priority.
     ///
     /// Higher priority tasks will be executed before lower priority tasks.
