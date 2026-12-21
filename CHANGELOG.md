@@ -72,6 +72,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `moirai-iter`: `AsyncContext::execute_iter` is no longer a sequential stub.
+  It maps `batch_size` batches on the global executor's blocking lane, at
+  most `max_concurrent` at a time, in input order, so I/O-bound closures
+  overlap without occupying compute workers. A single batch still runs on the
+  caller. `HybridContext`'s `Async` arm keeps running small CPU-bound inputs on
+  the caller, without the per-batch allocation it used to make.
 - **#914** `moirai-executor`: a scope whose scheduler starts shutting down
   after the body ran now runs the refused jobs on the calling thread, as it
   already did for a full admission queue. It used to drop them and report
