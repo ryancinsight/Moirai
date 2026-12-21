@@ -345,14 +345,13 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         let run = |range: Range<usize>, accumulator: T| {
             map_reduce_range(range.start, range.end, accumulator, &map, &reduce)
         };
-        let combine = |left: T, right: T| reduce(left, right);
         self.map_reduce_indexed_ranges::<C, T>(
             priority,
             locality_hint,
             count,
             identity,
             &run,
-            &combine,
+            &reduce,
             on_shutdown,
         )
     }
