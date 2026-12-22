@@ -166,6 +166,7 @@ impl<T> TaskResultSlot<T> {
         self.cell.has_registered_waiter()
     }
 }
+
 // ── Value-free blocking wait ─────────────────────────────────────────────────
 //
 // Waiting for completion reads only the cell's state word and installs only a

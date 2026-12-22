@@ -404,7 +404,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns on the `Acquire` completion load and the take is the same
   `READY -> TAKEN` transition. A probe instantiating five output types drops
   from about 580 to about 465 handle LLVM lines per type, and
-  `book_task_spawning` from 17,561 to 17,323 (release without LTO). Paired
+  `book_task_spawning` by 238 lines (release without LTO). Paired
   criterion runs (before vs after, three rounds) read 39.7 vs 38.0 ns for a
   ready join, 52.3 vs 49.0 ns for send-then-join, 69.0 vs 64.0 ns for
   poll/send/poll and 55.0 vs 54.3 ns for poll-then-drop; the
