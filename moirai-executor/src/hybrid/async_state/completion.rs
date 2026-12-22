@@ -90,7 +90,7 @@ where
     ///
     /// Returns the contained callback panic instead of resuming it: the
     /// caller destroys whatever else it still holds (a displaced output or a
-    /// poll payload), then calls [`Self::finish_settlement`]. Every payload is
+    /// poll payload), then calls [`AsyncHeader::finish_settlement`]. Every payload is
     /// therefore destroyed inside the scheduler's guard and before retention
     /// is released, never during a resumed callback unwind.
     #[must_use = "pass the callback panic to finish_settlement after disposal"]
