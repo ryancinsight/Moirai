@@ -21,8 +21,8 @@ mod roles;
 /// indirection on the send/receive paths.
 ///
 /// The state that does not mention `T` — mutex, condvars, close flag and
-/// waiter counts — is the non-generic [`MpmcLock`] and [`MpmcWaiters`], driven
-/// through the non-generic [`MpmcSignals`] view, so the handle bookkeeping and
+/// waiter counts — is the non-generic `MpmcLock` and `MpmcWaiters`, driven
+/// through the non-generic `MpmcSignals` view, so the handle bookkeeping and
 /// every condvar slow path compile once; only the element operations and
 /// their spin loops are instantiated per `T`.
 ///
