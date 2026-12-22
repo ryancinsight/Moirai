@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
+
+use super::waiters::WaiterSet;
 use std::time::Instant;
 
 use super::super::driver_failure::DriverFailureState;
@@ -26,7 +28,10 @@ impl From<RawFd> for FdKey {
     }
 }
 
-/// Information about registered file descriptors
+/// Information about registered file descriptors.
+///
+/// The public legacy descriptor snapshot retains its original shape; the
+/// live reactor registry uses a private independently owned waiter set.
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // Fields used for future telemetry/debugging per ADR requirements
 pub struct FdInfo {
@@ -42,6 +47,22 @@ pub struct FdInfo {
     pub write_waker: Option<Waker>,
 }
 
+/// Internal live descriptor registration with directional waiter ownership.
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // Fields used for future telemetry/debugging per ADR requirements
+pub(crate) struct RegisteredFd {
+    /// Registered readiness interest.
+    pub interest: Interest,
+    /// When the descriptor was registered.
+    pub registered_at: Instant,
+    /// Number of events observed for this descriptor.
+    pub event_count: u64,
+    /// Waiters armed for read readiness.
+    pub read_waker: Option<WaiterSet>,
+    /// Waiters armed for write readiness.
+    pub write_waker: Option<WaiterSet>,
+}
+
 /// Central async I/O reactor managing all platform-specific operations.
 pub struct IoReactor {
     /// Platform-specific reactor implementation
@@ -52,7 +73,7 @@ pub struct IoReactor {
     /// Event loop control
     pub(crate) running: Arc<AtomicBool>,
     /// Registered file descriptor tracking
-    pub(crate) registered_fds: Arc<Mutex<HashMap<FdKey, FdInfo>>>,
+    pub(crate) registered_fds: Arc<Mutex<HashMap<FdKey, RegisteredFd>>>,
     /// First terminal failure from a driven event loop.
     pub(in crate::reactor) driver_failure: DriverFailureState,
     /// Windows platform generation paired with each central registration.

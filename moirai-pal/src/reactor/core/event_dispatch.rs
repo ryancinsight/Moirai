@@ -61,7 +61,7 @@ impl IoReactor {
             return Ok(());
         }
         platform_generations.remove(&key);
-        self.waiter_cancellations.clear_interest(key, true, true);
+
         let Some(mut fd_info) = fds.remove(&key) else {
             return Ok(());
         };
@@ -163,15 +163,11 @@ impl IoReactor {
             .get_mut(&key)
             .expect("fd registration remained locked during readiness update");
         let read_waker = if consume_read {
-            #[cfg(any(unix, windows))]
-            self.waiter_cancellations.clear_interest(key, true, false);
             fd_info.read_waker.take()
         } else {
             None
         };
         let write_waker = if consume_write {
-            #[cfg(any(unix, windows))]
-            self.waiter_cancellations.clear_interest(key, false, true);
             fd_info.write_waker.take()
         } else {
             None
@@ -211,8 +207,6 @@ impl IoReactor {
                 .unwrap_or_else(|poison| poison.into_inner())
                 .remove(&key);
             fds.remove(&key);
-            #[cfg(any(unix, windows))]
-            self.waiter_cancellations.clear_interest(key, true, true);
         }
         drop(fds);
 
