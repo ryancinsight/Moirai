@@ -39,6 +39,14 @@ use crate::timer::clamped_deadline;
 /// fn send<T: Send>(_: T) {}
 /// send(moirai_pal::event_wait::EventWait::new());
 /// ```
+///
+/// and cannot be shared between threads either:
+///
+/// ```compile_fail
+/// fn share<T: Sync>(_: &T) {}
+/// let wait = moirai_pal::event_wait::EventWait::new().expect("event wait");
+/// share(&wait);
+/// ```
 pub struct EventWait {
     signal: Arc<Signal>,
     /// On Windows the signal is tied to this thread's message queue.

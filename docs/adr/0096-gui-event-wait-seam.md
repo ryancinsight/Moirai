@@ -97,10 +97,18 @@ impl EventWait {
    loop. `WakeHandle` and `WakeTarget` compile there so shared Métis code can
    name them.
 7. **Moirai's own callers.** `NativeWindow::wait_events` now waits through an
-   `EventWait` it creates on first use, and the WebView2 pump uses the same
-   message-queue wait without an event. Both keep their bounds (30 s and the
+   `EventWait` it creates on first use, and the WebView2 pump waits through
+   an `EventWait` per callback wait. Neither calls a crate-private wait, so
+   both move to Métis unchanged. Both keep their bounds (30 s and the
    WebView limit), their drain-first order and their results; only an
    early native timeout is now finished instead of returned.
+8. **Win32 modal loops.** While a window is in a system modal loop (moving,
+   sizing, a menu), Windows runs its own message loop and the `EventWait`
+   is not waiting, so a wake sets the flag and the event but is seen only
+   when the modal loop ends. A Métis window that must make progress during
+   one needs a wake that also posts a message to the window (for example a
+   `WakeTarget` that calls `PostMessageW`), or a timer inside the modal
+   loop.
 
 ADR 0049's section on `wait_events` stays true of the provider's contract;
 the wait it describes is now this seam. When #848 step 2 moves the provider

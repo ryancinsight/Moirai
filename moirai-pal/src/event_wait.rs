@@ -96,6 +96,12 @@ impl fmt::Debug for WakeHandle {
     }
 }
 
+impl From<WakeHandle> for Waker {
+    fn from(handle: WakeHandle) -> Self {
+        handle.waker()
+    }
+}
+
 struct WakerAdapter(Arc<dyn WakeTarget>);
 
 impl Wake for WakerAdapter {
@@ -109,7 +115,11 @@ impl Wake for WakerAdapter {
 }
 
 /// Why an [`EventWait`] wait returned.
+///
+/// Non-exhaustive: a later wait source, such as a descriptor set, may add an
+/// outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WaitOutcome {
     /// A [`WakeHandle`] or its [`Waker`] fired since the previous wait
     /// consumed a wake; poll the loop's Moirai futures.

@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
 };
 
-use crate::event_wait::windows::{QueueWait, wait_message_queue};
+use crate::event_wait::{EventWait, WaitOutcome};
 use crate::webview_limits::MAX_WEBVIEW_WAIT_MILLISECONDS;
 
 /// Pumps the owner thread's messages until `receiver` completes or `timeout`
@@ -38,6 +38,9 @@ pub(super) fn wait_for<T>(
         .checked_add(timeout)
         .ok_or_else(timeout_error)?;
     let mut message = MSG::default();
+    // The pump waits through the public seam only, so it can move to Métis
+    // with the rest of the WebView host (#848).
+    let event_wait = EventWait::new()?;
     loop {
         match receiver.try_recv() {
             Ok(result) => return result.map_err(windows_error),
@@ -56,7 +59,9 @@ pub(super) fn wait_for<T>(
         let milliseconds = u32::try_from(remaining.as_millis())
             .map_err(|_| timeout_error())?
             .min(MAX_WEBVIEW_WAIT_MILLISECONDS);
-        if let QueueWait::Elapsed = wait_message_queue(None, milliseconds)? {
+        if let WaitOutcome::TimedOut =
+            event_wait.wait(Some(Duration::from_millis(u64::from(milliseconds))))?
+        {
             return Err(timeout_error());
         }
         dispatch_pending(&mut message);
@@ -85,7 +90,9 @@ pub(super) fn wait_for_messages(timeout: Duration) -> io::Result<bool> {
     if milliseconds > MAX_WEBVIEW_WAIT_MILLISECONDS {
         return Err(timeout_error());
     }
-    if let QueueWait::Elapsed = wait_message_queue(None, milliseconds)? {
+    if let WaitOutcome::TimedOut =
+        EventWait::new()?.wait(Some(Duration::from_millis(u64::from(milliseconds))))?
+    {
         return Ok(false);
     }
     let mut message = MSG::default();
