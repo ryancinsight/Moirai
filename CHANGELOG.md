@@ -63,7 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   converts both ways (`from_rustls`/`into_rustls` and `From`), so existing
   code keeps working and new code need not name `rustls`. The raw
   re-exports (`moirai_tls::rustls`, `ServerName`, the `TlsStream` alias)
-  are unchanged and move behind a `rustls-compat` feature in 0.15.0. No
+  are unchanged and move behind a `rustls-compat` feature in 0.20.0. No
   existing signature changed; every new item has a doctest.
   - `moirai-tls`: `TlsServerName` (DNS names, IP literals and bracketed
     IPv6), `TlsCertificate` and `TlsPrivateKey` (DER or PEM; the key's
@@ -110,7 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     "invalid TLS server name: invalid dns name" (previously
     "invalid dns name").
 - **0.14.5 roadmap step**: constructors, builders and getters for the
-  public config and stats structs, so 0.15.0 can make their fields private
+  public config and stats structs, so 0.16.0 can make their fields private
   and mark them `#[non_exhaustive]` without stranding callers. Fields and
   existing `new()` functions are unchanged; every new builder or constructor
   has a doctest.
