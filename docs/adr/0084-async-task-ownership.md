@@ -82,7 +82,7 @@ from the cancellation thread can race an active poll and violate pinning and
 exclusive access. A second cancellation flag duplicates registry state and lets
 task status and execution disagree. A publication-panic counter on
 `ExecutorMetrics` would add a field to an exhaustive public struct, which waits
-for 0.15.0.
+for 0.16.0.
 
 ## Consequences
 

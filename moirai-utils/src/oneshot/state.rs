@@ -80,149 +80,6 @@ impl<T> Channel<T> {
         (self.state.load(Ordering::Acquire) & (RX_LOCKED | TX_LOCKED)) != 0
     }
 
-    fn cas_lock(&self, mut cur: u8, lock: u8, closed: u8) -> Result<u8, u8> {
-        loop {
-            if (cur & closed) != 0 {
-                return Err(cur);
-            }
-            match self.state.compare_exchange_weak(
-                cur,
-                cur | lock,
-                Ordering::Acquire,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Ok(cur),
-                Err(next) => cur = next,
-            }
-        }
-    }
-
-    /// # Safety
-    /// Caller holds `lock` with exclusive access to `slot`; `s` has `lock` set.
-    unsafe fn unlock(
-        &self,
-        mut s: u8,
-        slot: &UnsafeCell<Option<Waker>>,
-        task: u8,
-        lock: u8,
-        closed: u8,
-        set: u8,
-    ) -> Result<u8, u8> {
-        loop {
-            if (s & closed) != 0 {
-                // SAFETY: Peer set `closed` while `lock` was held; we reclaim `slot`.
-                let dropped = unsafe { (*slot.get()).take() };
-                let final_s = self.state.fetch_and(!(lock | task), Ordering::AcqRel);
-                drop(dropped);
-                return Err(final_s);
-            }
-            let next = (s & !lock) | set;
-            match self
-                .state
-                .compare_exchange_weak(s, next, Ordering::Release, Ordering::Relaxed)
-            {
-                Ok(_) => return Ok(next),
-                Err(actual) => s = actual,
-            }
-        }
-    }
-
-    /// # Safety
-    /// `prev` came from publishing `peer_closed` with `AcqRel`.
-    unsafe fn take_peer_waker(
-        prev: u8,
-        slot: &UnsafeCell<Option<Waker>>,
-        task: u8,
-        lock: u8,
-    ) -> WakeOnDrop {
-        let w = if (prev & lock) == 0 && (prev & task) != 0 {
-            // SAFETY: Peer close is published and peer `lock` was observed clear.
-            unsafe { (*slot.get()).take() }
-        } else {
-            None
-        };
-        WakeOnDrop(w)
-    }
-
-    /// # Safety
-    /// Caller is the unique writer half for `slot`, serialized externally.
-    unsafe fn clear_waker(
-        &self,
-        slot: &UnsafeCell<Option<Waker>>,
-        task: u8,
-        lock: u8,
-        closed: u8,
-    ) -> (Option<Waker>, bool) {
-        let mut cur = self.state.load(Ordering::Relaxed);
-        while (cur & closed) == 0 && (cur & task) != 0 {
-            match self.state.compare_exchange_weak(
-                cur,
-                cur | lock,
-                Ordering::Acquire,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => {
-                    // SAFETY: `lock` is held while `closed` was observed clear.
-                    let w = unsafe { (*slot.get()).take() };
-                    self.state.fetch_and(!(lock | task), Ordering::Release);
-                    return (w, false);
-                }
-                Err(actual) => cur = actual,
-            }
-        }
-        (None, (cur & closed) != 0)
-    }
-
-    /// # Safety
-    /// Caller is the unique writer half for `slot`, serialized externally.
-    unsafe fn register_waker(
-        &self,
-        slot: &UnsafeCell<Option<Waker>>,
-        task: u8,
-        lock: u8,
-        closed: u8,
-        cx_waker: &Waker,
-    ) -> Result<(), u8> {
-        let mut cur = self.state.load(Ordering::Acquire);
-        if (cur & closed) != 0 {
-            return Err(cur);
-        }
-        if (cur & task) != 0 {
-            let locked = self.cas_lock(cur, lock, closed)?;
-            let mut guard = UnlockGuard {
-                state: &self.state,
-                lock,
-                armed: true,
-            };
-            // SAFETY: `lock` is held with `closed` clear; `guard` clears `lock` on unwind.
-            let same = unsafe {
-                (*slot.get())
-                    .as_ref()
-                    .is_some_and(|w| w.will_wake(cx_waker))
-            };
-            guard.armed = false;
-            // SAFETY: Caller acquired `lock` above.
-            cur = unsafe { self.unlock(locked | lock, slot, task, lock, closed, 0) }?;
-            if same {
-                return Ok(());
-            }
-        }
-        let new_waker = cx_waker.clone();
-        let locked = match self.cas_lock(cur, lock, closed) {
-            Ok(s) => s,
-            Err(s) => {
-                drop(new_waker);
-                return Err(s);
-            }
-        };
-        // SAFETY: `lock` is held with `closed` clear.
-        let prev = unsafe { (*slot.get()).replace(new_waker) };
-        // SAFETY: Caller acquired `lock` above; `prev` drops after release.
-        let res = unsafe { self.unlock(locked | lock, slot, task, lock, closed, task) };
-        drop(prev);
-        res.map(|_| ())
-    }
-
     /// # Safety
     /// `state` loaded with `Acquire` and `TX_CLOSED` set; called at most once.
     unsafe fn finish_closed(&self, state: u8) -> Result<T, ()> {
@@ -239,7 +96,7 @@ impl<T> Channel<T> {
     pub(super) unsafe fn send(&self, value: T) -> Result<(), T> {
         // SAFETY: Unique sender half.
         let (tx_reg, closed) =
-            unsafe { self.clear_waker(&self.tx_waker, TX_TASK, TX_LOCKED, RX_CLOSED) };
+            unsafe { clear_waker::<TX_TASK, TX_LOCKED, RX_CLOSED>(&self.state, &self.tx_waker) };
         if closed {
             drop(tx_reg);
             return Err(value);
@@ -256,7 +113,7 @@ impl<T> Channel<T> {
             return Err(value);
         }
         // SAFETY: `TX_CLOSED` just published with `AcqRel`.
-        let _wake = unsafe { Self::take_peer_waker(prev, &self.rx_waker, RX_TASK, RX_LOCKED) };
+        let _wake = unsafe { take_peer_waker::<RX_TASK, RX_LOCKED>(prev, &self.rx_waker) };
         drop(tx_reg);
         Ok(())
     }
@@ -264,17 +121,8 @@ impl<T> Channel<T> {
     /// # Safety
     /// Called at most once by the unique sender if `send` was not called.
     pub(super) unsafe fn drop_sender(&self) {
-        // SAFETY: Unique sender half.
-        let (tx_reg, _) =
-            unsafe { self.clear_waker(&self.tx_waker, TX_TASK, TX_LOCKED, RX_CLOSED) };
-        let prev = self.state.fetch_or(TX_CLOSED, Ordering::AcqRel);
-        let _wake = if (prev & RX_CLOSED) == 0 {
-            // SAFETY: `TX_CLOSED` just published with `AcqRel`.
-            unsafe { Self::take_peer_waker(prev, &self.rx_waker, RX_TASK, RX_LOCKED) }
-        } else {
-            WakeOnDrop(None)
-        };
-        drop(tx_reg);
+        // SAFETY: forwarded from this method's contract.
+        unsafe { drop_sender_raw(&self.state, &self.rx_waker, &self.tx_waker) };
     }
 
     /// # Safety
@@ -283,7 +131,7 @@ impl<T> Channel<T> {
     pub(super) unsafe fn poll_closed(&self, cx: &mut Context<'_>) -> Poll<()> {
         // SAFETY: Serialized sender access to `tx_waker`.
         match unsafe {
-            self.register_waker(&self.tx_waker, TX_TASK, TX_LOCKED, RX_CLOSED, cx.waker())
+            register_waker::<TX_TASK, TX_LOCKED, RX_CLOSED>(&self.state, &self.tx_waker, cx.waker())
         } {
             Ok(()) => Poll::Pending,
             Err(_) => Poll::Ready(()),
@@ -296,7 +144,7 @@ impl<T> Channel<T> {
     pub(super) unsafe fn poll_recv(&self, cx: &mut Context<'_>) -> Poll<Result<T, ()>> {
         // SAFETY: Serialized receiver access to `rx_waker`.
         match unsafe {
-            self.register_waker(&self.rx_waker, RX_TASK, RX_LOCKED, TX_CLOSED, cx.waker())
+            register_waker::<RX_TASK, RX_LOCKED, TX_CLOSED>(&self.state, &self.rx_waker, cx.waker())
         } {
             Ok(()) => Poll::Pending,
             // SAFETY: `register_waker` observed `TX_CLOSED` with `Acquire`.
@@ -321,13 +169,13 @@ impl<T> Channel<T> {
     pub(super) unsafe fn close(&self) {
         // SAFETY: Unique receiver half.
         let (rx_reg, _) =
-            unsafe { self.clear_waker(&self.rx_waker, RX_TASK, RX_LOCKED, TX_CLOSED) };
+            unsafe { clear_waker::<RX_TASK, RX_LOCKED, TX_CLOSED>(&self.state, &self.rx_waker) };
         let prev = self.state.fetch_or(RX_CLOSED, Ordering::AcqRel);
         // SAFETY: Sender saw `RX_CLOSED == 0` when publishing `VALUE_SENT`.
         let discarded =
             ((prev & VALUE_SENT) != 0).then(|| unsafe { (*self.value.get()).assume_init_read() });
         // SAFETY: `RX_CLOSED` just published with `AcqRel`.
-        let _wake = unsafe { Self::take_peer_waker(prev, &self.tx_waker, TX_TASK, TX_LOCKED) };
+        let _wake = unsafe { take_peer_waker::<TX_TASK, TX_LOCKED>(prev, &self.tx_waker) };
         drop((rx_reg, discarded));
     }
 
@@ -337,10 +185,157 @@ impl<T> Channel<T> {
     pub(super) unsafe fn clear_rx_waker(&self) {
         // SAFETY: Serialized receiver access to `rx_waker`.
         drop(unsafe {
-            self.clear_waker(&self.rx_waker, RX_TASK, RX_LOCKED, TX_CLOSED)
-                .0
+            clear_waker::<RX_TASK, RX_LOCKED, TX_CLOSED>(&self.state, &self.rx_waker).0
         });
     }
+}
+
+// ── Waker machine (independent of `T`) ──────────────────────────────────────
+//
+// These functions touch only the state word and one waker slot, never the
+// value, so they are free functions over field references rather than
+// `Channel<T>` methods: each `T` reuses one copy per half instead of compiling
+// its own. The bit roles are const parameters, so each half still gets the
+// constant-folded machine it had as a method. A shared header struct would
+// pad `Channel<u32>` past its 40-byte layout assert, so the fields stay inline.
+
+fn cas_lock<const LOCK: u8, const CLOSED: u8>(state: &AtomicU8, mut cur: u8) -> Result<u8, u8> {
+    loop {
+        if (cur & CLOSED) != 0 {
+            return Err(cur);
+        }
+        match state.compare_exchange_weak(cur, cur | LOCK, Ordering::Acquire, Ordering::Acquire) {
+            Ok(_) => return Ok(cur),
+            Err(next) => cur = next,
+        }
+    }
+}
+
+/// # Safety
+/// Caller holds `LOCK` with exclusive access to `slot`; `s` has `LOCK` set.
+unsafe fn unlock<const TASK: u8, const LOCK: u8, const CLOSED: u8, const SET: u8>(
+    state: &AtomicU8,
+    mut s: u8,
+    slot: &UnsafeCell<Option<Waker>>,
+) -> Result<u8, u8> {
+    loop {
+        if (s & CLOSED) != 0 {
+            // SAFETY: Peer set `CLOSED` while `LOCK` was held; we reclaim `slot`.
+            let dropped = unsafe { (*slot.get()).take() };
+            let final_s = state.fetch_and(!(LOCK | TASK), Ordering::AcqRel);
+            drop(dropped);
+            return Err(final_s);
+        }
+        let next = (s & !LOCK) | SET;
+        match state.compare_exchange_weak(s, next, Ordering::Release, Ordering::Relaxed) {
+            Ok(_) => return Ok(next),
+            Err(actual) => s = actual,
+        }
+    }
+}
+
+/// # Safety
+/// `prev` came from publishing the peer's closed bit with `AcqRel`.
+unsafe fn take_peer_waker<const TASK: u8, const LOCK: u8>(
+    prev: u8,
+    slot: &UnsafeCell<Option<Waker>>,
+) -> WakeOnDrop {
+    let w = if (prev & LOCK) == 0 && (prev & TASK) != 0 {
+        // SAFETY: Peer close is published and peer `LOCK` was observed clear.
+        unsafe { (*slot.get()).take() }
+    } else {
+        None
+    };
+    WakeOnDrop(w)
+}
+
+/// # Safety
+/// Caller is the unique writer half for `slot`, serialized externally.
+unsafe fn clear_waker<const TASK: u8, const LOCK: u8, const CLOSED: u8>(
+    state: &AtomicU8,
+    slot: &UnsafeCell<Option<Waker>>,
+) -> (Option<Waker>, bool) {
+    let mut cur = state.load(Ordering::Relaxed);
+    while (cur & CLOSED) == 0 && (cur & TASK) != 0 {
+        match state.compare_exchange_weak(cur, cur | LOCK, Ordering::Acquire, Ordering::Relaxed) {
+            Ok(_) => {
+                // SAFETY: `LOCK` is held while `CLOSED` was observed clear.
+                let w = unsafe { (*slot.get()).take() };
+                state.fetch_and(!(LOCK | TASK), Ordering::Release);
+                return (w, false);
+            }
+            Err(actual) => cur = actual,
+        }
+    }
+    (None, (cur & CLOSED) != 0)
+}
+
+/// # Safety
+/// Caller is the unique writer half for `slot`, serialized externally.
+unsafe fn register_waker<const TASK: u8, const LOCK: u8, const CLOSED: u8>(
+    state: &AtomicU8,
+    slot: &UnsafeCell<Option<Waker>>,
+    cx_waker: &Waker,
+) -> Result<(), u8> {
+    let mut cur = state.load(Ordering::Acquire);
+    if (cur & CLOSED) != 0 {
+        return Err(cur);
+    }
+    if (cur & TASK) != 0 {
+        let locked = cas_lock::<LOCK, CLOSED>(state, cur)?;
+        let mut guard = UnlockGuard {
+            state,
+            lock: LOCK,
+            armed: true,
+        };
+        // SAFETY: `LOCK` is held with `CLOSED` clear; `guard` clears `LOCK` on unwind.
+        let same = unsafe {
+            (*slot.get())
+                .as_ref()
+                .is_some_and(|w| w.will_wake(cx_waker))
+        };
+        guard.armed = false;
+        // SAFETY: Caller acquired `LOCK` above.
+        cur = unsafe { unlock::<TASK, LOCK, CLOSED, 0>(state, locked | LOCK, slot) }?;
+        if same {
+            return Ok(());
+        }
+    }
+    let new_waker = cx_waker.clone();
+    let locked = match cas_lock::<LOCK, CLOSED>(state, cur) {
+        Ok(s) => s,
+        Err(s) => {
+            drop(new_waker);
+            return Err(s);
+        }
+    };
+    // SAFETY: `LOCK` is held with `CLOSED` clear.
+    let prev = unsafe { (*slot.get()).replace(new_waker) };
+    // SAFETY: Caller acquired `LOCK` above; `prev` drops after release.
+    let res = unsafe { unlock::<TASK, LOCK, CLOSED, TASK>(state, locked | LOCK, slot) };
+    drop(prev);
+    res.map(|_| ())
+}
+
+/// The sender's drop without a send: never touches the value.
+///
+/// # Safety
+/// Called at most once by the unique sender if `send` was not called.
+unsafe fn drop_sender_raw(
+    state: &AtomicU8,
+    rx_waker: &UnsafeCell<Option<Waker>>,
+    tx_waker: &UnsafeCell<Option<Waker>>,
+) {
+    // SAFETY: Unique sender half.
+    let (tx_reg, _) = unsafe { clear_waker::<TX_TASK, TX_LOCKED, RX_CLOSED>(state, tx_waker) };
+    let prev = state.fetch_or(TX_CLOSED, Ordering::AcqRel);
+    let _wake = if (prev & RX_CLOSED) == 0 {
+        // SAFETY: `TX_CLOSED` just published with `AcqRel`.
+        unsafe { take_peer_waker::<RX_TASK, RX_LOCKED>(prev, rx_waker) }
+    } else {
+        WakeOnDrop(None)
+    };
+    drop(tx_reg);
 }
 
 #[cfg(test)]
