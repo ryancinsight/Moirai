@@ -7,6 +7,7 @@ use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FileStreamInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, VOLUME_NAME_GUID,
 };
 
 /// Link and data-stream profile of a regular Windows file.
@@ -24,8 +25,8 @@ pub struct WindowsFileStreamProfile {
 /// Inspect the link count and data streams of an already-open regular Windows file.
 ///
 /// This is a blocking syscall and does not change the file or its cursor. The
-/// stream query is deliberately bounded (1 KiB stack scratch). Unsupported
-/// filesystems, oversized stream metadata, non-regular/reparse files, and
+/// local NTFS volume and stream queries use bounded stack scratch. Remote or
+/// other filesystems, oversized metadata, non-regular/reparse files, and
 /// malformed records return an error. A caller doing replacement must enforce
 /// the necessary exclusive filesystem ownership independently.
 ///
@@ -48,6 +49,8 @@ pub fn windows_file_stream_profile(file: &File) -> io::Result<WindowsFileStreamP
         ));
     }
 
+    verify_local_ntfs(handle)?;
+
     // FILE_STREAM_INFO contains two LARGE_INTEGER fields (8-byte alignment)
     // and a variable-length name. Parse from bytes, rather than casting records.
     #[repr(align(8))]
@@ -64,6 +67,70 @@ pub fn windows_file_stream_profile(file: &File) -> io::Result<WindowsFileStreamP
         hard_link_count: information.nNumberOfLinks,
         has_named_streams: parse_stream_profile(&scratch.0)?,
     })
+}
+
+// Microsoft documents VOLUME_NAME_GUID as unavailable for network shares;
+// a filesystem name alone is not a sufficient local-volume check.
+fn verify_local_ntfs(handle: HANDLE) -> io::Result<()> {
+    let mut path = [0u16; 1024];
+    // SAFETY: both calls borrow the caller's valid file handle and receive
+    // initialized writable buffers of their declared lengths.
+    let len = unsafe { GetFinalPathNameByHandleW(handle, &mut path, VOLUME_NAME_GUID) } as usize;
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // A successful return excludes the terminating NUL. An insufficient
+    // buffer returns the required length including that NUL.
+    if len >= path.len() {
+        return Err(unsupported_volume());
+    }
+    let mut filesystem = [0u16; 32];
+    let mut flags = 0u32;
+    // SAFETY: filesystem and flags have writable storage; unneeded outputs
+    // are omitted. The borrowed handle remains valid throughout.
+    unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            None,
+            None,
+            None,
+            Some(&mut flags),
+            Some(&mut filesystem),
+        )
+    }
+    .map_err(io::Error::from)?;
+    if !supported_volume(&path[..len], &filesystem, flags) {
+        return Err(unsupported_volume());
+    }
+    Ok(())
+}
+
+fn unsupported_volume() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "file link/stream inspection requires a local NTFS volume with both capabilities",
+    )
+}
+
+fn supported_volume(path: &[u16], filesystem: &[u16], flags: u32) -> bool {
+    // FILE_NAMED_STREAMS | FILE_SUPPORTS_HARD_LINKS (Win32 file-system flags).
+    const REQUIRED: u32 = 0x0004_0000 | 0x0040_0000;
+    let prefix = r"\\?\Volume{";
+    let prefix_len = prefix.len();
+    let Some(volume) = path.get(prefix_len..prefix_len + 36) else {
+        return false;
+    };
+    path[..prefix_len].iter().copied().eq(prefix.encode_utf16())
+        && volume.iter().copied().enumerate().all(|(i, unit)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                unit == u16::from(b'-')
+            } else {
+                matches!(unit, 0x30..=0x39 | 0x41..=0x46 | 0x61..=0x66)
+            }
+        })
+        && path.get(prefix_len + 36..prefix_len + 38) == Some(&[u16::from(b'}'), u16::from(b'\\')])
+        && filesystem.starts_with(&[0x4e, 0x54, 0x46, 0x53, 0])
+        && flags & REQUIRED == REQUIRED
 }
 
 fn malformed() -> io::Error {
@@ -117,6 +184,25 @@ fn parse_stream_profile(mut records: &[u8]) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_local_ntfs_with_both_capabilities_is_admitted() {
+        let local: Vec<u16> = r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\file"
+            .encode_utf16()
+            .collect();
+        let remote: Vec<u16> = r"\\?\UNC\server\share\file".encode_utf16().collect();
+        let malformed: Vec<u16> = r"\\?\Volume{invalid}\file".encode_utf16().collect();
+        let ntfs = [0x4e, 0x54, 0x46, 0x53, 0];
+        let refs = [0x52, 0x65, 0x46, 0x53, 0];
+        let capabilities = 0x0044_0000;
+        assert!(supported_volume(&local, &ntfs, capabilities));
+        assert!(!supported_volume(&remote, &ntfs, capabilities));
+        assert!(!supported_volume(&malformed, &ntfs, capabilities));
+        assert!(!supported_volume(&local, &refs, capabilities));
+        assert!(!supported_volume(&local, &ntfs, 0x0040_0000));
+        assert!(!supported_volume(&local, &ntfs, 0x0004_0000));
+        assert!(!supported_volume(&local[..30], &ntfs, capabilities));
+    }
 
     #[test]
     fn ordinary_empty_and_nonempty_files_have_only_default_stream() {
