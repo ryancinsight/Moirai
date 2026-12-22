@@ -15,7 +15,7 @@ use moirai::*;
 use moirai_core::{Priority, TaskBuilder};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Benchmark task spawning performance.
 fn bench_task_spawning(c: &mut Criterion) {
@@ -25,13 +25,24 @@ fn bench_task_spawning(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::new("moirai", count), &count, |b, &count| {
             b.iter(|| {
                 let moirai = Moirai::new().unwrap();
+                // Join in batches: 10,000 unjoined spawns can exceed the
+                // default 8,192-task admission bound on a slow or small host.
+                let mut handles = Vec::with_capacity(SPAWN_JOIN_BATCH as usize);
 
                 for i in 0..count {
                     let task = TaskBuilder::new()
                         .name("bench_task")
                         .build(move || black_box(i * 2));
 
-                    let _handle = moirai.spawn(task);
+                    handles.push(moirai.spawn(task));
+                    if handles.len() == SPAWN_JOIN_BATCH as usize {
+                        for handle in handles.drain(..) {
+                            let _ = handle.join();
+                        }
+                    }
+                }
+                for handle in handles {
+                    let _ = handle.join();
                 }
 
                 moirai.shutdown();
@@ -284,17 +295,46 @@ fn bench_performance_regression(c: &mut Criterion) {
     group.finish();
 }
 
+/// Spawns timed per batch before the batch is joined, so the bounded
+/// admission queue never fills while the spawn path is measured.
+const SPAWN_JOIN_BATCH: u64 = 256;
+
+/// Time `iterations` spawns, joining every `SPAWN_JOIN_BATCH` of them
+/// outside the timed region.
+fn time_spawns<T>(iterations: u64, mut spawn: impl FnMut() -> TaskHandle<T>) -> Duration {
+    let mut total = Duration::ZERO;
+    let mut handles = Vec::with_capacity(SPAWN_JOIN_BATCH as usize);
+    let mut remaining = iterations;
+    while remaining > 0 {
+        let batch = remaining.min(SPAWN_JOIN_BATCH);
+        let start = Instant::now();
+        for _ in 0..batch {
+            handles.push(spawn());
+        }
+        total += start.elapsed();
+        for handle in handles.drain(..) {
+            let _ = handle.join();
+        }
+        remaining -= batch;
+    }
+    total
+}
+
 /// Latency measurement benchmarks.
+///
+/// Each iteration times one spawn. The tasks are joined in batches outside
+/// the timed region: spawning without ever joining used to fill the bounded
+/// admission queue and panic with "admission queue is full".
 fn bench_latency_measurements(c: &mut Criterion) {
     let mut group = c.benchmark_group("latency");
 
     group.bench_function("task_spawn_latency", |b| {
         let moirai = Moirai::new().unwrap();
 
-        b.iter(|| {
-            let task = TaskBuilder::new().build(|| black_box(42));
-
-            let _handle = moirai.spawn(task);
+        b.iter_custom(|iterations| {
+            time_spawns(iterations, || {
+                moirai.spawn(TaskBuilder::new().build(|| black_box(42)))
+            })
         });
 
         moirai.shutdown();
@@ -303,8 +343,8 @@ fn bench_latency_measurements(c: &mut Criterion) {
     group.bench_function("async_spawn_latency", |b| {
         let moirai = Moirai::new().unwrap();
 
-        b.iter(|| {
-            let _handle = moirai.spawn_async(async { black_box(42) });
+        b.iter_custom(|iterations| {
+            time_spawns(iterations, || moirai.spawn_async(async { black_box(42) }))
         });
 
         moirai.shutdown();
