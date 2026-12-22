@@ -3,14 +3,18 @@
 use std::fs::File;
 use std::io;
 use std::os::windows::io::AsRawHandle;
-use windows::Win32::Foundation::HANDLE;
+use windows::Wdk::Storage::FileSystem::{
+    FILE_EA_INFORMATION, FileEaInformation, NtQueryInformationFile,
+};
+use windows::Win32::Foundation::{HANDLE, NTSTATUS};
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FileStreamInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, VOLUME_NAME_GUID,
 };
+use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
-/// Link and data-stream profile of a regular Windows file.
+/// Link, data-stream and extended-attribute profile of a regular Windows file.
 ///
 /// A successful result includes the unnamed stream; errors are never interpreted
 /// as absence of additional streams.
@@ -20,9 +24,11 @@ pub struct WindowsFileStreamProfile {
     pub hard_link_count: u32,
     /// Whether a named data stream exists in addition to the unnamed stream.
     pub has_named_streams: bool,
+    /// Whether NTFS extended attributes (distinct from named streams) exist.
+    pub has_extended_attributes: bool,
 }
 
-/// Inspect the link count and data streams of an already-open regular Windows file.
+/// Inspect link count, data streams and extended attributes of an already-open regular Windows file.
 ///
 /// This is a blocking syscall and does not change the file or its cursor. The
 /// local NTFS volume and stream queries use bounded stack scratch. Remote or
@@ -66,7 +72,48 @@ pub fn windows_file_stream_profile(file: &File) -> io::Result<WindowsFileStreamP
     Ok(WindowsFileStreamProfile {
         hard_link_count: information.nNumberOfLinks,
         has_named_streams: parse_stream_profile(&scratch.0)?,
+        has_extended_attributes: query_extended_attributes(handle)?,
     })
+}
+
+fn query_extended_attributes(handle: HANDLE) -> io::Result<bool> {
+    let mut information = FILE_EA_INFORMATION { EaSize: u32::MAX };
+    let mut completed = IO_STATUS_BLOCK::default();
+    completed.Anonymous.Status = NTSTATUS(-1);
+    completed.Information = usize::MAX;
+    // SAFETY: NtQueryInformationFile is synchronous even for asynchronous
+    // file handles (Windows IoIsOperationSynchronous). The borrowed handle
+    // and both aligned output objects remain live through completion.
+    let returned = unsafe {
+        NtQueryInformationFile(
+            handle,
+            &mut completed,
+            std::ptr::from_mut(&mut information).cast(),
+            std::mem::size_of::<FILE_EA_INFORMATION>() as u32,
+            FileEaInformation,
+        )
+    };
+    // The syscall's NTSTATUS and completed status must both be exact
+    // STATUS_SUCCESS, not merely nonnegative (e.g. STATUS_PENDING).
+    // SAFETY: the union was initialized as Status and the synchronous query
+    // returns the completion status in that member.
+    let status = unsafe { completed.Anonymous.Status };
+    validate_ea_information(returned, status, completed.Information, information.EaSize)
+}
+
+fn validate_ea_information(
+    returned: NTSTATUS,
+    completed: NTSTATUS,
+    bytes: usize,
+    ea_size: u32,
+) -> io::Result<bool> {
+    if returned.0 != 0 || completed.0 != 0 || bytes != std::mem::size_of::<FILE_EA_INFORMATION>() {
+        return Err(io::Error::other(format!(
+            "could not inspect NTFS extended attributes (status {:#x}/{:#x}, {bytes} bytes)",
+            returned.0, completed.0
+        )));
+    }
+    Ok(ea_size != 0)
 }
 
 // Microsoft documents VOLUME_NAME_GUID as unavailable for network shares;
@@ -186,6 +233,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn extended_attribute_completion_fails_closed() {
+        assert!(!validate_ea_information(NTSTATUS(0), NTSTATUS(0), 4, 0).expect("empty"));
+        assert!(validate_ea_information(NTSTATUS(0), NTSTATUS(0), 4, 28).expect("nonempty"));
+        assert!(validate_ea_information(NTSTATUS(0x103), NTSTATUS(0), 4, 0).is_err());
+        assert!(validate_ea_information(NTSTATUS(0), NTSTATUS(-1), 4, 0).is_err());
+        assert!(validate_ea_information(NTSTATUS(0), NTSTATUS(0), 0, 0).is_err());
+        assert!(validate_ea_information(NTSTATUS(0), NTSTATUS(0), 8, 0).is_err());
+    }
+
+    #[test]
+    fn synthetic_ntfs_extended_attribute_is_not_an_alternate_stream() {
+        use windows::Wdk::Storage::FileSystem::NtSetEaFile;
+        let dir = tempfile::tempdir().expect("create isolated test directory");
+        let path = dir.path().join("synthetic.bin");
+        let file = File::create_new(&path).expect("create synthetic file");
+        // FILE_FULL_EA_INFORMATION, one terminal entry, 15-byte name plus NUL,
+        // four value bytes. This is test-only metadata on a synthetic file.
+        #[repr(align(4))]
+        struct EaRecord([u8; 28]);
+        let mut entry = EaRecord([0; 28]);
+        entry.0[5] = 15;
+        entry.0[6] = 4;
+        entry.0[8..23].copy_from_slice(b"KLEIO_SYNTHETIC");
+        entry.0[24..28].copy_from_slice(b"keep");
+        let mut completed = IO_STATUS_BLOCK::default();
+        // SAFETY: file was opened for synchronous write access, entry is
+        // initialized and aligned, and its exact byte length is supplied.
+        let status = unsafe {
+            NtSetEaFile(
+                HANDLE(file.as_raw_handle()),
+                &mut completed,
+                entry.0.as_ptr().cast(),
+                entry.0.len() as u32,
+            )
+        };
+        assert_eq!(status.0, 0, "synthetic EA fixture creation");
+        drop(file);
+        let opened = File::open(&path).expect("reopen synthetic fixture");
+        assert_eq!(
+            windows_file_stream_profile(&opened).expect("inspect synthetic EA fixture"),
+            WindowsFileStreamProfile {
+                hard_link_count: 1,
+                has_named_streams: false,
+                has_extended_attributes: true,
+            }
+        );
+    }
+
+    #[test]
     fn only_local_ntfs_with_both_capabilities_is_admitted() {
         let local: Vec<u16> = r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\file"
             .encode_utf16()
@@ -214,7 +310,8 @@ mod tests {
                 .expect("synthetic fixture I/O or profile query must succeed"),
             WindowsFileStreamProfile {
                 hard_link_count: 1,
-                has_named_streams: false
+                has_named_streams: false,
+                has_extended_attributes: false,
             }
         );
         drop(empty);
@@ -226,7 +323,8 @@ mod tests {
                 .expect("synthetic fixture I/O or profile query must succeed"),
             WindowsFileStreamProfile {
                 hard_link_count: 1,
-                has_named_streams: false
+                has_named_streams: false,
+                has_extended_attributes: false,
             }
         );
     }
@@ -246,7 +344,8 @@ mod tests {
                 .expect("synthetic fixture I/O or profile query must succeed"),
             WindowsFileStreamProfile {
                 hard_link_count: 1,
-                has_named_streams: true
+                has_named_streams: true,
+                has_extended_attributes: false,
             }
         );
         let alias = dir.path().join("alias.bin");
@@ -258,7 +357,8 @@ mod tests {
                 .expect("synthetic fixture I/O or profile query must succeed"),
             WindowsFileStreamProfile {
                 hard_link_count: 2,
-                has_named_streams: true
+                has_named_streams: true,
+                has_extended_attributes: false,
             }
         );
         assert_eq!(
@@ -284,7 +384,8 @@ mod tests {
                 .expect("synthetic fixture I/O or profile query must succeed"),
             WindowsFileStreamProfile {
                 hard_link_count: 2,
-                has_named_streams: false
+                has_named_streams: false,
+                has_extended_attributes: false,
             }
         );
     }
