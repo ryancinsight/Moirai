@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 import os
 import re
 import subprocess
@@ -60,32 +59,15 @@ def run(
 
 
 class RustReleaseWorkflowTests(unittest.TestCase):
-    def test_pending_publisher_receives_only_the_armed_cohort(self) -> None:
+    def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         pending = yaml_block(text, "publish-pending:", 2)
         self.assertIn(
             "uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@",
             pending,
         )
-        match = re.search(
-            r"(?ms)^      cohort-json: >-\n((?:        .*\n?)+)",
-            pending,
-        )
-        if match is None:
-            self.fail("pending publisher must define cohort-json")
-        cohort = json.loads(" ".join(line.strip() for line in match.group(1).splitlines()))
-        self.assertEqual(
-            cohort,
-            {
-                "moirai-utils": "0.14.0",
-                "moirai-core": "0.14.0",
-                "moirai-scheduler": "0.14.0",
-                "moirai-pal": "0.14.0",
-                "moirai-executor": "0.14.0",
-                "moirai-parallel": "0.14.0",
-            },
-        )
-        self.assertEqual(text.count("cohort-json:"), 1)
+        self.assertRegex(pending, r"(?m)^      cohort-json: '\{\}'$")
+        self.assertEqual(text.count("cohort-json: '{}'"), 1)
 
         manual = yaml_block(text, "publish:", 2)
         self.assertIn("github.event_name == 'workflow_dispatch'", manual)

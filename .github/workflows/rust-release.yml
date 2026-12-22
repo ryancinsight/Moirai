@@ -122,14 +122,4 @@ jobs:
     with:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
-      # Armed for the moirai-parallel 0.14.0 release (non-QUIC transitive closure only).
-      # Re-disarm to '{}' per ADR 0068 once verified published on crates.io.
-      cohort-json: >-
-        {
-          "moirai-utils": "0.14.0",
-          "moirai-core": "0.14.0",
-          "moirai-scheduler": "0.14.0",
-          "moirai-pal": "0.14.0",
-          "moirai-executor": "0.14.0",
-          "moirai-parallel": "0.14.0"
-        }
+      cohort-json: '{}'
