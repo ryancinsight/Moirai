@@ -18,7 +18,7 @@ const CONCURRENT_LOOKUPS: usize = 3 * RESOLVER_WORKERS;
 
 #[test]
 fn concurrent_hostname_connects_never_exceed_the_worker_bound() {
-    let _exclusive = test_hooks::exclusive();
+    let _exclusive = test_hooks::exclusive(pool());
     let listener = StdTcpListener::bind("127.0.0.1:0").expect("listener bind must succeed");
     let port = listener
         .local_addr()
