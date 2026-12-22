@@ -266,3 +266,18 @@ fn untrusted_cert_is_rejected() {
         "untrusted chain must produce UnknownIssuer, got {error:?}"
     );
 }
+
+/// The provider's RSA signing key reports its public key, so rustls can check
+/// that the certificate matches it instead of treating the match as unknown.
+#[test]
+fn provider_signing_key_matches_its_certificate() {
+    let (certs, key_der) = test_material();
+    let key = moirai_crypto::provider()
+        .key_provider
+        .load_private_key(key_der)
+        .expect("fixture key loads");
+    assert!(key.public_key().is_some(), "the key reports its public key");
+    rustls::sign::CertifiedKey::new(certs, key)
+        .keys_match()
+        .expect("fixture certificate matches its key");
+}
