@@ -12,17 +12,16 @@ this plan says which release point each gate belongs to.
 | Fact | Value |
 | --- | --- |
 | crates.io | 11 crates at `0.13.0` (core, executor, scheduler, transport, sync, async, pal, iter, parallel, metrics, gpu). Runtime facade `0.12.1`, utils `0.12.1`, tls/http/quic/stream/async-macros `0.12.0`, crypto `0.12.1`. |
-| main manifests | 14 crates and the facade at `1.0.0-rc.1` (#883, 2026-12-20), not published. QUIC, stream, async-macros, webview and python stay `0.12.0`, crypto `0.12.2`. |
-| Changelog | `0.14.0`, `0.15.0` and `1.0.0-rc.1` sections were never published. `1.0.0-rc.2` already holds three breaking changes (#780, #777, #796) and many fixes. |
+| main manifests | 14 crates and the facade at `0.14.0` (relabelled from the unpublished `1.0.0-rc.1` of #883), not published; publication waits for #833 and #896. async-macros `0.13.0`, crypto `0.12.2`; QUIC, stream, webview and python stay `0.12.0`. |
+| Changelog | The unpublished `0.14.0`, `0.15.0`, `1.0.0-rc.1` and `1.0.0-rc.2` sections are folded into one `0.14.0` entry with a migration section. |
 | Publication | `rust-release.yml` keeps `cohort-json: '{}'`, so merges to main publish nothing. A release is a reviewed PR that arms the cohort, or `crate-<pkg>-v<ver>` release tags. |
 | CI on main | Green, including Miri PR gate, Loom models, native QUIC on Linux and Windows, WebView2 and Apple host jobs. |
 | Open PRs | #896 (QUIC BBR default, ADR 0095), #833 (QUIC admission and replay evidence), #831 (QUIC byte budgets note), drafts #812/#813 (ECDSA, #810), #789 (shared reactor readiness, #787), #758/#760 (HTTP perf). |
 | Open issues | #848 (window/WebView move to Métis), #810, #801, #791, #787, #781, #779, #766. |
 
-Because QUIC and the facade depend on crates that are now `1.0.0-rc.1` on
-main, nothing on main can be published as it stands. The Runtime `0.14` and
-QUIC `0.13` release that the Atlas release task has approval for needs
-main's cohort back on a `0.x` version first.
+Main's cohort is back on a `0.x` version (`0.14.0`), which the Runtime `0.14`
+and QUIC `0.13` release that the Atlas release task has approval for needed.
+Publication waits for #833 and #896.
 
 **Version line.** `1.0.0-rc.1` was never published, so relabelling it is not
 a yank. Main has breaking changes since `0.13.0` (the unpublished `0.14.0`,

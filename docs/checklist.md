@@ -5,7 +5,7 @@ workspace manifest and changelog. The [backlog](../backlog.md) owns active work.
 This checklist records the evidence needed to close a release checkpoint.
 The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
-**Target Version**: 1.0.0-rc.1 workspace cohort (15 core/runtime/network crates; moirai-quic, moirai-crypto, moirai-webview, moirai-stream, and moirai-async-macros remain on 0.12.x pending open PRs and native hardware sign-off)
+**Target Version**: 0.14.0 workspace cohort (15 core/runtime/network crates; moirai-crypto 0.12.2, moirai-stream 0.12.0 and moirai-async-macros 0.13.0 keep their own versions, moirai-quic is released separately, and moirai-webview stays 0.12.0 pending native hardware sign-off)
 
 - [x] [patch] Cross-check the PAL 0.12.2 Windows icon path and tests for x64 MSVC.
 - [ ] [patch] Run the unbranded HWND test and the Métis branded reopen scenario on Windows before releasing PAL 0.12.2.

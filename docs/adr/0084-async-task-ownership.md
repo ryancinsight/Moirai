@@ -120,7 +120,7 @@ cancelled exactly once and a refused spawn is never polled.
 
 The work was first drafted in October on the held
 `rescue/moirai-moirai-618-task-lifecycle` branch and recovered onto main under
-#791 for 1.0.0-rc.2. The recovery is additive: the branch's
+#791 for 0.14.0. The recovery is additive: the branch's
 `publication_panics`/`waiter_panics` metric fields and its created phase are
 not carried over.
 

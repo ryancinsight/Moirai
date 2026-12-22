@@ -74,7 +74,7 @@ observations supply mechanisms while Metis retains application policy.
 
 ```toml
 [dependencies]
-moirai-runtime = "0.5"
+moirai-runtime = "0.14"
 ```
 
 The crate is imported as `moirai`:
