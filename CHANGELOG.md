@@ -49,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `moirai-metrics`: `PrometheusExporter::export` and `counter`/`gauge`/
   `histogram` panic on colliding or reserved names; use `try_export` and
   `try_counter`/`try_gauge`/`try_histogram` to get an error instead.
+- `moirai_core::memory::MapOutput` is deprecated: a build with `-D warnings`
+  that names it fails. Use `HybridExecutor::map_collect_chunks_or_inline`.
+- `moirai-pal` in the browser rejects a file larger than
+  `Number.MAX_SAFE_INTEGER` bytes instead of reporting an inexact size.
 - Log filters on the timer driver target `moirai_pal::timer::driver` instead of
   `moirai_async::timer::driver`.
 
