@@ -1,13 +1,12 @@
 use super::recv::MpmcReceiver;
 use super::send::MpmcSender;
-use super::{MPMC_BLOCK_SPINS, MpmcState, block::backoff_step};
-use crate::channel::CHANNEL_STORE_LOAD_ORDER;
+use super::signals::{MpmcLock, MpmcSignals, MpmcWaiters, ParkRound};
+use super::{MPMC_BLOCK_SPINS, MpmcControl, block::backoff_step};
 use crate::channel::error::{Channel, ChannelError, Result};
-use moirai_utils::CacheAligned;
 use moirai_utils::queue::LockFreeQueue;
+use std::cell::UnsafeCell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, MutexGuard};
 
 mod roles;
 
@@ -20,36 +19,50 @@ mod roles;
 /// ring's slot array. Every operation reaches the mutex, condvars, both waiter
 /// counters and the ring through that single handle, with no second
 /// indirection on the send/receive paths.
+///
+/// The state that does not mention `T` — mutex, condvars, close flag and
+/// waiter counts — is the non-generic `MpmcLock` and `MpmcWaiters`, driven
+/// through the non-generic `MpmcSignals` view, so the handle bookkeeping and
+/// every condvar slow path compile once; only the element operations and
+/// their spin loops are instantiated per `T`.
+///
+/// `repr(C)` fixes the order so the unbounded deque shares a cache line with
+/// the mutex word and the control block's `closed` flag, the three things an
+/// unbounded send or receive touches under the lock; the waiter counts keep
+/// their own sectors ahead of them.
+#[repr(C)]
 pub struct MpmcChannel<T> {
-    pub(super) state: (Mutex<MpmcState<T>>, Condvar, Condvar),
+    pub(super) waiters: MpmcWaiters,
+    /// Items of the unbounded path. Guarded by `lock.mutex`: reached only
+    /// through a [`Locked`] from [`Self::lock_queue`], which holds that lock.
+    /// Empty for life on a bounded channel.
+    queue: UnsafeCell<VecDeque<T>>,
+    pub(super) lock: MpmcLock,
     pub(super) bounded: Option<LockFreeQueue<T>>,
-    /// Channel-closed flag, isolated onto its own destructive-interference
-    /// sector so slow-path mutex/condvar traffic never invalidates the bounded
-    /// lock-free fast path's `Acquire` load.
-    pub(super) closed: CacheAligned<AtomicBool>,
-    /// Parked-sender count, isolated onto its own destructive-interference
-    /// sector so producer/consumer Dekker loads and waiter updates never
-    /// false-share with `closed` or `receiver_waiter_count`.
-    pub(super) sender_waiter_count: CacheAligned<AtomicUsize>,
-    /// Parked-receiver count, isolated onto its own destructive-interference
-    /// sector so producer/consumer Dekker loads and waiter updates never
-    /// false-share with `closed` or `sender_waiter_count`.
-    pub(super) receiver_waiter_count: CacheAligned<AtomicUsize>,
 }
 
 const _: () = {
-    use core::mem::{align_of, offset_of};
+    use core::mem::offset_of;
     use moirai_utils::DESTRUCTIVE_INTERFERENCE_SIZE;
 
     let sector = DESTRUCTIVE_INTERFERENCE_SIZE;
-    assert!(align_of::<MpmcChannel<u64>>() == sector);
-    let state = offset_of!(MpmcChannel<u64>, state) / sector;
-    let closed = offset_of!(MpmcChannel<u64>, closed) / sector;
-    let sender = offset_of!(MpmcChannel<u64>, sender_waiter_count) / sector;
-    let receiver = offset_of!(MpmcChannel<u64>, receiver_waiter_count) / sector;
-    assert!(state != closed && state != sender && state != receiver);
-    assert!(closed != sender && closed != receiver && sender != receiver);
+    let waiters_end = offset_of!(MpmcChannel<u64>, waiters) + size_of::<MpmcWaiters>();
+    let queue = offset_of!(MpmcChannel<u64>, queue);
+    let lock = offset_of!(MpmcChannel<u64>, lock);
+    // The mutex never shares a sector with a waiter count or the close flag.
+    assert!(queue >= waiters_end && lock >= waiters_end);
+    // The deque sits in the mutex's sector.
+    assert!(queue / sector == lock / sector);
 };
+
+// SAFETY: the one field that is not already `Sync` for `T: Send` is the
+// `UnsafeCell` deque, and every access to it goes through a `Locked`, which
+// holds this channel's mutex for as long as it lives.
+// That is exactly the discipline `Mutex<VecDeque<T>>` enforces, and
+// `Mutex<VecDeque<T>>` is `Sync` for `T: Send`, which is the bound the
+// previous all-in-the-mutex layout derived automatically. `Send` still derives
+// automatically under the same `T: Send` bound.
+unsafe impl<T: Send> Sync for MpmcChannel<T> {}
 
 /// Slots preallocated for an unbounded channel's mutex-guarded deque.
 ///
@@ -63,34 +76,25 @@ const UNBOUNDED_PREALLOCATED_SLOTS: usize = 16;
 impl<T> MpmcChannel<T> {
     /// Create a new MPMC channel with optional capacity
     pub fn new(capacity: Option<usize>) -> Self {
-        let state = MpmcState {
-            // Deliberately asymmetric, and not the inversion it looks like: a
-            // bounded channel stores nothing here. Every `Channel` method
-            // dispatches on `self.bounded` first, and `bounded` is `Some`
-            // exactly when `capacity` is, so for a bounded channel this deque
-            // stays empty for life and preallocating `capacity` slots for it
-            // would reserve a second copy of the ring that is never written.
-            // Items live in the lock-free `LockFreeQueue`, which allocates
-            // its ring in `LockFreeQueue::with_capacity` below.
-            queue: if capacity.is_some() {
-                VecDeque::new()
-            } else {
-                VecDeque::with_capacity(UNBOUNDED_PREALLOCATED_SLOTS)
-            },
-            capacity,
-            closed: false,
-            sender_count: 0,
-            receiver_count: 0,
+        // Deliberately asymmetric, and not the inversion it looks like: a
+        // bounded channel stores nothing in `queue`. Every `Channel` method
+        // dispatches on `self.bounded` first, and `bounded` is `Some`
+        // exactly when `capacity` is, so for a bounded channel this deque
+        // stays empty for life and preallocating `capacity` slots for it
+        // would reserve a second copy of the ring that is never written.
+        // Items live in the lock-free `LockFreeQueue`, which allocates
+        // its ring in `LockFreeQueue::with_capacity` below.
+        let queue = if capacity.is_some() {
+            VecDeque::new()
+        } else {
+            VecDeque::with_capacity(UNBOUNDED_PREALLOCATED_SLOTS)
         };
 
-        let bounded = capacity.map(LockFreeQueue::with_capacity);
-
         Self {
-            state: (Mutex::new(state), Condvar::new(), Condvar::new()),
-            bounded,
-            closed: CacheAligned::new(AtomicBool::new(false)),
-            sender_waiter_count: CacheAligned::new(AtomicUsize::new(0)),
-            receiver_waiter_count: CacheAligned::new(AtomicUsize::new(0)),
+            waiters: MpmcWaiters::new(),
+            queue: UnsafeCell::new(queue),
+            lock: MpmcLock::new(capacity),
+            bounded: capacity.map(LockFreeQueue::with_capacity),
         }
     }
 
@@ -107,15 +111,7 @@ impl<T> MpmcChannel<T> {
     /// Create a channel pair for ergonomic usage
     pub fn channel(capacity: Option<usize>) -> (MpmcSender<T>, MpmcReceiver<T>) {
         let channel = Arc::new(Self::new(capacity));
-        let (mutex, _, _) = &channel.state;
-
-        {
-            let mut state = mutex
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.sender_count = 1;
-            state.receiver_count = 1;
-        }
+        channel.signals().init_handles();
 
         (
             MpmcSender {
@@ -125,6 +121,26 @@ impl<T> MpmcChannel<T> {
         )
     }
 
+    /// The element-type-free signalling of this channel.
+    #[inline]
+    pub(super) fn signals(&self) -> MpmcSignals<'_> {
+        MpmcSignals {
+            lock: &self.lock,
+            waiters: &self.waiters,
+        }
+    }
+
+    /// Take the channel mutex together with the unbounded deque it guards.
+    #[inline]
+    pub(super) fn lock_queue(&self) -> Locked<'_, T> {
+        let signals = self.signals();
+        Locked {
+            guard: signals.lock(),
+            queue: &self.queue,
+            signals,
+        }
+    }
+
     fn send_bounded(&self, queue: &LockFreeQueue<T>, mut value: T) -> Result<()>
     where
         T: Send,
@@ -132,13 +148,13 @@ impl<T> MpmcChannel<T> {
         let mut spin_count = 0;
 
         loop {
-            if self.closed.0.load(Ordering::Acquire) {
+            if self.signals().is_closed() {
                 return Err(ChannelError::Closed);
             }
 
             match queue.try_enqueue(value) {
                 Ok(()) => {
-                    self.wake_receiver_after_push();
+                    self.signals().wake_receiver_after_push();
                     return Ok(());
                 }
                 Err(returned) => {
@@ -154,120 +170,30 @@ impl<T> MpmcChannel<T> {
                 continue;
             }
 
-            // Fallback to condvar wait to prevent CPU contention and busy-looping
-            let (mutex, not_full, _) = &self.state;
-            let mut guard = mutex
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-            if self.closed.0.load(Ordering::Acquire) || guard.closed {
+            // Fallback to condvar wait to prevent CPU contention and
+            // busy-looping. The round itself (lock, register, re-check, park)
+            // is element-type-free; only the push it retries is per `T`.
+            let mut pending = Some(value);
+            let round = self.signals().park_sender_round(&mut || {
+                let Some(item) = pending.take() else {
+                    return true;
+                };
+                match queue.try_enqueue(item) {
+                    Ok(()) => true,
+                    Err(returned) => {
+                        pending = Some(returned);
+                        false
+                    }
+                }
+            });
+            // `pending` is emptied only by a push that succeeded.
+            let Some(returned) = pending else {
+                return Ok(());
+            };
+            if matches!(round, ParkRound::Closed) {
                 return Err(ChannelError::Closed);
             }
-
-            // Register *before* the re-check, never after: the counter must be
-            // visible to any receiver that frees a slot from here on, or that
-            // receiver reads zero and skips the notify while this thread goes
-            // on to park. SeqCst, load-bearing: this is the waiter half of the
-            // Dekker pair described above. The explicit fence is the Store→Load
-            // barrier separating the registration from the `try_enqueue` below:
-            // the C++/Rust memory model orders an SC fence against the
-            // notifier's SC fence, but gives a bare SC read-modify-write no
-            // such force over a later non-SC load. x86-64 supplies it in
-            // hardware; the fence makes the guarantee portable, and it costs
-            // nothing on the hot path because this branch runs only after the
-            // spin budget is spent.
-            self.sender_waiter_count
-                .0
-                .fetch_add(1, CHANNEL_STORE_LOAD_ORDER);
-            fence(CHANNEL_STORE_LOAD_ORDER);
-
-            match queue.try_enqueue(value) {
-                Ok(()) => {
-                    // No fence here: this push holds the channel mutex, and a
-                    // receiver registers (and re-checks the queue) under that
-                    // same mutex, so the mutex orders the two sides.
-                    //
-                    // Relaxed: deregistration. No happens-before edge is
-                    // needed — the counter only ever gates a `notify_one`, so
-                    // a receiver still reading the pre-decrement value takes
-                    // the mutex and signals a condvar nobody waits on. A
-                    // spurious notify is free; a missed one is a hang, and
-                    // only the increment above can be missed.
-                    self.sender_waiter_count.0.fetch_sub(1, Ordering::Relaxed);
-                    drop(guard);
-                    // Relaxed: unlike the fast path above, this push happened
-                    // while holding the channel mutex, and a receiver
-                    // registers (and re-checks the queue) while holding that
-                    // same mutex. Either it registered before this thread took
-                    // the lock — then its `fetch_add` happens-before this load
-                    // through the mutex and the load observes it — or it takes
-                    // the lock afterwards, and its own re-check finds the item
-                    // this thread just pushed. Neither branch parks.
-                    if self.receiver_waiter_count.0.load(Ordering::Relaxed) > 0 {
-                        let (_, _, not_empty) = &self.state;
-                        not_empty.notify_one();
-                    }
-                    return Ok(());
-                }
-                Err(returned) => {
-                    value = returned;
-                }
-            }
-
-            guard = not_full
-                .wait(guard)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Relaxed: deregistration, as above.
-            self.sender_waiter_count.0.fetch_sub(1, Ordering::Relaxed);
-        }
-    }
-
-    /// Wake one parked receiver after a lock-free push.
-    ///
-    /// SeqCst, load-bearing: this is the notifier half of a store-buffer
-    /// (Dekker) pair with `recv_bounded`'s registration. Here the queue write
-    /// precedes the counter read; there the counter write precedes the queue
-    /// read. If either side could reorder Store→Load, this side reads "no
-    /// waiters" while that side reads "still empty", and a receiver parks
-    /// forever on an item that is already queued. Acquire is insufficient — it
-    /// orders Load→Load and Load→Store, never Store→Load. The queue is
-    /// lock-free, so the channel mutex orders neither side. The waiter half gets
-    /// that barrier from its `SeqCst` RMW; this half does not — `try_enqueue`
-    /// ends in a plain release store and a `SeqCst` load is an ordinary `mov` on
-    /// x86-64 — so the fence is explicit.
-    ///
-    /// The fence and the counter read are taken on every push, never gated on
-    /// the ring having been empty: occupancy observed before the slot is
-    /// published says nothing about occupancy when a receiver re-checks. A
-    /// receiver can drain the items ahead of this push in that window, find this
-    /// slot still unpublished, and park; skipping the notify then strands it,
-    /// and a sender that fills the ring behind it parks on `not_full` too.
-    /// `tests/loom_mpmc_waiter.rs` enumerates both interleavings
-    /// (`notifier_without_the_store_load_barrier_loses_the_wakeup`,
-    /// `occupancy_read_before_publish_loses_the_wakeup`).
-    fn wake_receiver_after_push(&self) {
-        fence(CHANNEL_STORE_LOAD_ORDER);
-        if self.receiver_waiter_count.0.load(CHANNEL_STORE_LOAD_ORDER) > 0 {
-            let (mutex, _, not_empty) = &self.state;
-            let _guard = mutex
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            not_empty.notify_one();
-        }
-    }
-
-    /// Wake one parked sender after a successful pop.
-    ///
-    /// The mirror of [`Self::wake_receiver_after_push`], and the notifier half
-    /// of the Dekker pair with `send_bounded`'s registration.
-    fn wake_sender_after_pop(&self) {
-        fence(CHANNEL_STORE_LOAD_ORDER);
-        if self.sender_waiter_count.0.load(CHANNEL_STORE_LOAD_ORDER) > 0 {
-            let (mutex, not_full, _) = &self.state;
-            let _guard = mutex
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            not_full.notify_one();
+            value = returned;
         }
     }
 
@@ -279,11 +205,11 @@ impl<T> MpmcChannel<T> {
 
         loop {
             if let Some(value) = queue.try_dequeue() {
-                self.wake_sender_after_pop();
+                self.signals().wake_sender_after_pop();
                 return Ok(value);
             }
 
-            if self.closed.0.load(Ordering::Acquire) {
+            if self.signals().is_closed() {
                 if queue.is_empty() {
                     return Err(ChannelError::Closed);
                 }
@@ -299,57 +225,86 @@ impl<T> MpmcChannel<T> {
                 continue;
             }
 
-            // Fallback to condvar wait to prevent CPU contention and busy-looping
-            let (mutex, _, not_empty) = &self.state;
-            let mut guard = mutex
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-            // Register *before* the re-check below. Previously the order was
-            // inverted here (re-check, then register) while `send_bounded`
-            // registered first, and the asymmetry was a lost wakeup: a
-            // producer could push and read `receiver_waiter_count == 0`
-            // between this thread's failed `try_dequeue` and its `fetch_add`,
-            // skip the notify, and leave this thread parked on a queue that
-            // already holds its item. Registering first makes the producer's
-            // counter read and this thread's queue read a Dekker pair that
-            // `SeqCst` closes.
-            //
-            // SeqCst, load-bearing: waiter half of the pair. The fence is the
-            // Store→Load barrier before the `try_dequeue` that follows (see
-            // `send_bounded` for why the registration alone is not one).
-            self.receiver_waiter_count
-                .0
-                .fetch_add(1, CHANNEL_STORE_LOAD_ORDER);
-            fence(CHANNEL_STORE_LOAD_ORDER);
-
-            if let Some(value) = queue.try_dequeue() {
-                // Relaxed: deregistration (see `send_bounded`).
-                self.receiver_waiter_count.0.fetch_sub(1, Ordering::Relaxed);
-                // Relaxed: this pop and the matching sender registration both
-                // happen under the channel mutex, which supplies the edge —
-                // a sender that registered earlier is visible through the
-                // lock, and one that registers later re-checks the queue slot
-                // this pop just freed.
-                if self.sender_waiter_count.0.load(Ordering::Relaxed) > 0 {
-                    let (_, not_full, _) = &self.state;
-                    not_full.notify_one();
-                }
-                drop(guard);
+            // Fallback to condvar wait to prevent CPU contention and
+            // busy-looping. As on the send side, only the pop is per `T`.
+            let mut popped = None;
+            let round = self.signals().park_receiver_round(&mut || {
+                popped = queue.try_dequeue();
+                popped.is_some()
+            });
+            // `popped` is filled exactly when the round's attempt succeeded.
+            if let Some(value) = popped {
                 return Ok(value);
             }
-
-            if self.closed.0.load(Ordering::Acquire) || guard.closed {
-                // Relaxed: deregistration on the error exit.
-                self.receiver_waiter_count.0.fetch_sub(1, Ordering::Relaxed);
+            if matches!(round, ParkRound::Closed) {
                 return Err(ChannelError::Closed);
             }
+        }
+    }
+}
 
-            guard = not_empty
-                .wait(guard)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Relaxed: deregistration (see `send_bounded`).
-            self.receiver_waiter_count.0.fetch_sub(1, Ordering::Relaxed);
+/// The channel mutex held, paired with the unbounded deque it guards.
+///
+/// Built only by [`MpmcChannel::lock_queue`], which takes the guard and the
+/// deque from the same channel, so holding a `Locked` proves the deque's
+/// mutex is held; the fields stay private to this module so nothing else can
+/// pair a guard with another channel's deque.
+pub(super) struct Locked<'a, T> {
+    guard: MutexGuard<'a, MpmcControl>,
+    queue: &'a UnsafeCell<VecDeque<T>>,
+    /// The same channel's signals, so a wait can only ever re-take the lock
+    /// that guards `queue`.
+    signals: MpmcSignals<'a>,
+}
+
+impl<'a, T> Locked<'a, T> {
+    /// The guarded control block.
+    #[inline]
+    pub(super) fn control(&self) -> &MpmcControl {
+        &self.guard
+    }
+
+    /// The deque, read under the lock.
+    #[inline]
+    pub(super) fn queue(&self) -> &VecDeque<T> {
+        // SAFETY: `self.guard` holds the mutex that guards `self.queue` (both
+        // come from one channel in `lock_queue`), and every access to the
+        // deque goes through a `Locked`, so no writer can run concurrently;
+        // on this thread `queue_mut` needs `&mut self` and so cannot overlap
+        // this borrow.
+        unsafe { &*self.queue.get() }
+    }
+
+    /// The deque, mutated under the lock.
+    #[inline]
+    pub(super) fn queue_mut(&mut self) -> &mut VecDeque<T> {
+        // SAFETY: as for `queue`; `&mut self` makes this the only borrow of
+        // the deque on this thread, and the held mutex excludes all others.
+        unsafe { &mut *self.queue.get() }
+    }
+
+    /// Wait on `not_empty` until the deque holds an item or the channel is
+    /// closed, through the shared, element-type-free wait loop.
+    pub(super) fn wait_for_item(self) -> Self {
+        let Self {
+            guard,
+            queue,
+            signals,
+        } = self;
+        let guard = signals.wait_while(
+            guard,
+            &signals.lock.not_empty,
+            &signals.waiters.receiver_waiter_count.0,
+            // SAFETY: `wait_while` evaluates the predicate only while it holds
+            // the guard it was given, and `signals` is `queue`'s own channel's
+            // (both are set together in `lock_queue`), so this read is under
+            // the lock.
+            &|control| unsafe { (*queue.get()).is_empty() } && !control.closed,
+        );
+        Self {
+            guard,
+            queue,
+            signals,
         }
     }
 }
@@ -364,13 +319,13 @@ impl<T: Send> Channel<T> for MpmcChannel<T> {
 
     fn try_send(&self, value: T) -> Result<()> {
         if let Some(queue) = &self.bounded {
-            if self.closed.0.load(Ordering::Acquire) {
+            if self.signals().is_closed() {
                 return Err(ChannelError::Closed);
             }
             queue.try_enqueue(value).map_err(|_| ChannelError::Full)?;
             // The mutex is not held here, so nothing else orders this
             // Store->Load; the helper's fence supplies it.
-            self.wake_receiver_after_push();
+            self.signals().wake_receiver_after_push();
             return Ok(());
         }
         self.try_send_unbounded(value)
@@ -386,10 +341,10 @@ impl<T: Send> Channel<T> for MpmcChannel<T> {
     fn try_recv(&self) -> Result<T> {
         if let Some(queue) = &self.bounded {
             if let Some(value) = queue.try_dequeue() {
-                self.wake_sender_after_pop();
+                self.signals().wake_sender_after_pop();
                 return Ok(value);
             }
-            if self.closed.0.load(Ordering::Acquire) {
+            if self.signals().is_closed() {
                 return Err(ChannelError::Closed);
             }
             return Err(ChannelError::Empty);

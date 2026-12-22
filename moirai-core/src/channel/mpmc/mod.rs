@@ -3,12 +3,11 @@
 //! Uses mutex-based implementation for simplicity and correctness,
 //! with a lock-free `LockFreeQueue` fast-path for bounded cases.
 
-use std::collections::VecDeque;
-
 mod block;
 mod channel;
 mod recv;
 mod send;
+mod signals;
 mod unbounded;
 
 pub use self::channel::MpmcChannel;
@@ -22,10 +21,18 @@ pub use self::send::MpmcSender;
 /// matched to its yield-based fallback.
 const MPMC_BLOCK_SPINS: usize = 10;
 
-pub(super) struct MpmcState<T> {
-    pub(super) queue: VecDeque<T>,
-    pub(super) capacity: Option<usize>,
+/// The mutex-guarded control block of one MPMC channel.
+///
+/// Element-type-free: the unbounded path's item deque sits beside the mutex in
+/// `MpmcChannel::queue`, guarded by it, so the lock, condvar waits and close
+/// bookkeeping compile once rather than once per element type.
+///
+/// `repr(C)` puts `closed`, the one field the unbounded send and receive read
+/// under the lock, right after the mutex word.
+#[repr(C)]
+pub(super) struct MpmcControl {
     pub(super) closed: bool,
+    pub(super) capacity: Option<usize>,
     pub(super) sender_count: usize,
     pub(super) receiver_count: usize,
 }

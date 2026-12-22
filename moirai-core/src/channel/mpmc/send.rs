@@ -46,20 +46,13 @@ impl<T> MpmcSender<T> {
     /// sender — has been dropped); subsequent sends fail with
     /// [`crate::channel::error::ChannelError::Closed`].
     pub fn is_closed(&self) -> bool {
-        self.channel
-            .closed
-            .0
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.channel.signals().is_closed()
     }
 }
 
 impl<T> Clone for MpmcSender<T> {
     fn clone(&self) -> Self {
-        let (mutex, _, _) = &self.channel.state;
-        let mut guard = mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.sender_count += 1;
+        self.channel.signals().add_sender();
         Self {
             channel: self.channel.clone(),
         }
@@ -68,18 +61,6 @@ impl<T> Clone for MpmcSender<T> {
 
 impl<T> Drop for MpmcSender<T> {
     fn drop(&mut self) {
-        let (mutex, _, not_empty) = &self.channel.state;
-        let mut guard = mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.sender_count -= 1;
-        if guard.sender_count == 0 {
-            guard.closed = true;
-            self.channel
-                .closed
-                .0
-                .store(true, std::sync::atomic::Ordering::Release);
-            not_empty.notify_all();
-        }
+        self.channel.signals().release_sender();
     }
 }

@@ -398,6 +398,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `collect` shrinks its result when over half of the source capacity is
   unused, as the copying `collect` did, so a short `take`/`skip` window does
   not hold the whole source allocation.
+- `moirai-core`'s `MpmcChannel` compiles its element-type-free half once.
+  The mutex (now guarding a non-generic control block), both condvars, the
+  close flag and the waiter counts moved into non-generic `MpmcLock` /
+  `MpmcWaiters`, driven through an `MpmcSignals` view: handle clone/drop and
+  close fan-out, the bounded park rounds (register, fence, retry, park) and
+  the unbounded wait loop take the element operation as a `&mut dyn FnMut`
+  attempt or `&dyn Fn` predicate and are emitted once in `moirai-core`; the
+  ring push/pop, the deque push/pop and the spin loops stay per `T`. The
+  unbounded deque now sits beside the mutex in an `UnsafeCell` reached only
+  through a guard-carrying `Locked` view, laid out (`repr(C)`) on the mutex
+  word's cache line. A probe instantiating eight element types: per-`T`
+  LLVM lines naming the MPMC channel 2,134 to 1,202, whole-probe marginal
+  per `T` 3,646 to 2,722 (plus 729 lines once in `moirai-core`). Uncontended
+  bounded `try_send`+`try_recv` 22.4 to 19.8 ns and `send`+`recv` 26.3 to
+  22.5 ns (the notifier's fence-and-load is now inlined; its lock-and-signal
+  tail is cold); unbounded paths unchanged within noise. The unbounded path's
+  never-taken capacity wait was dropped (`new` routes every capacity to the
+  ring). No public API change.
 - `moirai-executor` (code size): closure spawns (`spawn_fn`, `spawn_compute`,
   `spawn_blocking`, `spawn_detached`, and `Task` spawns) settle through one
   non-generic routine that runs, discards, and publishes each closure through
