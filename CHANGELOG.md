@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `moirai-core`, `moirai-executor`, `moirai-scheduler`, `moirai-transport`,
   `moirai-sync`, `moirai-async`, `moirai-pal`, `moirai-iter`,
   `moirai-parallel`, `moirai-metrics`, `moirai-gpu`, `moirai-utils`,
-  `moirai-tls`, `moirai-http`), and `moirai-async-macros` to `0.13`.
+  `moirai-tls`, `moirai-http`), and `moirai-async-macros` and `moirai-crypto`
+  to `0.13`.
 - aequitas: move your own `aequitas` dependency to `0.12`. `RateLimiter::new`
   takes an aequitas `0.12` `Frequency`, and `moirai_core::bytes` re-exports the
   aequitas `0.12` `Information` and `Byte` types.
@@ -40,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ExternalLinks::new` rejects non-canonical HTTPS URLs: pass the canonical
   WHATWG form (lowercase scheme and host, no default `:443`, a `/` path, no dot
   segments).
+- `moirai-crypto`: move to `0.13`. Peers presenting RSA keys under 2048 bits
+  now fail verification, and a certificate configured with a key it does not
+  belong to now fails at setup instead of at the peer.
 - `#[moirai_async::main]` goes only on `async fn main()` with no arguments,
   parameters or generics.
 - `moirai-metrics`: `PrometheusExporter::export` and `counter`/`gauge`/
@@ -50,6 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- `moirai-crypto` `0.13.0` (minor): the provider now refuses inputs that
+  `0.12.1` accepted. RSA signature verification rejects moduli under 2048
+  bits, and because signing keys report their public key, rustls's
+  `with_single_cert` and `with_client_auth_cert` fail with `KeyMismatch` for a
+  certificate that does not belong to its key.
 - `moirai-async-macros` `0.13.0` (minor): `#[moirai_async::main]` now rejects,
   at compile time, attribute arguments, a non-`async` function, a function not
   named `main`, and a `main` with parameters or generic parameters; `0.12.0`
@@ -300,10 +309,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Versions: the cohort publishes as `0.14.0` (crates.io had `0.13.0`, or
   `0.12.1` for `moirai-runtime` and `moirai-utils` and `0.12.0` for
   `moirai-tls` and `moirai-http`). `moirai-async-macros` moves to `0.13.0`
-  (breaking, above). `moirai-crypto` publishes as `0.12.2` (additive
-  `base64_decode_array`, SHA-512 RSA verifiers, provider-owned ECDSA
-  verification, SEC1 key parsing, a Moirai-owned X25519 and the >=2048-bit RSA
-  check; its public rustls `0.23` dependency is unchanged). `moirai-stream` stays `0.12.0`: its
+  (breaking, above). `moirai-crypto` moves to `0.13.0` (breaking, above;
+  also adds `base64_decode_array`, SHA-512 RSA verifiers, provider-owned ECDSA
+  verification, SEC1 key parsing and a Moirai-owned X25519; its public rustls
+  `0.23` dependency is unchanged). `moirai-stream` stays `0.12.0`: its
   sources are unchanged since that release. `moirai-quic` is released
   separately (see its section below).
 - `moirai-executor`: scheduled jobs compile only the storage branch each job
@@ -789,7 +798,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pre-existing open PRs remain untouched for independent review/rebase:
   `#868`, `#833`, `#831` (QUIC), `#812`, `#813` (ECDSA crypto), `#789` (PAL
   shared reactor readiness), and `#760`, `#758` (HTTP perf).
-- `moirai-quic` (`0.12.0`, released separately), `moirai-crypto` (`0.12.2`),
+- `moirai-quic` (`0.12.0`, released separately), `moirai-crypto` (`0.13.0`),
   `moirai-webview` (`0.12.0`), `moirai-stream` (`0.12.0`), and
   `moirai-async-macros` (`0.13.0`) keep their own versions outside the
   `0.14.0` cohort, pending those PRs and native hardware qualification.
