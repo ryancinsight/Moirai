@@ -13,8 +13,8 @@ use crate::timer::clamped_deadline;
 /// A thread-bound wait for Moirai wakes and, on Windows, GUI messages.
 ///
 /// Create it on the thread that runs the event loop; it cannot leave that
-/// thread, because the Windows message queue and the parked thread it wakes
-/// both belong to the creating thread. Hand [`Self::wake_handle`] or
+/// thread, because on Windows it waits on the creating thread's message
+/// queue. Hand [`Self::wake_handle`] or
 /// [`Self::waker`] to other threads and to the futures the loop polls.
 ///
 /// A typical turn polls the loop's futures with [`Self::waker`], drains OS
@@ -41,7 +41,7 @@ use crate::timer::clamped_deadline;
 /// ```
 pub struct EventWait {
     signal: Arc<Signal>,
-    /// The signal names this thread's queue (Windows) or parked thread.
+    /// On Windows the signal is tied to this thread's message queue.
     _thread_bound: PhantomData<*const ()>,
 }
 
@@ -53,8 +53,13 @@ struct Signal {
     notified: AtomicBool,
     #[cfg(windows)]
     event: super::windows::WakeEvent,
+    /// Wakes a blocked wait. A private condition variable rather than the
+    /// thread's park token, so the wait neither consumes nor is ended by
+    /// another park user's unpark on the same thread.
     #[cfg(not(windows))]
-    owner: std::thread::Thread,
+    lock: std::sync::Mutex<()>,
+    #[cfg(not(windows))]
+    condvar: std::sync::Condvar,
 }
 
 impl WakeTarget for Signal {
@@ -66,7 +71,17 @@ impl WakeTarget for Signal {
             #[cfg(windows)]
             self.event.set();
             #[cfg(not(windows))]
-            self.owner.unpark();
+            {
+                // Taking the lock orders this notify after a waiter that
+                // checked the flag under it has started waiting, so the
+                // notify cannot fall between its check and its wait.
+                drop(
+                    self.lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+                self.condvar.notify_one();
+            }
         }
     }
 }
@@ -95,7 +110,9 @@ impl EventWait {
                 #[cfg(windows)]
                 event: super::windows::WakeEvent::new()?,
                 #[cfg(not(windows))]
-                owner: std::thread::current(),
+                lock: std::sync::Mutex::new(()),
+                #[cfg(not(windows))]
+                condvar: std::sync::Condvar::new(),
             }),
             _thread_bound: PhantomData,
         })
@@ -180,15 +197,43 @@ impl EventWait {
         reason = "the signature is shared with the fallible Windows wait"
     )]
     fn block(&self, remaining: Option<Duration>) -> io::Result<Blocked> {
-        // Moirai owns no GUI queue here. A park may return without an unpark
-        // (another park user's token, or a spurious return); the wait loop
-        // rechecks the flag and the deadline either way.
-        match remaining {
-            Some(remaining) if remaining.is_zero() => return Ok(Blocked::Elapsed),
-            Some(remaining) => std::thread::park_timeout(remaining),
-            None => std::thread::park(),
+        // Moirai owns no GUI queue here. The flag is rechecked under the
+        // lock, so a wake that lands after the caller's check is not lost; a
+        // spurious return is absorbed by the wait loop's recheck.
+        if remaining.is_some_and(|remaining| remaining.is_zero()) {
+            return Ok(Blocked::Elapsed);
         }
-        Ok(Blocked::Signaled)
+        let guard = self
+            .signal
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.signal.notified.load(Ordering::Acquire) {
+            return Ok(Blocked::Signaled);
+        }
+        match remaining {
+            Some(remaining) => {
+                let (_guard, result) = self
+                    .signal
+                    .condvar
+                    .wait_timeout(guard, remaining)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                Ok(if result.timed_out() {
+                    Blocked::Elapsed
+                } else {
+                    Blocked::Signaled
+                })
+            }
+            None => {
+                drop(
+                    self.signal
+                        .condvar
+                        .wait(guard)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+                Ok(Blocked::Signaled)
+            }
+        }
     }
 }
 

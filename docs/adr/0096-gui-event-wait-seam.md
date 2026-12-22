@@ -72,10 +72,12 @@ impl EventWait {
    triggered and a wake reported first loses no input. Messages are neither
    removed nor dispatched; the caller drains them.
 3. **Other native targets.** Moirai owns no GUI queue there, so the wait ends
-   only on a wake or the deadline. The primitive is the owner thread's park
-   token (`Thread::unpark`); a park that returns without a wake is absorbed
-   like a stale event. `EventWait` is `!Send` and `!Sync` because both the
-   message queue and the parked thread belong to the creating thread.
+   only on a wake or the deadline. The primitive is a private mutex and
+   condition variable, not the thread's park token, so the wait neither
+   consumes nor is ended by another park user's unpark on the same thread;
+   a spurious return is absorbed like a stale event. `EventWait` is `!Send`
+   and `!Sync` because on Windows the message queue belongs to the creating
+   thread, and every target keeps the same rule.
 4. **Deadlines.** `None` waits without a limit; Windows passes `INFINITE`.
    A finite remainder is rounded up to whole milliseconds and kept below
    `INFINITE`, and a native wait that ends early is repeated with the new
