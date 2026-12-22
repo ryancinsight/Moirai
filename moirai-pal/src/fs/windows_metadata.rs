@@ -120,21 +120,24 @@ mod tests {
 
     #[test]
     fn ordinary_empty_and_nonempty_files_have_only_default_stream() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("create isolated test directory");
         let path = dir.path().join("synthetic.bin");
-        let empty = File::create_new(&path).unwrap();
+        let empty = File::create_new(&path).expect("create empty synthetic file");
         assert_eq!(
-            windows_file_stream_profile(&empty).unwrap(),
+            windows_file_stream_profile(&empty)
+                .expect("synthetic fixture I/O or profile query must succeed"),
             WindowsFileStreamProfile {
                 hard_link_count: 1,
                 has_named_streams: false
             }
         );
         drop(empty);
-        std::fs::write(&path, b"data").unwrap();
-        let file = File::open(&path).unwrap();
+        std::fs::write(&path, b"data")
+            .expect("synthetic fixture I/O or profile query must succeed");
+        let file = File::open(&path).expect("open synthetic file");
         assert_eq!(
-            windows_file_stream_profile(&file).unwrap(),
+            windows_file_stream_profile(&file)
+                .expect("synthetic fixture I/O or profile query must succeed"),
             WindowsFileStreamProfile {
                 hard_link_count: 1,
                 has_named_streams: false
@@ -144,43 +147,55 @@ mod tests {
 
     #[test]
     fn alternate_stream_and_hard_link_are_observed() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("create isolated test directory");
         let path = dir.path().join("synthetic.bin");
-        std::fs::write(&path, b"default").unwrap();
+        std::fs::write(&path, b"default")
+            .expect("synthetic fixture I/O or profile query must succeed");
         let mut stream = path.as_os_str().to_os_string();
         stream.push(":test-meta");
-        std::fs::write(&stream, b"metadata").unwrap();
+        std::fs::write(&stream, b"metadata")
+            .expect("synthetic fixture I/O or profile query must succeed");
         assert_eq!(
-            windows_file_stream_profile(&File::open(&path).unwrap()).unwrap(),
+            windows_file_stream_profile(&File::open(&path).expect("open synthetic file"))
+                .expect("synthetic fixture I/O or profile query must succeed"),
             WindowsFileStreamProfile {
                 hard_link_count: 1,
                 has_named_streams: true
             }
         );
         let alias = dir.path().join("alias.bin");
-        std::fs::hard_link(&path, &alias).unwrap();
+        std::fs::hard_link(&path, &alias).expect("create synthetic hard link");
 
-        let file = File::open(&path).unwrap();
+        let file = File::open(&path).expect("open synthetic file");
         assert_eq!(
-            windows_file_stream_profile(&file).unwrap(),
+            windows_file_stream_profile(&file)
+                .expect("synthetic fixture I/O or profile query must succeed"),
             WindowsFileStreamProfile {
                 hard_link_count: 2,
                 has_named_streams: true
             }
         );
-        assert_eq!(std::fs::read(&path).unwrap(), b"default");
-        assert_eq!(std::fs::read(&stream).unwrap(), b"metadata");
+        assert_eq!(
+            std::fs::read(&path).expect("read unchanged default stream"),
+            b"default"
+        );
+        assert_eq!(
+            std::fs::read(&stream).expect("read unchanged named stream"),
+            b"metadata"
+        );
     }
 
     #[test]
     fn hard_link_without_named_stream_reports_two_links() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("create isolated test directory");
         let path = dir.path().join("synthetic.bin");
         let alias = dir.path().join("alias.bin");
-        std::fs::write(&path, b"default").unwrap();
-        std::fs::hard_link(&path, &alias).unwrap();
+        std::fs::write(&path, b"default")
+            .expect("synthetic fixture I/O or profile query must succeed");
+        std::fs::hard_link(&path, &alias).expect("create synthetic hard link");
         assert_eq!(
-            windows_file_stream_profile(&File::open(&path).unwrap()).unwrap(),
+            windows_file_stream_profile(&File::open(&path).expect("open synthetic file"))
+                .expect("synthetic fixture I/O or profile query must succeed"),
             WindowsFileStreamProfile {
                 hard_link_count: 2,
                 has_named_streams: false
@@ -192,26 +207,28 @@ mod tests {
     fn a_directory_is_rejected() {
         use std::os::windows::fs::OpenOptionsExt;
         use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("create isolated test directory");
         let handle = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
             .open(dir.path())
-            .unwrap();
+            .expect("synthetic fixture I/O or profile query must succeed");
         assert!(windows_file_stream_profile(&handle).is_err());
     }
 
     #[test]
     fn oversized_stream_metadata_never_reports_absence() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("create isolated test directory");
         let path = dir.path().join("synthetic.bin");
-        std::fs::write(&path, b"default").unwrap();
+        std::fs::write(&path, b"default")
+            .expect("synthetic fixture I/O or profile query must succeed");
         for index in 0..80 {
             let mut stream = path.as_os_str().to_os_string();
             stream.push(format!(":synthetic-stream-{index:03}"));
-            std::fs::write(&stream, b"x").unwrap();
+            std::fs::write(&stream, b"x")
+                .expect("synthetic fixture I/O or profile query must succeed");
         }
-        let file = File::open(&path).unwrap();
+        let file = File::open(&path).expect("open synthetic file");
         assert!(windows_file_stream_profile(&file).is_err());
     }
 
@@ -221,7 +238,7 @@ mod tests {
         assert!(parse_stream_profile(&record).is_err());
         record[4..8].copy_from_slice(&14u32.to_le_bytes());
         record[24..38].copy_from_slice(b":\0:\0$\0D\0A\0T\0A\0");
-        assert!(!parse_stream_profile(&record).unwrap());
+        assert!(!parse_stream_profile(&record).expect("parse valid fixture"));
         record[..4].copy_from_slice(&2u32.to_le_bytes());
         assert!(parse_stream_profile(&record).is_err());
         record[..4].fill(0);
