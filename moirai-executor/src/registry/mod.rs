@@ -23,7 +23,7 @@ mod waker_slot;
 
 pub(crate) use registry::CancelOutcome;
 pub use registry::TaskRegistry;
-pub(crate) use retained::{RetainHeader, RetainVTable, RetainedCell, RetainedTask};
+pub(crate) use retained::{OwnedTask, RetainHeader, RetainVTable, RetainedCell, RetainedTask};
 pub use retention::RetentionPolicy;
 pub(crate) use token::{
     OwnedStateLease, RunningTaskToken, SchedulerStateLease, StateLease, TaskCompletion,

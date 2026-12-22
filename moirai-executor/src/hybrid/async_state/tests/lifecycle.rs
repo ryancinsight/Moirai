@@ -48,3 +48,45 @@ fn scheduled_lifecycle_retires_before_its_registry_owner() {
     drop(state);
     assert!(registry_owner.upgrade().is_none());
 }
+
+/// A pending future whose destructor panics.
+struct PanicOnDrop;
+
+impl std::future::Future for PanicOnDrop {
+    type Output = ();
+
+    fn poll(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        std::task::Poll::Pending
+    }
+}
+
+impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+        std::panic::panic_any("future destructor panic");
+    }
+}
+
+#[test]
+fn unsettled_lifecycle_retires_when_the_final_future_drop_unwinds() {
+    let registry = Arc::new(TaskRegistry::new());
+    let (task_id, lifecycle) = registry.register_next_task();
+    let (handle, result_sender) = TaskHandle::<()>::new_pending(TaskId(task_id));
+    let state = AsyncFutureState::new(
+        Arc::clone(&registry),
+        PanicOnDrop,
+        lifecycle,
+        Some(result_sender),
+        Arc::new(ExecutorMetrics::new()),
+    );
+
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(state)));
+    assert!(dropped.is_err(), "the future's destructor panic propagates");
+    assert_eq!(
+        registry.status(task_id),
+        Some(moirai_core::executor::TaskStatus::Cancelled)
+    );
+    assert_eq!(
+        handle.join(),
+        Some(Err(moirai_core::error::TaskError::Cancelled))
+    );
+}

@@ -18,8 +18,10 @@
 //! retention published concurrently with closing is ordered against the sweep
 //! by a pair of sequentially consistent fences: the registering spawn either
 //! sees the flag closed and cancels its own task, or the sweep sees the
-//! retention and cancels it; both may, and cancellation is idempotent. Every function here is non-generic; the
-//! generic future state supplies only its type-erased table.
+//! retention and cancels it; both may, and cancellation is idempotent. Every
+//! function here compiles once for every future type: admission is generic
+//! only over the scheduler and lease of the task header, and the future state
+//! supplies its type-erased table.
 
 use std::{
     ptr::NonNull,
@@ -29,9 +31,11 @@ use std::{
 
 use moirai_core::error::{ExecutorError, ExecutorResult};
 
+use super::future_state::AsyncHeader;
 use crate::{
-    registry::{CancelOutcome, RetainedCell, RetainedTask, TaskRegistry},
-    schedule::job::run_caught,
+    metrics::ExecutorMetrics,
+    registry::{CancelOutcome, RetainedCell, RetainedTask, StateLease, TaskRegistry},
+    schedule::{WorkSubmit, job::run_caught},
 };
 
 #[cfg(test)]
@@ -67,6 +71,53 @@ impl AsyncTasks {
         Some(outcome)
     }
 
+    /// Admit a spawned task: publish its retention, if it has one, then
+    /// schedule its first poll and count the spawn.
+    ///
+    /// When shutdown closed admission concurrently with the publication, the
+    /// task's cancellation is published before its first admission, exactly
+    /// as the sweep would have, so it settles cancelled without being polled.
+    /// Admission compiles once for every future type: the task is reached
+    /// only through its header and its type-erased table.
+    ///
+    /// # Errors
+    /// Returns `ShuttingDown`, retaining nothing, when admission was already
+    /// closed, or the scheduler's error when the first poll is refused; the
+    /// retention is then released. Either way the caller drops its unpolled
+    /// task; a concurrent shutdown snapshot may briefly hold a waker to it
+    /// and settles it cancelled.
+    ///
+    /// # Safety
+    ///
+    /// The task is live, has never been admitted, and is the registry task
+    /// `id`; `admit` came from its state's `admission`.
+    pub(crate) unsafe fn admit<S: WorkSubmit, L: StateLease>(
+        &self,
+        registry: &TaskRegistry,
+        metrics: &ExecutorMetrics,
+        id: u64,
+        admit: Admit<'_, S, L>,
+    ) -> ExecutorResult<()> {
+        let Admit { task, header } = admit;
+        let retention = header.retention.as_ref();
+        if let Some(retention) = retention {
+            // SAFETY: `task` embeds this retention, which is published once,
+            // here, per this method's contract.
+            if unsafe { retention.publish(self, task)? } == Admission::Closing {
+                let _ = registry.request_cancel(id);
+            }
+        }
+        // SAFETY: the caller keeps `task` live; `header` is its header.
+        if let Err(error) = unsafe { header.schedule(task) } {
+            if let Some(retention) = retention {
+                retention.release();
+            }
+            return Err(error);
+        }
+        metrics.record_task_spawned();
+        Ok(())
+    }
+
     /// Close admission and mint a waker for every live task.
     ///
     /// Retentions stay in their cells: only settlement removes them, so
@@ -95,6 +146,13 @@ impl AsyncTasks {
             let _ = run_caught(move || task.wake());
         }
     }
+}
+
+/// A spawned task's handles for [`AsyncTasks::admit`]: its type-erased table
+/// and its header, which holds its retention link.
+pub(crate) struct Admit<'a, S, L: StateLease> {
+    pub(super) task: RetainedTask,
+    pub(super) header: &'a AsyncHeader<S, L>,
 }
 
 /// How a retained task's publication ordered against shutdown.

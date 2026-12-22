@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use moirai_core::{
@@ -9,11 +8,7 @@ use moirai_core::{
     task::{Task, TaskHandle, TaskId, TaskResultSender},
 };
 
-use super::{
-    HybridExecutor, MetricsRef,
-    async_state::{Admission, AsyncFutureState},
-    result::{TaskEnd, cancel_task_result, send_task_result},
-};
+use super::{HybridExecutor, async_state::AsyncFutureState};
 use crate::schedule::{BlockingTask, SyncTask, WorkScheduler};
 
 impl<S: WorkScheduler> HybridExecutor<S> {
@@ -47,55 +42,38 @@ impl<S: WorkScheduler> HybridExecutor<S> {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let (handle, state) = if retained {
-            let (task_id, lifecycle, cell) = self.register_retained_task();
-            let (handle, result_sender) = result(task_id);
-            // A handle-bearing task is retained by the executor between polls,
-            // so cancellation and shutdown settle it without its event source.
-            // SAFETY: `cell` was registered with `lifecycle`, and the
-            // scheduler clone keeps the registry alive for the task, as
-            // `register_retained_task` documents.
-            let (state, admission) = unsafe {
-                AsyncFutureState::new_tracked(
-                    self.scheduler.clone(),
-                    future,
-                    lifecycle,
-                    result_sender,
-                    Arc::clone(&self.metrics),
-                    &self.async_tasks,
-                    cell,
-                )?
-            };
-            if admission == Admission::Closing {
-                // Shutdown closed concurrently and its sweep may have missed
-                // this task: cancel it as the sweep would, before the first
-                // admission, so it settles cancelled without being polled.
-                let _ = self.task_registry.request_cancel(task_id.0);
-            }
-            (handle, state)
-        } else {
-            let (task_id, lifecycle) = self.register_scheduled_task(Priority::Normal)?;
-            let (handle, result_sender) = result(task_id);
-            // A detached future has no handle or id to cancel by; only its
-            // wakers keep it alive, as before.
-            let state = AsyncFutureState::new(
+        let (task_id, lifecycle, cell) = self.register_async_task(retained)?;
+        let (handle, result_sender) = result(task_id);
+        // A handle-bearing task is retained by the executor between polls, so
+        // cancellation and shutdown settle it without its event source. A
+        // detached future has no handle or id to cancel by; only its wakers
+        // keep it alive.
+        // SAFETY: `cell` was registered with `lifecycle`, and the scheduler
+        // clone keeps the registry alive for the task, as
+        // `register_retained_task` documents.
+        let state = unsafe {
+            AsyncFutureState::with_retention(
                 self.scheduler.clone(),
                 future,
                 lifecycle,
                 result_sender,
                 Arc::clone(&self.metrics),
-            );
-            (handle, state)
+                cell,
+            )
         };
-        if let Err(error) = Arc::clone(&state).schedule() {
-            // The unpolled future drops with the last reference; a concurrent
-            // shutdown snapshot may briefly hold one and settles it cancelled.
-            state.untrack();
-            drop(state);
-            return Err(error);
+        // Admission, the first poll's scheduling, and the release of a
+        // refused task's retention are shared by every future type. The
+        // unpolled future drops with `state` when admission fails.
+        // SAFETY: `state` is live for the call and was never admitted; its
+        // admission handles came from it, and `task_id` names it.
+        unsafe {
+            self.async_tasks.admit(
+                &self.task_registry,
+                &self.metrics,
+                task_id.0,
+                AsyncFutureState::admission(&state),
+            )?;
         }
-
-        self.metrics.record_task_spawned();
         Ok(handle)
     }
 
@@ -158,37 +136,10 @@ impl<S: WorkScheduler> TaskSpawner for HybridExecutor<S> {
         // over routing through `spawn_result`. Lifecycle tracking and metrics
         // are preserved so shutdown drain and counters stay accurate.
         let (_task_id, lifecycle) = self.register_scheduled_task(Priority::Normal)?;
-        let metrics = MetricsRef::new(&self.metrics);
-
-        self.scheduler
-            .schedule::<BlockingTask, _>(Priority::Normal, None, move |worker_id| {
-                // Detached work shares the result path without a handle, so
-                // metrics, capture destruction, and waiter notification follow
-                // the same order as `spawn_result`.
-                match lifecycle.start_unless_cancelled(worker_id) {
-                    Ok(running) => {
-                        let result = catch_unwind(AssertUnwindSafe(func));
-                        let completion = running.finish(result.is_err());
-                        send_task_result(
-                            TaskEnd::Completed(result),
-                            None::<TaskResultSender<()>>,
-                            metrics.get(),
-                            completion,
-                        );
-                    }
-                    Err(lifecycle) => {
-                        cancel_task_result(
-                            func,
-                            None::<TaskResultSender<()>>,
-                            metrics.get(),
-                            lifecycle,
-                        );
-                    }
-                }
-            })?;
-
-        self.metrics.record_task_spawned();
-        Ok(())
+        // Detached work shares the result path without a handle, so metrics,
+        // capture destruction, and waiter notification follow the same order
+        // as `spawn_result`.
+        self.schedule_spawned::<BlockingTask, ()>(Priority::Normal, None, lifecycle, None, func)
     }
 
     fn spawn_with_priority<T>(

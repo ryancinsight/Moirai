@@ -80,6 +80,15 @@
 //! under an unwind guard, publishes the result before running lifecycle
 //! waiters, destroys caught panic payloads, and releases the retention last.
 //! Detached futures carry no handle and are not retained.
+//!
+//! # Code shape
+//!
+//! Only what touches the future or its output compiles per future type: the
+//! state's allocation, the poll loop, dropping the future, and publishing its
+//! result. The phase transitions, wake and enqueue bookkeeping, lifecycle
+//! consumption, and retention release live on the task's `AsyncHeader`, and
+//! every poll job is one job type that reaches its task through the task's
+//! type-erased table (`registry::retained`).
 
 mod admission;
 mod completion;
@@ -94,6 +103,6 @@ mod tests;
 mod waker;
 
 pub(crate) use future_state::AsyncFutureState;
+pub(crate) use tasks::AsyncTasks;
 #[cfg(test)]
 pub(crate) use tasks::CLOSE_AFTER_PUBLISH;
-pub(crate) use tasks::{Admission, AsyncTasks};

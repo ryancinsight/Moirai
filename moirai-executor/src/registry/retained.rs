@@ -31,12 +31,17 @@ use std::{
     task::Waker,
 };
 
+use moirai_core::error::TaskError;
+
 /// Tag bit of a cell word whose waker is being minted.
 const LOCKED: usize = 1;
 
-/// Type-erased operations on a retained task.
+/// Type-erased operations on an async task.
 ///
-/// Each function takes the task's [`RetainedTask`] header pointer.
+/// Each function takes the task's [`RetainedTask`] header pointer. The
+/// retention cell uses the reference-counting entries; queued poll jobs and
+/// the task's own future-independent code use `poll` and `complete`, so that
+/// code compiles once whatever future types the executor runs.
 #[derive(Debug)]
 pub(crate) struct RetainVTable {
     /// Take one new strong reference to the task.
@@ -46,6 +51,14 @@ pub(crate) struct RetainVTable {
     /// Mint a waker that owns one new strong reference to the task.
     /// Runs no user code.
     pub(crate) waker: unsafe fn(RetainedTask) -> Waker,
+    /// Poll the task on `worker_id`, consuming the strong reference that its
+    /// queued poll job owned; see [`OwnedTask::poll`].
+    pub(crate) poll: unsafe fn(RetainedTask, usize),
+    /// Settle the task with `error` without polling it: `Cancelled` settles
+    /// it cancelled, any other error settles it failed. The caller keeps the
+    /// task live and exclusively owns a `QUEUED` epoch whose poll job the
+    /// scheduler refused.
+    pub(crate) complete: unsafe fn(RetainedTask, TaskError),
 }
 
 /// The header a retained task embeds: its type-erased operation table.
@@ -110,6 +123,50 @@ impl RetainedTask {
     unsafe fn waker(self) -> Waker {
         // SAFETY: forwarded from the caller.
         unsafe { (self.vtable().waker)(self) }
+    }
+
+    /// Settle the task with `error` without polling it.
+    ///
+    /// # Safety
+    ///
+    /// As for [`RetainVTable::complete`].
+    pub(crate) unsafe fn complete(self, error: TaskError) {
+        // SAFETY: forwarded from the caller.
+        unsafe { (self.vtable().complete)(self, error) }
+    }
+}
+
+/// One strong reference to a task, released on drop.
+///
+/// A queued poll job owns one, so every future type schedules the same job
+/// type: the job reaches the task's poll through its table, and a job dropped
+/// unrun releases the reference as the task's own `Arc` would.
+#[derive(Debug)]
+pub(crate) struct OwnedTask(RetainedTask);
+
+impl OwnedTask {
+    /// Take ownership of one strong reference to `task`.
+    ///
+    /// # Safety
+    ///
+    /// The caller transfers one strong reference to `task` that it owns.
+    pub(crate) const unsafe fn from_acquired(task: RetainedTask) -> Self {
+        Self(task)
+    }
+
+    /// Poll the task on `worker_id`, consuming the reference.
+    pub(crate) fn poll(self, worker_id: usize) {
+        let task = std::mem::ManuallyDrop::new(self).0;
+        // SAFETY: the owned reference keeps the task live and moves into the
+        // table's poll, which releases it.
+        unsafe { (task.vtable().poll)(task, worker_id) }
+    }
+}
+
+impl Drop for OwnedTask {
+    fn drop(&mut self) {
+        // SAFETY: this value owns one strong reference, released once here.
+        unsafe { self.0.release() }
     }
 }
 

@@ -49,15 +49,27 @@ fn async_public_handle_path_uses_inline_future_state() {
         .find("\n}\n\n// SAFETY: `state` serializes")
         .expect("async future state must retain its safety contract");
     let async_state = &async_state[..async_state_end];
-    let lifecycle_field = async_state
+    let header_start = async_state
+        .find("pub(crate) struct AsyncHeader<S, L: StateLease>")
+        .expect("async task header must remain present");
+    let (future_state, header) = async_state.split_at(header_start);
+    assert!(
+        future_state.contains("    pub(super) header: AsyncHeader<S, L>,\n}\n"),
+        "the header, which owns the scheduler, must remain the last field"
+    );
+    let lifecycle_field = header
         .find("lifecycle: UnsafeCell<AsyncLifecycle<L>>")
         .expect("async lifecycle field must remain present");
-    let scheduler_field = async_state
+    let scheduler_field = header
         .find("scheduler: S,")
         .expect("async scheduler field must remain present");
     assert!(
         lifecycle_field < scheduler_field,
         "async lifecycle must drop before its scheduler-owned storage"
+    );
+    assert!(
+        header.trim_end().ends_with("pub(super) scheduler: S,"),
+        "the scheduler must remain the header's last field"
     );
 }
 
@@ -66,12 +78,12 @@ fn public_handle_metrics_reuse_lifecycle_duration() {
     let source = read_benchmark("../moirai-executor/src/hybrid/mod.rs");
 
     for required in [
-        ".schedule::<BlockingTask, _>(Priority::Normal, None, move |worker_id|",
-        "let completion = running.finish(result.is_err());",
-        "TaskEnd::Completed(result)",
-        "fn send_task_result<T>(",
+        ".schedule::<C, _>(priority, locality_hint, move |worker_id|",
+        "let completion = running.finish(panic.is_some());",
+        "settle_spawned(body, outcome, panic, completion);",
+        "fn settle_spawned(",
         "metrics.record_task_completed(completion.duration());",
-        "self.metrics.record_task_completed(execution_time);",
+        "self.header.metrics.record_task_completed(execution_time);",
         "TaskCompletion::duration",
     ] {
         assert!(
@@ -93,11 +105,11 @@ fn public_handle_paths_retain_panic_containment() {
     let source = read_benchmark("../moirai-executor/src/hybrid/mod.rs");
 
     for required in [
-        "let result = catch_unwind(AssertUnwindSafe(func));",
+        "let panic = catch_unwind(AssertUnwindSafe(|| body.run())).err();",
         "self.spawn_result::<SyncTask, _>(priority, locality_hint, move || task.execute())",
-        "cancel_task_result(func, Some(result_sender), metrics.get(), lifecycle);",
-        "catch_unwind(AssertUnwindSafe(move || drop(func)))",
-        "(Err(TaskError::Panicked), Some(payload))",
+        "&mut Spawned::new(func, result_sender),",
+        "let panic = catch_unwind(AssertUnwindSafe(|| body.discard())).err();",
+        "Outcome::Panicked => Err(TaskError::Panicked),",
         "Some(sender) => sender.send(result),",
         "fn notify_published(",
         "fn complete_panicked(&self, poll_panic: PanicPayload)",

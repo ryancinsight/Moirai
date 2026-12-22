@@ -1,5 +1,8 @@
 //! The poll owner's loop: claiming `POLLING`, driving the future, and settling
 //! a pending poll.
+//!
+//! Only the loop that drives the future is compiled per future type; the phase
+//! transitions and lifecycle steps around it are header code.
 
 use std::{
     future::Future,
@@ -10,7 +13,7 @@ use std::{
 };
 
 use super::{
-    future_state::AsyncFutureState,
+    future_state::{AsyncFutureState, AsyncHeader},
     lifecycle::AsyncLifecycle,
     phase::{ASYNC_IDLE, ASYNC_NOTIFIED, ASYNC_POLLING, ASYNC_QUEUED},
 };
@@ -32,20 +35,12 @@ where
     L: StateLease,
 {
     pub(super) fn poll(self: &Arc<Self>, worker_id: usize) {
-        if self
-            .state
-            .compare_exchange(
-                ASYNC_QUEUED,
-                ASYNC_POLLING,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_err()
-        {
+        let header = &self.header;
+        if !header.claim_poll() {
             return;
         }
 
-        if self.cancel_pending() {
+        if header.cancel_pending() {
             // Cooperative cancellation observed before the first poll: the
             // future body never runs. Mirrors the sync-path cancel handling in
             // `TaskLifecycleToken::start_unless_cancelled`.
@@ -53,13 +48,13 @@ where
             return;
         }
 
-        self.mark_running(worker_id);
+        header.mark_running(worker_id);
         let waker = Waker::from(Arc::clone(self));
         let mut context = Context::from_waker(&waker);
         let mut inline_repolls = 0usize;
 
         loop {
-            if self.cancel_pending() {
+            if header.cancel_pending() {
                 self.complete_cancelled();
                 return;
             }
@@ -77,11 +72,12 @@ where
                     self.complete_with_result(Ok(output));
                     return;
                 }
-                Ok(Poll::Pending) => match self.finish_pending_poll(&mut inline_repolls) {
+                Ok(Poll::Pending) => match header.finish_pending_poll(&mut inline_repolls) {
                     PendingPoll::Return => return,
                     PendingPoll::Repoll => continue,
                     PendingPoll::Reschedule => {
-                        self.reschedule_notified();
+                        // SAFETY: the handle names this live state.
+                        unsafe { header.reschedule_notified(Self::retained_task(self)) };
                         return;
                     }
                 },
@@ -91,6 +87,22 @@ where
                 }
             }
         }
+    }
+}
+
+impl<S: WorkSubmit, L: StateLease> AsyncHeader<S, L> {
+    /// Claim the poll: `QUEUED → POLLING` has exactly one winner, the poll
+    /// owner; the loser returns without touching anything.
+    #[inline]
+    fn claim_poll(&self) -> bool {
+        self.state
+            .compare_exchange(
+                ASYNC_QUEUED,
+                ASYNC_POLLING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
     }
 
     /// Whether cooperative cancellation has been requested for this task

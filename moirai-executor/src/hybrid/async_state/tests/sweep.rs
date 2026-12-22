@@ -70,10 +70,22 @@ unsafe fn observer_waker(task: RetainedTask) -> Waker {
     }
 }
 
+/// Retention tests never poll a task.
+unsafe fn never_polled(_: RetainedTask, _: usize) {
+    unreachable!("retention tests never poll a task")
+}
+
+/// Retention tests never settle a task through its table.
+unsafe fn never_completed(_: RetainedTask, _: moirai_core::error::TaskError) {
+    unreachable!("retention tests never settle a task")
+}
+
 static OBSERVER: RetainVTable = RetainVTable {
     acquire: acquire_observer,
     release: release_observer,
     waker: observer_waker,
+    poll: never_polled,
+    complete: never_completed,
 };
 
 fn publish(cell: &RetainedCell, observer: &Arc<Observer>) {
