@@ -54,6 +54,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **0.14.12 roadmap step (#848 step 1)**: `moirai_pal::event_wait`, the
+  presentation-free seam a GUI event loop uses to make Moirai work progress
+  (ADR 0096). `EventWait` is a thread-bound wait that ends on a wake or, on
+  Windows, on input in the thread's message queue
+  (`MsgWaitForMultipleObjectsEx` with `QS_ALLINPUT` beside an auto-reset
+  event), with an optional deadline; it returns `WaitOutcome::Woken`,
+  `OsInput` or `TimedOut`. `WakeHandle` (and the `Waker` from it) ends the
+  wait from any thread, so reactor readiness, timer deadlines and channel
+  wakes all reach the GUI thread. `WakeHandle::from_target` wraps a foreign
+  loop's wake primitive (winit's `EventLoopProxy`, an AppKit run-loop
+  source) through the `WakeTarget` trait. `NativeWindow::wait_events` and
+  the WebView2 pump now wait through the seam; their bounds and results are
+  unchanged.
 - `moirai-executor`: `HybridExecutor::spawn_compute(priority, locality_hint,
   func)` spawns a closure on the compute workers and returns its handle,
   without the `Task` wrapper and task context that `spawn` needs.

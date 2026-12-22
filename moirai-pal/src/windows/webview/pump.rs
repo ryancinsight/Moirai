@@ -6,14 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use windows::Win32::{
-    Foundation::{WAIT_FAILED, WAIT_TIMEOUT},
-    UI::WindowsAndMessaging::{
-        DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
-        PeekMessageW, QS_ALLINPUT, TranslateMessage,
-    },
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
 };
 
+use crate::event_wait::{EventWait, WaitOutcome};
 use crate::webview_limits::MAX_WEBVIEW_WAIT_MILLISECONDS;
 
 /// Pumps the owner thread's messages until `receiver` completes or `timeout`
@@ -27,7 +24,7 @@ use crate::webview_limits::MAX_WEBVIEW_WAIT_MILLISECONDS;
 /// `MAX_WEBVIEW_WAIT_MILLISECONDS` or its deadline overflows [`Instant`], and
 /// `TimedOut` when the deadline passes or the operating-system wait times out.
 /// Returns `BrokenPipe` when the callback side is dropped before it completes,
-/// the operating-system error when `MsgWaitForMultipleObjectsEx` fails, and
+/// the operating-system error when the message-queue wait fails, and
 /// the callback's own Windows error converted to [`io::Error`].
 pub(super) fn wait_for<T>(
     receiver: Receiver<windows::core::Result<T>>,
@@ -41,6 +38,9 @@ pub(super) fn wait_for<T>(
         .checked_add(timeout)
         .ok_or_else(timeout_error)?;
     let mut message = MSG::default();
+    // The pump waits through the public seam only, so it can move to Métis
+    // with the rest of the WebView host (#848).
+    let event_wait = EventWait::new()?;
     loop {
         match receiver.try_recv() {
             Ok(result) => return result.map_err(windows_error),
@@ -59,15 +59,9 @@ pub(super) fn wait_for<T>(
         let milliseconds = u32::try_from(remaining.as_millis())
             .map_err(|_| timeout_error())?
             .min(MAX_WEBVIEW_WAIT_MILLISECONDS);
-        // SAFETY: this call observes only the creating thread's message queue,
-        // accepts no handles and does not retain a pointer after returning.
-        let result = unsafe {
-            MsgWaitForMultipleObjectsEx(None, milliseconds, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
-        };
-        if result == WAIT_FAILED {
-            return Err(io::Error::last_os_error());
-        }
-        if result == WAIT_TIMEOUT {
+        if let WaitOutcome::TimedOut =
+            event_wait.wait(Some(Duration::from_millis(u64::from(milliseconds))))?
+        {
             return Err(timeout_error());
         }
         dispatch_pending(&mut message);
@@ -96,15 +90,9 @@ pub(super) fn wait_for_messages(timeout: Duration) -> io::Result<bool> {
     if milliseconds > MAX_WEBVIEW_WAIT_MILLISECONDS {
         return Err(timeout_error());
     }
-    // SAFETY: this call observes only the creating thread's queue, accepts no
-    // handles and retains no pointer after returning.
-    let result = unsafe {
-        MsgWaitForMultipleObjectsEx(None, milliseconds, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
-    };
-    if result == WAIT_FAILED {
-        return Err(io::Error::last_os_error());
-    }
-    if result == WAIT_TIMEOUT {
+    if let WaitOutcome::TimedOut =
+        EventWait::new()?.wait(Some(Duration::from_millis(u64::from(milliseconds))))?
+    {
         return Ok(false);
     }
     let mut message = MSG::default();

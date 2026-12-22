@@ -1,6 +1,6 @@
 # ADR 0049: Win32 window provider
 
-Status: Accepted
+Status: Accepted (event wait superseded by [ADR 0096](0096-gui-event-wait-seam.md))
 
 Date: 2026-09-08
 
