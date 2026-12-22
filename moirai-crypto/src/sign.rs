@@ -41,7 +41,7 @@ struct PublicKeySpki(Box<[u8]>);
 
 impl PublicKeySpki {
     fn encode<E>(der: Result<p256::pkcs8::Document, E>) -> Result<Self, ()> {
-        der.map(|document| Self(document.as_bytes().into()))
+        der.map(|document| Self(document.into_vec().into_boxed_slice()))
             .map_err(|_| ())
     }
 
@@ -254,7 +254,9 @@ impl Signer for RsaSigner {
 
 #[cfg(test)]
 mod tests {
+    use p256::pkcs8::DecodePrivateKey as _;
     use p256::pkcs8::EncodePrivateKey as _;
+    use rustls::pki_types::pem::PemObject as _;
     use rustls::pki_types::{PrivatePkcs8KeyDer, PrivateSec1KeyDer, alg_id};
     use rustls::sign::public_key_to_spki;
 
@@ -285,6 +287,114 @@ mod tests {
             secret.to_pkcs8_der().expect("pkcs8").as_bytes().to_vec(),
             &public_key_to_spki(&alg_id::ECDSA_P256, &point),
         );
+    }
+
+    /// A SEC1 `ECPrivateKey` (RFC 5915) with the optional curve parameters
+    /// and public key each present or absent, encoded by hand so the test
+    /// covers the shapes other tools emit (OpenSSL writes both; some HSM and
+    /// JOSE exports write neither).
+    fn sec1_der(
+        scalar: &[u8],
+        curve_oid: &[u8],
+        point: &[u8],
+        params: bool,
+        public: bool,
+    ) -> Vec<u8> {
+        fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag];
+            if body.len() < 0x80 {
+                out.push(body.len() as u8);
+            } else {
+                out.extend([0x81, body.len() as u8]);
+            }
+            out.extend_from_slice(body);
+            out
+        }
+        let mut body = vec![0x02, 0x01, 0x01];
+        body.extend(tlv(0x04, scalar));
+        if params {
+            body.extend(tlv(0xa0, &tlv(0x06, curve_oid)));
+        }
+        if public {
+            let mut bits = vec![0x00];
+            bits.extend_from_slice(point);
+            body.extend(tlv(0xa1, &tlv(0x03, &bits)));
+        }
+        tlv(0x30, &body)
+    }
+
+    /// Every SEC1 shape of one key parses and reports the same public key.
+    fn assert_sec1_shapes(
+        scalar: &[u8],
+        curve_oid: &[u8],
+        point: &[u8],
+        expected: &rustls::pki_types::SubjectPublicKeyInfoDer<'_>,
+    ) {
+        for (params, public) in [(false, false), (true, false), (false, true), (true, true)] {
+            let der = PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(sec1_der(
+                scalar, curve_oid, point, params, public,
+            )));
+            let key = any_supported_type(&der).unwrap_or_else(|_| {
+                panic!("SEC1 key with params={params}, public key={public} must parse")
+            });
+            assert_eq!(key.public_key().as_deref(), Some(&**expected));
+        }
+    }
+
+    const P256_OID: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    const P384_OID: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
+
+    #[test]
+    fn ecdsa_p256_sec1_shapes_parse() {
+        let secret = p256::SecretKey::from_slice(&[9; 32]).expect("valid scalar");
+        let point = secret.public_key().to_sec1_bytes();
+        assert_sec1_shapes(
+            &secret.to_bytes(),
+            P256_OID,
+            &point,
+            &public_key_to_spki(&alg_id::ECDSA_P256, &point),
+        );
+    }
+
+    #[test]
+    fn ecdsa_p384_sec1_shapes_parse() {
+        let secret = p384::SecretKey::from_slice(&[9; 48]).expect("valid scalar");
+        let point = secret.public_key().to_sec1_bytes();
+        assert_sec1_shapes(
+            &secret.to_bytes(),
+            P384_OID,
+            &point,
+            &public_key_to_spki(&alg_id::ECDSA_P384, &point),
+        );
+    }
+
+    /// The PKCS#8 and PKCS#1 forms of one RSA key report rustls's own
+    /// `rsaEncryption` encoding of its public key.
+    #[test]
+    fn rsa_keys_report_their_public_key() {
+        use rsa::pkcs1::{EncodeRsaPrivateKey as _, EncodeRsaPublicKey as _};
+
+        let fixture =
+            PrivateKeyDer::from_pem_slice(include_bytes!("../../tests/fixtures/localhost-key.pem"))
+                .expect("fixture key");
+        let private = rsa::PrivateKey::from_pkcs8_der(fixture.secret_der()).expect("RSA fixture");
+        let public = private
+            .to_public_key()
+            .to_pkcs1_der()
+            .expect("pkcs1 public key");
+        let expected = public_key_to_spki(&alg_id::RSA_ENCRYPTION, public.as_bytes());
+        let pkcs1 = PrivateKeyDer::Pkcs1(
+            private
+                .to_pkcs1_der()
+                .expect("pkcs1 private key")
+                .as_bytes()
+                .to_vec()
+                .into(),
+        );
+        for der in [fixture, pkcs1] {
+            let key = any_supported_type(&der).expect("supported RSA key");
+            assert_eq!(key.public_key().as_deref(), Some(&*expected));
+        }
     }
 
     #[test]
