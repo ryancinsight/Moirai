@@ -402,7 +402,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compile only the future state's allocation per future type. Registration,
   retention publication, the shutdown-race cancellation, the first poll's
   admission, and releasing a refused task's retention run once for every
-  future type through the task's type-erased retention table. LLVM lines (release, LTO off) per spawned future type in
+  future type through the task's type-erased retention table. LLVM lines
+  (release, LTO off) per spawned future type in
   `spawn_monomorphization_probe`: 2,244 to 2,038; the probe drops from 66,975
   to 63,765 lines and `book_task_spawning` from 16,832 to 16,526. Spawn
   timings stay within run-to-run noise (median of four alternating runs:
@@ -413,7 +414,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The queued job owns a type-erased strong reference to its task and reaches
   the task's poll through a `poll` entry in the task's retention table, so
   the scheduler's job storage, execution, and drop code compile once instead
-  of once per future type. Each poll makes one more indirect call. LLVM lines
+  of once per future type. Each poll cycle makes two indirect calls (taking
+  the job's reference and polling). LLVM lines
   (release, LTO off) per spawned future type in
   `spawn_monomorphization_probe`: 2,038 to 1,620; the probe drops from 63,765
   to 57,496 lines and `book_task_spawning` from 16,526 to 16,109. Median of

@@ -224,16 +224,14 @@ impl<S: WorkScheduler> HybridExecutor<S> {
         R: Send + 'static,
     {
         let (lifecycle, handle, result_sender) = self.register_result_task::<R>(priority)?;
-        match self.schedule_spawned::<C, R>(
+        self.schedule_spawned::<C, R>(
             priority,
             locality_hint,
             lifecycle,
             Some(result_sender),
             func,
-        ) {
-            Ok(()) => Ok(handle),
-            Err(error) => Err(error),
-        }
+        )
+        .map(|()| handle)
     }
 
     /// Schedule one job that settles a registered closure through

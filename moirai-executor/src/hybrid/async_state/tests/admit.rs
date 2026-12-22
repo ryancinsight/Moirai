@@ -99,3 +99,16 @@ fn admit_refuses_a_task_once_shutdown_closed_admission() {
     drop(state);
     assert_eq!(handle.join(), Some(Err(TaskError::Cancelled)));
 }
+
+/// The header split keeps the scheduler-backed async task state at 104 bytes;
+/// a layout that grew it to 112 tripled batched spawn cost.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn scheduler_backed_async_state_stays_104_bytes() {
+    type State = AsyncFutureState<
+        Arc<crate::schedule::runtime::ThreadScheduler>,
+        Ready<u64>,
+        crate::registry::SchedulerStateLease,
+    >;
+    assert_eq!(core::mem::size_of::<State>(), 104);
+}
