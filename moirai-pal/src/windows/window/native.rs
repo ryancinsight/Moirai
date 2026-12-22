@@ -3,9 +3,7 @@
 use std::io;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, RECT, WAIT_FAILED, WAIT_TIMEOUT,
-};
+use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, RECT};
 use windows::Win32::Graphics::Gdi::UpdateWindow;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -13,12 +11,13 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DestroyWindow,
-    DispatchMessageW, GetClientRect, HMENU, IDC_ARROW, LoadCursorW, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW, SW_SHOW,
-    SW_SHOWMAXIMIZED, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW,
+    DispatchMessageW, GetClientRect, HMENU, IDC_ARROW, LoadCursorW, PM_REMOVE, PeekMessageW,
+    RegisterClassW, SW_SHOW, SW_SHOWMAXIMIZED, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
+    WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::PCWSTR;
+
+use crate::event_wait::{EventWait, WaitOutcome};
 
 use super::accessibility::{AccessibilityTree, WindowsAccessibilityAdapter};
 use super::config::{
@@ -65,6 +64,8 @@ pub struct NativeWindow {
     pub(super) menu_bar: Option<HMENU>,
     pub(super) menu_shape: Vec<usize>,
     destroyed: bool,
+    /// The message-queue wait, created by the first [`Self::wait_events`].
+    event_wait: Option<EventWait>,
 }
 
 /// Restores the creating thread's DPI context when the native window leaves it.
@@ -156,6 +157,7 @@ impl NativeWindow {
             menu_bar: None,
             menu_shape: Vec::new(),
             destroyed: false,
+            event_wait: None,
         };
         if let Some(placement) = config.placement() {
             window.set_placement(placement)?;
@@ -352,18 +354,18 @@ impl NativeWindow {
         {
             return self.poll_events();
         }
-        // SAFETY: the call observes only this thread's message queue, accepts
-        // no handles, and retains no pointer after returning.
-        let result = unsafe {
-            MsgWaitForMultipleObjectsEx(None, milliseconds, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        let event_wait = match self.event_wait.take() {
+            Some(event_wait) => event_wait,
+            None => EventWait::new()?,
         };
-        if result == WAIT_FAILED {
-            return Err(io::Error::last_os_error());
+        // The seam waits on this thread's queue; nothing holds its wake handle,
+        // so only queue input or the deadline end the wait.
+        let outcome = event_wait.wait(Some(Duration::from_millis(u64::from(milliseconds))));
+        self.event_wait = Some(event_wait);
+        match outcome? {
+            WaitOutcome::TimedOut => Ok(Vec::new()),
+            WaitOutcome::Woken | WaitOutcome::OsInput => self.poll_events(),
         }
-        if result == WAIT_TIMEOUT {
-            return Ok(Vec::new());
-        }
-        self.poll_events()
     }
 
     /// Destroys the window synchronously; polling retains its actual final events.

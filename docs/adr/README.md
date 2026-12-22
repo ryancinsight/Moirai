@@ -100,3 +100,4 @@
 | [0092](0092-incremental-stream-fold.md) | Incremental streaming folds and scoped stages | Accepted |
 | [0093](0093-indexed-scoped-pipelines.md) | Indexed scoped pipelines | Accepted |
 | [0094](0094-stream-stage-execution.md) | Stream stage execution and cancellation | Accepted |
+| [0096](0096-gui-event-wait-seam.md) | GUI event-wait seam | Accepted |
