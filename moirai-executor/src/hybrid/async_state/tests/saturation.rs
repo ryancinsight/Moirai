@@ -147,7 +147,7 @@ fn woken_task_completes_while_worker_injector_is_full() {
             panic!(
                 "saturated wake must complete before the event deadline: {error}; phase={}, state={}, polls={}, finished={}, pending={}",
                 wake_phase.load(Ordering::SeqCst),
-                state.state.load(Ordering::SeqCst),
+                state.header.state.load(Ordering::SeqCst),
                 polls.load(Ordering::SeqCst),
                 handle.is_finished(),
                 scheduler.pending_tasks()

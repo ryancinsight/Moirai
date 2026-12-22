@@ -1,4 +1,8 @@
 //! Admission of poll jobs: the enqueue obligation and its discharge.
+//!
+//! Everything here is header code: it reaches the task's future only through
+//! the task's type-erased table, to poll it inline or settle it, so it
+//! compiles once per scheduler and lease type rather than once per future.
 
 use std::{
     future::Future,
@@ -7,16 +11,16 @@ use std::{
 
 use moirai_core::{
     Priority,
-    error::{ExecutorError, ExecutorResult},
+    error::{ExecutorError, ExecutorResult, TaskError},
 };
 
 use super::{
-    future_state::AsyncFutureState,
+    future_state::{AsyncFutureState, AsyncHeader},
     inline_poll::InlinePollDepthGuard,
     phase::{ASYNC_IDLE, ASYNC_NOTIFIED, ASYNC_POLLING, ASYNC_QUEUED},
 };
 use crate::{
-    registry::StateLease,
+    registry::{OwnedTask, RetainedTask, StateLease},
     schedule::{AsyncTask, WorkSubmit},
 };
 
@@ -27,6 +31,25 @@ where
     F::Output: Send + 'static,
     L: StateLease,
 {
+    /// Spawn-time admission of the first poll; see [`AsyncHeader::schedule`].
+    ///
+    /// # Errors
+    /// Propagates scheduler admission failure.
+    #[cfg(test)]
+    pub(crate) fn schedule(self: Arc<Self>) -> ExecutorResult<()> {
+        // SAFETY: the handle names this live state.
+        unsafe { self.header.schedule(Self::retained_task(&self)) }
+    }
+
+    /// Wake-path admission; see [`AsyncHeader::schedule_wake`].
+    #[inline]
+    pub(super) fn schedule_wake(self: &Arc<Self>) {
+        // SAFETY: the handle names this live state.
+        unsafe { self.header.schedule_wake(Self::retained_task(self)) }
+    }
+}
+
+impl<S: WorkSubmit, L: StateLease> AsyncHeader<S, L> {
     /// Absorb a wake into the state machine, claiming the enqueue obligation.
     ///
     /// Returns `true` when this caller transitioned `IDLE → QUEUED` and now
@@ -85,12 +108,16 @@ where
     /// the resulting poll completes the task cancelled without polling it.
     /// Woken-path rescheduling instead goes through [`Self::schedule_wake`],
     /// which never drops the wake on a full queue.
-    #[inline]
-    pub(crate) fn schedule(self: Arc<Self>) -> ExecutorResult<()> {
+    ///
+    /// # Safety
+    ///
+    /// `task` is the live task this header belongs to.
+    pub(super) unsafe fn schedule(&self, task: RetainedTask) -> ExecutorResult<()> {
         if !self.claim_enqueue() {
             return Ok(());
         }
-        let admitted = self.enqueue();
+        // SAFETY: forwarded from the caller.
+        let admitted = unsafe { self.enqueue(task) };
         if admitted.is_err() {
             // The rejected job never entered a queue, so this caller still
             // owns the QUEUED epoch and no poll can be racing the revert.
@@ -114,21 +141,33 @@ where
     /// calling lane. This cannot lose the transition because `poll` consumes
     /// the `QUEUED` state directly, and it keeps saturated pools independent of
     /// OS yield latency or a queue that only a gated worker can drain.
-    pub(super) fn schedule_wake(self: &Arc<Self>) {
+    ///
+    /// # Safety
+    ///
+    /// `task` is the live task this header belongs to.
+    pub(super) unsafe fn schedule_wake(&self, task: RetainedTask) {
         if !self.claim_enqueue() {
             return;
         }
-        match self.enqueue() {
+        // SAFETY: forwarded from the caller.
+        match unsafe { self.enqueue(task) } {
             Ok(()) => {}
             Err(ExecutorError::ResourceExhausted(_)) => {
                 match InlinePollDepthGuard::try_enter() {
                     Some(_depth_guard) => {
+                        // SAFETY: the caller keeps `task` live; the new
+                        // reference is consumed by the poll.
+                        let task = unsafe {
+                            task.acquire();
+                            OwnedTask::from_acquired(task)
+                        };
                         // Registry diagnostics report the task as running off the
                         // worker pool; `NO_WORKER` is display-only there.
-                        self.poll(crate::registry::state::NO_WORKER as usize);
+                        task.poll(crate::registry::state::NO_WORKER as usize);
                     }
                     _ => {
-                        self.complete_resource_exhausted();
+                        // SAFETY: this caller owns the rejected QUEUED epoch.
+                        unsafe { self.complete_rejected(task, TaskError::ResourceExhausted) };
                     }
                 }
             }
@@ -137,18 +176,26 @@ where
                 // here on, so no poll of this task can ever be admitted.
                 // Completing it now resolves its waiters and handle; leaving
                 // it idle would hold them until the last waker clone drops.
-                self.complete_cancelled();
+                // SAFETY: this caller owns the rejected QUEUED epoch.
+                unsafe { self.complete_rejected(task, TaskError::Cancelled) };
             }
         }
     }
 
+    /// Queue one poll job that owns a new reference to `task`.
+    ///
+    /// # Safety
+    ///
+    /// `task` is the live task this header belongs to.
     #[inline]
-    fn enqueue(self: &Arc<Self>) -> ExecutorResult<()> {
-        let state = Arc::clone(self);
-        self.scheduler
-            .schedule::<AsyncTask, _>(Priority::Normal, None, move |worker_id| {
-                state.poll(worker_id);
-            })
+    unsafe fn enqueue(&self, task: RetainedTask) -> ExecutorResult<()> {
+        // SAFETY: the caller keeps `task` live; the new reference moves into
+        // the job, which releases it if it is refused or dropped unrun.
+        let task = unsafe {
+            task.acquire();
+            OwnedTask::from_acquired(task)
+        };
+        enqueue_poll(&self.scheduler, task)
     }
 
     /// Discharge a wake absorbed after the inline-repoll budget was consumed.
@@ -157,7 +204,11 @@ where
     /// recursive call can grow the waking thread's stack. Persistent admission
     /// saturation becomes an explicit task failure; the wake is never silently
     /// dropped and the caller can distinguish resource exhaustion from output.
-    pub(super) fn reschedule_notified(self: &Arc<Self>) {
+    ///
+    /// # Safety
+    ///
+    /// `task` is the live task this header belongs to.
+    pub(super) unsafe fn reschedule_notified(&self, task: RetainedTask) {
         if self
             .state
             .compare_exchange(
@@ -171,19 +222,51 @@ where
             return;
         }
 
-        match self.enqueue() {
+        // SAFETY: forwarded from the caller.
+        match unsafe { self.enqueue(task) } {
             Ok(()) => {}
             Err(ExecutorError::ResourceExhausted(_)) => {
-                self.complete_resource_exhausted();
+                // SAFETY: this caller owns the rejected QUEUED epoch.
+                unsafe { self.complete_rejected(task, TaskError::ResourceExhausted) };
             }
             Err(_) => {
-                self.complete_cancelled();
+                // SAFETY: this caller owns the rejected QUEUED epoch.
+                unsafe { self.complete_rejected(task, TaskError::Cancelled) };
             }
         }
+    }
+
+    /// Settle a rejected `QUEUED` epoch without polling its future:
+    /// `Cancelled` completes it cancelled, `ResourceExhausted` failed.
+    ///
+    /// The caller exclusively owns this epoch: it either won `IDLE → QUEUED`
+    /// or transferred `NOTIFIED → QUEUED`, and `enqueue` returned the job rather
+    /// than admitting it. Concurrent wakers cannot leave `QUEUED`, and no poll
+    /// job exists, so this owner may drop and publish completion exactly once.
+    ///
+    /// # Safety
+    ///
+    /// `task` is the live task this header belongs to, and the caller owns
+    /// its rejected `QUEUED` epoch.
+    unsafe fn complete_rejected(&self, task: RetainedTask, error: TaskError) {
+        debug_assert_eq!(self.state.load(Ordering::Acquire), ASYNC_QUEUED);
+        // SAFETY: forwarded from the caller.
+        unsafe { task.complete(error) };
     }
 
     #[inline]
     fn revert_queued_to_idle(&self) {
         self.state.store(ASYNC_IDLE, Ordering::Release);
     }
+}
+
+/// Queue one poll of `task`; a refused job releases its reference.
+///
+/// Every future type queues this one job type, which reaches the task's poll
+/// through its type-erased table, so the scheduler's job code compiles once
+/// per scheduler rather than once per future.
+fn enqueue_poll<S: WorkSubmit>(scheduler: &S, task: OwnedTask) -> ExecutorResult<()> {
+    scheduler.schedule::<AsyncTask, _>(Priority::Normal, None, move |worker_id| {
+        task.poll(worker_id);
+    })
 }

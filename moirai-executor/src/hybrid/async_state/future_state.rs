@@ -1,4 +1,12 @@
 //! The shared future cells and the atomic phase that serializes access to them.
+//!
+//! A task's state splits in two. [`AsyncHeader`] holds everything that does
+//! not depend on the future's type: the phase word, the lifecycle token,
+//! metrics, retention, and the scheduler handle. The phase transitions, wake
+//! and enqueue bookkeeping, and the settlement steps that touch neither the
+//! future nor its output are methods on the header, so they compile once per
+//! scheduler and lease type. [`AsyncFutureState`] adds the future, its result
+//! sender, and the type-erased table through which header code reaches them.
 
 use std::{
     cell::UnsafeCell,
@@ -9,12 +17,12 @@ use std::{
     task::Waker,
 };
 
-use moirai_core::{error::ExecutorResult, task::TaskResultSender};
+use moirai_core::{error::TaskError, task::TaskResultSender};
 
 use super::{
     lifecycle::AsyncLifecycle,
     phase::ASYNC_IDLE,
-    tasks::{Admission, AsyncTasks, Retention},
+    tasks::{Admit, Retention},
 };
 use crate::{
     metrics::ExecutorMetrics,
@@ -30,15 +38,26 @@ where
     F: Future,
     L: StateLease,
 {
-    pub(super) lifecycle: UnsafeCell<AsyncLifecycle<L>>,
     pub(super) future: UnsafeCell<MaybeUninit<F>>,
     pub(super) result_sender: UnsafeCell<Option<TaskResultSender<F::Output>>>,
+    /// Type-erased table through which the executor's retention cell, poll
+    /// jobs, and header code reach this task; the cell stores this field's
+    /// address.
+    retain_header: RetainHeader,
+    // Must remain last: it owns the scheduler handle, and production lifecycle
+    // leases borrow storage retained by the scheduler, so every lease must
+    // retire before scheduler destruction.
+    pub(super) header: AsyncHeader<S, L>,
+}
+
+/// The part of a task's state that does not depend on its future's type.
+pub(crate) struct AsyncHeader<S, L: StateLease> {
+    pub(super) lifecycle: UnsafeCell<AsyncLifecycle<L>>,
     pub(super) metrics: Arc<ExecutorMetrics>,
     pub(super) state: AtomicU8,
+    /// Whether the future cell still holds the future; beside `state` so the
+    /// two bytes share padding.
     pub(super) future_present: UnsafeCell<bool>,
-    /// Type-erased table through which the executor's retention cell reaches
-    /// this task; the cell stores this field's address.
-    retain_header: RetainHeader,
     /// Link to the retention cell that keeps this task alive between polls;
     /// `None` for detached futures, which only their wakers keep alive.
     pub(super) retention: Option<Retention>,
@@ -80,6 +99,7 @@ where
     F::Output: Send + 'static,
     L: StateLease,
 {
+    #[cfg(test)]
     pub(crate) fn new(
         scheduler: S,
         future: F,
@@ -90,52 +110,46 @@ where
         Self::new_inner(scheduler, future, lifecycle, result_sender, metrics, None)
     }
 
-    /// Create a task retained by the executor until its settlement completes.
+    /// Create a task that the executor retains, once admitted, until its
+    /// settlement completes; `cell` is `None` for a detached task, which only
+    /// its wakers keep alive.
     ///
-    /// The caller publishes the task's cancellation before scheduling it when
-    /// this returns [`Admission::Closing`].
-    ///
-    /// # Errors
-    /// Returns `ShuttingDown` when shutdown already closed admission; the
-    /// unpolled future is dropped and its lifecycle records cancellation.
+    /// Admission ([`AsyncTasks::admit`](super::tasks::AsyncTasks::admit))
+    /// publishes the retention and schedules the first poll through
+    /// [`Self::admission`].
     ///
     /// # Safety
     ///
     /// `cell` is the retention cell returned with `lifecycle` by
     /// `TaskRegistry::register_next_retained_task`, and that registry outlives
     /// the task: `scheduler` keeps it alive, as for the lifecycle lease.
-    pub(crate) unsafe fn new_tracked(
+    pub(crate) unsafe fn with_retention(
         scheduler: S,
         future: F,
         lifecycle: TaskLifecycleToken<L>,
         result_sender: Option<TaskResultSender<F::Output>>,
         metrics: Arc<ExecutorMetrics>,
-        tasks: &AsyncTasks,
-        cell: NonNull<RetainedCell>,
-    ) -> ExecutorResult<(Arc<Self>, Admission)> {
-        let state = Self::new_inner(
+        cell: Option<NonNull<RetainedCell>>,
+    ) -> Arc<Self> {
+        // SAFETY: forwarded from this method's caller contract.
+        let retention = cell.map(|cell| unsafe { Retention::new(cell) });
+        Self::new_inner(
             scheduler,
             future,
             lifecycle,
             result_sender,
             metrics,
-            // SAFETY: forwarded from this method's caller contract.
-            Some(unsafe { Retention::new(cell) }),
-        );
-        let retention = state
-            .retention
-            .as_ref()
-            .expect("a tracked task carries its retention");
-        // SAFETY: `state` is live and embeds this retention, which is
-        // published once, here.
-        let admission = unsafe { retention.publish(tasks, Self::retained_task(&state))? };
-        Ok((state, admission))
+            retention,
+        )
     }
 
-    /// Release executor retention of a task whose first admission failed.
-    pub(crate) fn untrack(&self) {
-        if let Some(retention) = self.retention.as_ref() {
-            retention.release();
+    /// The handles through which
+    /// [`AsyncTasks::admit`](super::tasks::AsyncTasks::admit) admits this
+    /// task; valid while `state` is borrowed.
+    pub(crate) fn admission(state: &Arc<Self>) -> Admit<'_, S, L> {
+        Admit {
+            task: Self::retained_task(state),
+            header: &state.header,
         }
     }
 
@@ -144,10 +158,12 @@ where
         acquire: Self::acquire_retained,
         release: Self::release_retained,
         waker: Self::retained_waker,
+        poll: Self::poll_retained,
+        complete: Self::complete_retained,
     };
 
-    /// The retention handle of `state`: the address of its header field.
-    fn retained_task(state: &Arc<Self>) -> RetainedTask {
+    /// The type-erased handle of `state`: the address of its table field.
+    pub(super) fn retained_task(state: &Arc<Self>) -> RetainedTask {
         // `&raw const` projects the field from the `Arc`'s raw pointer without
         // creating a reference, so the address keeps the provenance of the
         // whole allocation and `task_of` can recover the state from it.
@@ -156,7 +172,7 @@ where
         let header = unsafe { &raw const (*Arc::as_ptr(state)).retain_header };
         // SAFETY: a field of a live allocation is non-null.
         let header = unsafe { NonNull::new_unchecked(header.cast_mut()) };
-        // SAFETY: `header` is this state's header field, with whole-allocation
+        // SAFETY: `header` is this state's table field, with whole-allocation
         // provenance, and `RETAIN_VTABLE` recovers exactly this type from it.
         unsafe { RetainedTask::from_header(header) }
     }
@@ -197,6 +213,23 @@ where
         }
     }
 
+    unsafe fn poll_retained(task: RetainedTask, worker_id: usize) {
+        // SAFETY: the caller transfers the strong reference its poll job
+        // owned; it drops here once the poll returns, as the job's `Arc` did.
+        let state = unsafe { Arc::from_raw(Self::task_of(task)) };
+        state.poll(worker_id);
+    }
+
+    unsafe fn complete_retained(task: RetainedTask, error: TaskError) {
+        // SAFETY: the caller keeps the state live and owns its rejected
+        // `QUEUED` epoch, per `RetainVTable::complete`.
+        let state = unsafe { &*Self::task_of(task) };
+        match error {
+            TaskError::Cancelled => state.complete_cancelled(),
+            error => state.complete_failed(error),
+        }
+    }
+
     fn new_inner(
         scheduler: S,
         future: F,
@@ -206,15 +239,17 @@ where
         retention: Option<Retention>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            lifecycle: UnsafeCell::new(AsyncLifecycle::Registered(lifecycle)),
             future: UnsafeCell::new(MaybeUninit::new(future)),
             result_sender: UnsafeCell::new(result_sender),
-            metrics,
-            state: AtomicU8::new(ASYNC_IDLE),
-            future_present: UnsafeCell::new(true),
             retain_header: Self::RETAIN_VTABLE,
-            retention,
-            scheduler,
+            header: AsyncHeader {
+                lifecycle: UnsafeCell::new(AsyncLifecycle::Registered(lifecycle)),
+                metrics,
+                state: AtomicU8::new(ASYNC_IDLE),
+                future_present: UnsafeCell::new(true),
+                retention,
+                scheduler,
+            },
         })
     }
 }
@@ -228,17 +263,32 @@ where
         // A held retention owns a strong reference, so the last one cannot be
         // dropped before settlement or a failed admission releases it.
         debug_assert!(
-            self.retention
+            self.header
+                .retention
                 .as_mut()
                 .is_none_or(|retention| !retention.is_held()),
             "a retained task is released before its last reference drops"
         );
-        if *self.future_present.get_mut() {
+        // An unsettled lifecycle token retires right after the future and
+        // before the result sender, as when it was the state's first field,
+        // even if the future's destructor unwinds.
+        let header = &mut self.header;
+        let _lifecycle = RetireLifecycle(header.lifecycle.get_mut());
+        if *header.future_present.get_mut() {
             // SAFETY: `Drop` has exclusive access to the state because the last
             // `Arc` reference is being destroyed.
             unsafe {
                 ptr::drop_in_place((*self.future.get()).as_mut_ptr());
             }
         }
+    }
+}
+
+/// Retires a lifecycle token still held when it goes out of scope.
+struct RetireLifecycle<'a, L: StateLease>(&'a mut AsyncLifecycle<L>);
+
+impl<L: StateLease> Drop for RetireLifecycle<'_, L> {
+    fn drop(&mut self) {
+        drop(std::mem::replace(self.0, AsyncLifecycle::Completed));
     }
 }

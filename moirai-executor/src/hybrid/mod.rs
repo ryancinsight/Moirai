@@ -7,7 +7,6 @@
 //! `crate::schedule`.
 
 use std::{
-    panic::{AssertUnwindSafe, catch_unwind},
     ptr::NonNull,
     sync::{
         Arc,
@@ -19,10 +18,10 @@ use moirai_core::{
     Priority,
     error::ExecutorResult,
     executor::ExecutorConfig,
-    task::{TaskHandle, TaskId},
+    task::{TaskHandle, TaskId, TaskResultSender},
 };
 
-use self::result::{TaskEnd, cancel_task_result, send_task_result};
+use self::result::{Spawned, run_spawned};
 use crate::{
     metrics::ExecutorMetrics,
     registry::{
@@ -36,6 +35,8 @@ mod collect;
 pub(crate) mod control;
 pub(crate) mod manager;
 mod result;
+#[cfg(test)]
+mod result_tests;
 #[cfg(test)]
 mod retention_tests;
 pub(crate) mod spawner;
@@ -222,36 +223,70 @@ impl<S: WorkScheduler> HybridExecutor<S> {
         C: WorkClass,
         R: Send + 'static,
     {
-        let (task_id, lifecycle) = self.register_scheduled_task(priority)?;
+        let (lifecycle, handle, result_sender) = self.register_result_task::<R>(priority)?;
+        self.schedule_spawned::<C, R>(
+            priority,
+            locality_hint,
+            lifecycle,
+            Some(result_sender),
+            func,
+        )
+        .map(|()| handle)
+    }
 
-        let (handle, result_sender) = TaskHandle::new_pending(task_id);
+    /// Schedule one job that settles a registered closure through
+    /// [`run_spawned`]: it honors queued-task cancellation, contains panics,
+    /// records lifecycle timing, and publishes the result to `result_sender`
+    /// when one is present.
+    ///
+    /// Settlement is compiled once: the job hands it the closure and sender as
+    /// a [`Spawned`] table, so each closure type compiles only that table and
+    /// the job.
+    pub(super) fn schedule_spawned<C, R>(
+        &self,
+        priority: Priority,
+        locality_hint: Option<usize>,
+        lifecycle: TaskLifecycleToken<SchedulerStateLease>,
+        result_sender: Option<TaskResultSender<R>>,
+        func: impl FnOnce() -> R + Send + 'static,
+    ) -> ExecutorResult<()>
+    where
+        C: WorkClass,
+        R: Send + 'static,
+    {
         let metrics = MetricsRef::new(&self.metrics);
+        // The job captures the lifecycle token, the closure, the sender, and
+        // the metrics in that order, so a job dropped unrun destroys them in
+        // that order.
+        let scheduled =
+            self.scheduler
+                .schedule::<C, _>(priority, locality_hint, move |worker_id| {
+                    run_spawned(
+                        lifecycle,
+                        worker_id,
+                        &mut Spawned::new(func, result_sender),
+                        metrics.get(),
+                    );
+                });
+        if scheduled.is_ok() {
+            self.metrics.record_task_spawned();
+        }
+        scheduled
+    }
 
-        self.scheduler
-            .schedule::<C, _>(priority, locality_hint, move |worker_id| {
-                match lifecycle.start_unless_cancelled(worker_id) {
-                    Ok(running) => {
-                        let result = catch_unwind(AssertUnwindSafe(func));
-                        // The lifecycle receipt carries the execution time and
-                        // notifies waiters only after the result is published.
-                        // A panic, captures' destructors included, publishes
-                        // the task failed together with its completion.
-                        let completion = running.finish(result.is_err());
-                        send_task_result(
-                            TaskEnd::Completed(result),
-                            Some(result_sender),
-                            metrics.get(),
-                            completion,
-                        );
-                    }
-                    Err(lifecycle) => {
-                        cancel_task_result(func, Some(result_sender), metrics.get(), lifecycle);
-                    }
-                }
-            })?;
-
-        self.metrics.record_task_spawned();
-        Ok(handle)
+    /// Register a result-bearing task at `priority` and allocate its pending
+    /// handle; compiled once per output type.
+    fn register_result_task<R>(
+        &self,
+        priority: Priority,
+    ) -> ExecutorResult<(
+        TaskLifecycleToken<SchedulerStateLease>,
+        TaskHandle<R>,
+        TaskResultSender<R>,
+    )> {
+        let (task_id, lifecycle) = self.register_scheduled_task(priority)?;
+        let (handle, result_sender) = TaskHandle::new_pending(task_id);
+        Ok((lifecycle, handle, result_sender))
     }
 
     /// Run indexed work in worker-sized chunks on the unified scheduler.
@@ -415,6 +450,28 @@ impl<S: WorkScheduler> HybridExecutor<S> {
             unsafe { self.task_registry.register_next_retained_task() };
         lifecycle.set_priority(Priority::Normal);
         (TaskId::new(task_id), lifecycle, cell)
+    }
+
+    /// Register an async task at normal priority: retained, with its
+    /// retention cell, or detached, without one.
+    ///
+    /// The lease and cell borrow registry storage on the terms of
+    /// [`Self::register_retained_task`].
+    fn register_async_task(
+        &self,
+        retained: bool,
+    ) -> ExecutorResult<(
+        TaskId,
+        TaskLifecycleToken<SchedulerStateLease>,
+        Option<NonNull<RetainedCell>>,
+    )> {
+        if retained {
+            let (task_id, lifecycle, cell) = self.register_retained_task();
+            Ok((task_id, lifecycle, Some(cell)))
+        } else {
+            let (task_id, lifecycle) = self.register_scheduled_task(Priority::Normal)?;
+            Ok((task_id, lifecycle, None))
+        }
     }
 
     fn refresh_scheduler_metrics(&self) {

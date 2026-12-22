@@ -13,6 +13,9 @@
 //! - **Windows**: `WSAPoll`-based socket readiness polling
 //! - **WebAssembly**: Web APIs with JavaScript interop
 //!
+//! [`event_wait`] is the presentation-free seam a GUI event loop uses to wait
+//! for operating-system input and Moirai wakes together (ADR 0096).
+//!
 //! The Windows PAL can expose a thread-affine WebView2 host for packaged
 //! HTML/CSS/WebAssembly surfaces when the opt-in `webview2` feature is enabled.
 //! Its URI, message and wait bounds are owned by the Rust provider; the
@@ -32,6 +35,7 @@
 pub mod animation_timestamp;
 pub use animation_timestamp::AnimationTimestamp;
 
+pub mod event_wait;
 pub mod fs;
 #[cfg(any(unix, windows))]
 pub mod instance;

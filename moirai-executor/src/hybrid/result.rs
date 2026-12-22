@@ -7,8 +7,11 @@
 //! result. Both channels are attempted before a panic from either reaches the
 //! caller, and caught panic payloads are destroyed only after both settle.
 //!
-//! Only result publication is generic over the output type; notification,
-//! payload disposal, and panic resumption are shared non-generic code.
+//! Only handing a value to its handle is generic over the output type;
+//! settlement, notification, payload disposal, and panic resumption are shared
+//! non-generic code. A scheduled closure reaches settlement through the
+//! [`SpawnedBody`] table, so each closure type compiles only that table's
+//! three small functions and its job.
 
 use std::{
     any::Any,
@@ -27,63 +30,151 @@ use crate::{
 // boundary; the hot completion paths stay monomorphized.
 pub(super) type PanicPayload = Box<dyn Any + Send>;
 
-/// How a scheduled closure ended.
-pub(super) enum TaskEnd<T> {
-    /// The body ran: its value, or the payload of its panic.
-    Completed(std::thread::Result<T>),
-    /// Cancellation was honored before the body ran.
+/// The outcome a scheduled closure publishes to its handle.
+#[derive(Clone, Copy)]
+pub(super) enum Outcome {
+    /// The closure returned; its value is published.
+    Completed,
+    /// The closure, or the destruction of its captures, panicked.
+    Panicked,
+    /// Cancellation was honored before the closure ran.
     Cancelled,
 }
 
-/// Settle a closure that cancellation kept from running.
+/// A scheduled closure and the handle its result publishes to.
 ///
-/// Its captures are destroyed under an unwind guard before the lifecycle
-/// publishes its outcome, so a waiter never observes the task settled while
-/// the captures are still alive. A capture destructor panic reports
-/// `TaskError::Panicked` and the lifecycle records the task failed; either
-/// way it records that the body never ran.
-pub(super) fn cancel_task_result<F, T>(
-    func: F,
-    sender: Option<TaskResultSender<T>>,
-    metrics: &ExecutorMetrics,
-    lifecycle: TaskLifecycleToken<SchedulerStateLease>,
-) {
-    let destruction_panic = catch_unwind(AssertUnwindSafe(move || drop(func))).err();
-    let completion = lifecycle.settle_unstarted(destruction_panic.is_some());
-    let end = match destruction_panic {
-        None => TaskEnd::Cancelled,
-        Some(payload) => TaskEnd::Completed(Err(payload)),
-    };
-    send_task_result(end, sender, metrics, completion);
+/// Settlement ([`run_spawned`]) drives every closure through this table, one
+/// dynamic call to run or discard it and one to publish, so the lifecycle,
+/// metrics, and panic handling compile once for every closure type.
+pub(super) trait SpawnedBody {
+    /// Run the closure and keep its value for publication.
+    fn run(&mut self);
+    /// Destroy the closure without running it.
+    fn discard(&mut self);
+    /// Publish `outcome` to the handle, or destroy a value nobody collects,
+    /// returning a panic raised doing so.
+    fn publish(&mut self, outcome: Outcome) -> Option<PanicPayload>;
 }
 
-/// Record, publish, and notify the end of a scheduled closure.
+/// A closure and the handle its value publishes to.
+pub(super) struct Spawned<F, T> {
+    func: Option<F>,
+    output: SpawnedOutput<T>,
+}
+
+/// A closure's value once it ran, and the sender of its handle.
+///
+/// Publication touches only this half, so it compiles once per output type
+/// rather than once per closure.
+struct SpawnedOutput<T> {
+    value: Option<T>,
+    sender: Option<TaskResultSender<T>>,
+}
+
+impl<F, T> Spawned<F, T> {
+    #[inline]
+    pub(super) const fn new(func: F, sender: Option<TaskResultSender<T>>) -> Self {
+        Self {
+            func: Some(func),
+            output: SpawnedOutput {
+                value: None,
+                sender,
+            },
+        }
+    }
+}
+
+impl<F: FnOnce() -> T, T> SpawnedBody for Spawned<F, T> {
+    #[inline]
+    fn run(&mut self) {
+        if let Some(func) = self.func.take() {
+            self.output.value = Some(func());
+        }
+    }
+
+    fn discard(&mut self) {
+        drop(self.func.take());
+    }
+
+    #[inline]
+    fn publish(&mut self, outcome: Outcome) -> Option<PanicPayload> {
+        self.output.publish(outcome)
+    }
+}
+
+impl<T> SpawnedOutput<T> {
+    #[inline(never)]
+    fn publish(&mut self, outcome: Outcome) -> Option<PanicPayload> {
+        let result = match outcome {
+            // `run` stored the value before settlement reported completion.
+            Outcome::Completed => self.value.take().ok_or(TaskError::Panicked),
+            Outcome::Panicked => Err(TaskError::Panicked),
+            Outcome::Cancelled => Err(TaskError::Cancelled),
+        };
+        send_caught(self.sender.take(), result)
+    }
+}
+
+/// Run a scheduled closure unless cancellation was requested while it was
+/// queued, then record, publish, and notify its end.
+///
+/// A closure that runs has its panic contained; the lifecycle receipt carries
+/// the execution time and notifies waiters only after the result is
+/// published, and a panic, captures' destructors included, publishes the task
+/// failed together with its completion.
+///
+/// A closure that cancellation kept from running has its captures destroyed
+/// under an unwind guard before the lifecycle publishes its outcome, so a
+/// waiter never observes the task settled while the captures are still alive.
+/// A capture destructor panic reports `TaskError::Panicked` and the lifecycle
+/// records the task failed; either way it records that the body never ran.
+pub(super) fn run_spawned(
+    lifecycle: TaskLifecycleToken<SchedulerStateLease>,
+    worker_id: usize,
+    body: &mut dyn SpawnedBody,
+    metrics: &ExecutorMetrics,
+) {
+    match lifecycle.start_unless_cancelled(worker_id) {
+        Ok(running) => {
+            let panic = catch_unwind(AssertUnwindSafe(|| body.run())).err();
+            let completion = running.finish(panic.is_some());
+            let outcome = if panic.is_some() {
+                metrics.record_task_failed();
+                Outcome::Panicked
+            } else {
+                metrics.record_task_completed(completion.duration());
+                Outcome::Completed
+            };
+            settle_spawned(body, outcome, panic, completion);
+        }
+        Err(lifecycle) => {
+            let panic = catch_unwind(AssertUnwindSafe(|| body.discard())).err();
+            let completion = lifecycle.settle_unstarted(panic.is_some());
+            let outcome = if panic.is_some() {
+                metrics.record_task_failed();
+                Outcome::Panicked
+            } else {
+                // Record before publishing so a joiner observes the counter
+                // as soon as the handle resolves.
+                metrics.record_task_cancelled();
+                Outcome::Cancelled
+            };
+            settle_spawned(body, outcome, panic, completion);
+        }
+    }
+}
+
+/// Publish and notify the recorded end of a scheduled closure.
 ///
 /// A panic raised while publishing or notifying resumes only after both
 /// channels have settled and the body's own panic payload has been dropped.
-pub(super) fn send_task_result<T>(
-    end: TaskEnd<T>,
-    sender: Option<TaskResultSender<T>>,
-    metrics: &ExecutorMetrics,
+fn settle_spawned(
+    body: &mut dyn SpawnedBody,
+    outcome: Outcome,
+    panic_payload: Option<PanicPayload>,
     completion: TaskCompletion,
 ) {
-    let (result, panic_payload) = match end {
-        TaskEnd::Completed(Ok(value)) => {
-            metrics.record_task_completed(completion.duration());
-            (Ok(value), None)
-        }
-        TaskEnd::Completed(Err(payload)) => {
-            metrics.record_task_failed();
-            (Err(TaskError::Panicked), Some(payload))
-        }
-        TaskEnd::Cancelled => {
-            // Record before publishing so a joiner observes the counter as
-            // soon as the handle resolves.
-            metrics.record_task_cancelled();
-            (Err(TaskError::Cancelled), None)
-        }
-    };
-    let callback_panic = publish_result(sender, result, Some(completion));
+    let callback_panic = notify_published(body.publish(outcome), Some(completion));
     if let Some(payload) = panic_payload {
         drop_payload(payload);
     }
@@ -100,12 +191,20 @@ pub(super) fn publish_result<T>(
     result: Result<T, TaskError>,
     completion: Option<TaskCompletion>,
 ) -> Option<PanicPayload> {
-    let publication = catch_unwind(AssertUnwindSafe(move || match sender {
+    notify_published(send_caught(sender, result), completion)
+}
+
+/// Hand `result` to its handle, or destroy it when nobody collects it;
+/// return a panic raised doing so.
+fn send_caught<T>(
+    sender: Option<TaskResultSender<T>>,
+    result: Result<T, TaskError>,
+) -> Option<PanicPayload> {
+    catch_unwind(AssertUnwindSafe(move || match sender {
         Some(sender) => sender.send(result),
         None => drop(result),
     }))
-    .err();
-    notify_published(publication, completion)
+    .err()
 }
 
 /// Run the deferred lifecycle notification after the result is published.
