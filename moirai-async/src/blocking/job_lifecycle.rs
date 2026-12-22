@@ -78,7 +78,7 @@ fn finish(operation: Operation) {
 /// A future dropped while it waits for admission takes no slot, and the next
 /// waiter is admitted in its place.
 pub(crate) fn dropped_admission_waiter_returns_no_slot(subject: Subject) {
-    let _exclusive = test_hooks::exclusive();
+    let _exclusive = test_hooks::exclusive(subject.pool());
     let (pool, hooks) = (subject.pool(), subject.pool().hooks());
     let baseline = hooks.progress();
     hooks.set_gate_closed(true);
@@ -113,7 +113,7 @@ pub(crate) fn dropped_admission_waiter_returns_no_slot(subject: Subject) {
 /// A future dropped while its job is queued: the worker skips the job and
 /// releases its slot.
 pub(crate) fn dropped_queued_job_is_skipped(subject: Subject) {
-    let _exclusive = test_hooks::exclusive();
+    let _exclusive = test_hooks::exclusive(subject.pool());
     let (pool, hooks) = (subject.pool(), subject.pool().hooks());
     let baseline = hooks.progress();
     hooks.set_gate_closed(true);
@@ -145,7 +145,7 @@ pub(crate) fn dropped_queued_job_is_skipped(subject: Subject) {
 /// A future dropped while its job runs: the slot stays taken until the job
 /// returns, then comes back.
 pub(crate) fn dropped_running_job_releases_its_slot_on_return(subject: Subject) {
-    let _exclusive = test_hooks::exclusive();
+    let _exclusive = test_hooks::exclusive(subject.pool());
     let (pool, hooks) = (subject.pool(), subject.pool().hooks());
     let baseline = hooks.progress();
     hooks.set_gate_closed(true);
@@ -169,7 +169,7 @@ pub(crate) fn dropped_running_job_releases_its_slot_on_return(subject: Subject) 
 /// Panics in more jobs than there are workers each fail only their own
 /// operation; the pool keeps serving at full size.
 pub(crate) fn panicking_jobs_fail_alone(subject: Subject) {
-    let _exclusive = test_hooks::exclusive();
+    let _exclusive = test_hooks::exclusive(subject.pool());
     let (pool, hooks) = (subject.pool(), subject.pool().hooks());
     let baseline = hooks.progress();
     let panics = pool.workers_bound() + 1;
@@ -203,7 +203,7 @@ impl Wake for PanickingWaker {
 /// A caller's waker that panics when the reply wakes it does not take a
 /// worker down.
 pub(crate) fn panicking_waker_leaves_the_worker_serving(subject: Subject) {
-    let _exclusive = test_hooks::exclusive();
+    let _exclusive = test_hooks::exclusive(subject.pool());
     let hooks = subject.pool().hooks();
     let baseline = hooks.progress();
     let waker = Waker::from(Arc::new(PanickingWaker));

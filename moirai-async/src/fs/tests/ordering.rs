@@ -2,7 +2,6 @@
 //! bytes carried by a dropped read stay in stream order on every path.
 
 use super::blocking::abandon_in_flight;
-use crate::blocking::test_hooks;
 use crate::fs::file::request::test_hooks as stream_hooks;
 use crate::fs::{File, FileOpenOptions, pool};
 use crate::io::{AsyncReadAt, AsyncWrite};
@@ -44,7 +43,6 @@ const ROUNDS: usize = 2_000;
 
 #[test]
 fn positioned_read_waits_for_a_queued_write() {
-    let _exclusive = test_hooks::exclusive();
     let owned = super::TestEntry::create("observe-gated.bin");
     let path = &owned.path;
     let mut file = open_settled(path);
@@ -78,7 +76,6 @@ fn positioned_read_waits_for_a_queued_write() {
 
 #[test]
 fn observers_always_see_queued_writes() {
-    let _exclusive = test_hooks::exclusive();
     let owned = super::TestEntry::create("observe-rounds.bin");
     let path = &owned.path;
     let mut file = block_on(File::open_with_options(
@@ -131,7 +128,6 @@ fn write_behind_failure_surfaces_on_flush() {
 
 #[test]
 fn abandoned_operation_failure_surfaces_on_the_next_call() {
-    let _exclusive = test_hooks::exclusive();
     let owned = super::TestEntry::create("deferred-next.bin");
     let path = &owned.path;
     std::fs::write(path, b"read-only").expect("source write must succeed");
@@ -154,7 +150,6 @@ fn abandoned_operation_failure_surfaces_on_the_next_call() {
 
 #[test]
 fn queued_write_after_a_dropped_read_starts_at_the_undelivered_bytes() {
-    let _exclusive = test_hooks::exclusive();
     let owned = super::TestEntry::create("poll-write-rewind.bin");
     let path = &owned.path;
     std::fs::write(path, b"abcdef").expect("source write must succeed");
@@ -182,7 +177,6 @@ fn queued_write_after_a_dropped_read_starts_at_the_undelivered_bytes() {
 
 #[test]
 fn read_to_end_after_a_dropped_read_starts_with_its_bytes() {
-    let _exclusive = test_hooks::exclusive();
     let owned = super::TestEntry::create("read-to-end-carry.bin");
     let path = &owned.path;
     std::fs::write(path, b"abcdef").expect("source write must succeed");
@@ -204,7 +198,6 @@ fn read_to_end_after_a_dropped_read_starts_with_its_bytes() {
 
 #[test]
 fn dropped_write_all_is_one_job_written_in_full() {
-    let _exclusive = test_hooks::exclusive();
     let owned = super::TestEntry::create("write-all-once.bin");
     let path = &owned.path;
     let mut file = block_on(File::create(&path)).expect("create must succeed");
@@ -232,7 +225,6 @@ fn dropped_write_all_is_one_job_written_in_full() {
 
 #[test]
 fn write_all_lands_in_full_when_single_writes_return_short() {
-    let _exclusive = test_hooks::exclusive();
     let owned = super::TestEntry::create("write-all-short.bin");
     let path = &owned.path;
     let mut file = block_on(File::create(&path)).expect("create must succeed");
@@ -259,7 +251,6 @@ fn write_all_lands_in_full_when_single_writes_return_short() {
 
 #[test]
 fn observer_waits_until_the_write_job_has_finished() {
-    let _exclusive = test_hooks::exclusive();
     let owned = super::TestEntry::create("ticket-timing.bin");
     let path = &owned.path;
     let mut file = open_settled(path);
