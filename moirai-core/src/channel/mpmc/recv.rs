@@ -38,11 +38,7 @@ impl<T: Send> crate::channel::roles::Consumer<T> for MpmcReceiver<T> {
 
 impl<T> Clone for MpmcReceiver<T> {
     fn clone(&self) -> Self {
-        let (mutex, _, _) = &self.channel.state;
-        let mut guard = mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.receiver_count += 1;
+        self.channel.signals().add_receiver();
         Self {
             channel: self.channel.clone(),
         }
@@ -51,18 +47,6 @@ impl<T> Clone for MpmcReceiver<T> {
 
 impl<T> Drop for MpmcReceiver<T> {
     fn drop(&mut self) {
-        let (mutex, not_full, _) = &self.channel.state;
-        let mut guard = mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.receiver_count -= 1;
-        if guard.receiver_count == 0 {
-            guard.closed = true;
-            self.channel
-                .closed
-                .0
-                .store(true, std::sync::atomic::Ordering::Release);
-            not_full.notify_all();
-        }
+        self.channel.signals().release_receiver();
     }
 }

@@ -238,6 +238,67 @@ fn test_unbounded_channel() {
     }
 }
 
+/// The unbounded path keeps its items in the mutex-guarded deque beside the
+/// element-type-free control block: a receive parked on an empty deque wakes
+/// for a send, drains what was queued before the close, and then reports the
+/// close; the path never reports `Full`.
+#[test]
+fn unbounded_recv_parks_for_a_send_and_drains_before_reporting_close() {
+    use std::thread;
+
+    let (tx, rx) = unbounded::<String>();
+    assert!(matches!(rx.try_recv(), Err(ChannelError::Empty)));
+    assert_eq!(Producer::capacity(&tx), None);
+    assert!(!Producer::is_full(&tx));
+
+    let receiver = thread::spawn(move || {
+        let first = rx.recv().unwrap();
+        let second = rx.recv().unwrap();
+        let after_close = rx.recv();
+        (first, second, after_close)
+    });
+
+    // Give the receiver a chance to exhaust its backoff and park; the
+    // assertions hold whether or not it did.
+    thread::sleep(std::time::Duration::from_millis(10));
+    tx.send("one".to_owned()).unwrap();
+    tx.try_send("two".to_owned()).unwrap();
+    drop(tx);
+
+    let (first, second, after_close) = receiver.join().unwrap();
+    assert_eq!(first, "one");
+    assert_eq!(second, "two");
+    assert!(matches!(after_close, Err(ChannelError::Closed)));
+}
+
+/// A receive parked on an empty ring is released by the last sender's drop
+/// and reports the close.
+#[test]
+fn bounded_recv_parked_on_an_empty_ring_observes_the_last_sender_drop() {
+    use std::thread;
+
+    let (tx, rx) = mpmc::<Box<u32>>(2);
+    let tx2 = tx.clone();
+    tx.send(Box::new(7)).unwrap();
+
+    let receiver = thread::spawn(move || {
+        let first = rx.recv().unwrap();
+        (first, rx.recv())
+    });
+
+    thread::sleep(std::time::Duration::from_millis(10));
+    drop(tx);
+    assert!(
+        !tx2.is_closed(),
+        "a remaining sender keeps the channel open"
+    );
+    drop(tx2);
+
+    let (first, after_close) = receiver.join().unwrap();
+    assert_eq!(*first, 7);
+    assert!(matches!(after_close, Err(ChannelError::Closed)));
+}
+
 /// A send into a full ring completes only once a receive frees a slot.
 ///
 /// The old form slept 50 ms in the receiver and asserted the send took at

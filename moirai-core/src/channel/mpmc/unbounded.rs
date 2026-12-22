@@ -8,80 +8,54 @@
 
 use super::channel::MpmcChannel;
 use crate::channel::error::{ChannelError, Result};
-use std::sync::atomic::Ordering;
 
 impl<T: Send> MpmcChannel<T> {
-    /// Send on the unbounded path, waiting on the not-full condvar while the
-    /// channel is at capacity.
+    /// Send on the unbounded path.
+    ///
+    /// The unbounded path has no capacity to wait for — `MpmcChannel::new`
+    /// routes every `Some(capacity)` to the ring — so a send here never
+    /// blocks and never reports `Full`; it fails only on a closed channel.
+    #[inline]
     pub(super) fn send_unbounded(&self, value: T) -> Result<()> {
-        let (mutex, not_full, not_empty) = &self.state;
-        let guard = mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        // A closed channel releases this wait as well; the check below reports
-        // it, so the predicate only has to name the full-queue case.
-        let mut guard = self.wait_while(guard, not_full, &self.sender_waiter_count.0, |state| {
-            !state.closed && state.capacity.is_some_and(|cap| state.queue.len() >= cap)
-        });
-
-        if guard.closed {
-            return Err(ChannelError::Closed);
-        }
-
-        guard.queue.push_back(value);
-        drop(guard);
-
-        if self.receiver_waiter_count.0.load(Ordering::Acquire) > 0 {
-            not_empty.notify_one();
-        }
-        Ok(())
+        self.try_send_unbounded(value)
     }
 
-    /// Send without waiting; `Err(Full)` and `Err(Closed)` as for the ring path.
+    /// Send without waiting; `Err(Closed)` as for the ring path.
+    #[inline(always)]
     pub(super) fn try_send_unbounded(&self, value: T) -> Result<()> {
-        let (mutex, _, not_empty) = &self.state;
-        let mut guard = mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut held = self.lock_queue();
+        debug_assert!(
+            held.control().capacity.is_none(),
+            "a bounded channel uses the ring"
+        );
 
-        if guard.closed {
+        if held.control().closed {
             return Err(ChannelError::Closed);
         }
 
-        if guard.capacity.is_some_and(|cap| guard.queue.len() >= cap) {
-            return Err(ChannelError::Full);
-        }
+        held.queue_mut().push_back(value);
+        drop(held);
 
-        guard.queue.push_back(value);
-        drop(guard);
-
-        if self.receiver_waiter_count.0.load(Ordering::Acquire) > 0 {
-            not_empty.notify_one();
-        }
+        self.signals().notify_receiver_if_parked();
         Ok(())
     }
 
     /// Receive on the unbounded path, waiting on the not-empty condvar while the
     /// queue is empty.
     pub(super) fn recv_unbounded(&self) -> Result<T> {
-        let (mutex, not_full, not_empty) = &self.state;
-        let guard = mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut held = self.lock_queue();
 
         // A close releases this wait as well; the `pop_front` below reports it.
-        let mut guard = self.wait_while(guard, not_empty, &self.receiver_waiter_count.0, |state| {
-            state.queue.is_empty() && !state.closed
-        });
+        // The first check stays inline so a receive that finds an item pays
+        // no call into the shared wait loop.
+        if held.queue().is_empty() && !held.control().closed {
+            held = held.wait_for_item(self.signals());
+        }
 
-        match guard.queue.pop_front() {
+        match held.queue_mut().pop_front() {
             Some(value) => {
-                drop(guard);
-
-                if self.sender_waiter_count.0.load(Ordering::Acquire) > 0 {
-                    not_full.notify_one();
-                }
+                drop(held);
+                self.signals().notify_sender_if_parked();
                 Ok(value)
             }
             _ => Err(ChannelError::Closed),
@@ -91,22 +65,16 @@ impl<T: Send> MpmcChannel<T> {
     /// Receive without waiting; `Err(Empty)` and `Err(Closed)` as for the ring
     /// path.
     pub(super) fn try_recv_unbounded(&self) -> Result<T> {
-        let (mutex, not_full, _) = &self.state;
-        let mut guard = mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut held = self.lock_queue();
 
-        match guard.queue.pop_front() {
+        match held.queue_mut().pop_front() {
             Some(value) => {
-                drop(guard);
-
-                if self.sender_waiter_count.0.load(Ordering::Acquire) > 0 {
-                    not_full.notify_one();
-                }
+                drop(held);
+                self.signals().notify_sender_if_parked();
                 Ok(value)
             }
             _ => {
-                if guard.closed {
+                if held.control().closed {
                     Err(ChannelError::Closed)
                 } else {
                     Err(ChannelError::Empty)
@@ -117,28 +85,18 @@ impl<T: Send> MpmcChannel<T> {
 
     /// Whether the unbounded queue holds nothing.
     pub(super) fn is_empty_unbounded(&self) -> bool {
-        let (mutex, _, _) = &self.state;
-        let guard = mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.queue.is_empty()
+        self.lock_queue().queue().is_empty()
     }
 
-    /// Whether the unbounded queue is at its configured capacity.
+    /// Whether the unbounded queue is at its configured capacity: never, as
+    /// it has none (see [`Self::send_unbounded`]).
+    #[allow(clippy::unused_self, reason = "mirrors the ring-path dispatch")]
     pub(super) fn is_full_unbounded(&self) -> bool {
-        let (mutex, _, _) = &self.state;
-        let guard = mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.capacity.is_some_and(|cap| guard.queue.len() >= cap)
+        false
     }
 
     /// The unbounded channel's configured capacity.
     pub(super) fn capacity_unbounded(&self) -> Option<usize> {
-        let (mutex, _, _) = &self.state;
-        let guard = mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.capacity
+        self.signals().lock().capacity
     }
 }

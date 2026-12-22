@@ -143,7 +143,7 @@ impl Channel {
         // Production must spell this out: `try_push` ends in a plain release
         // store and the counter read is a `SeqCst` *load*, which on x86-64 is
         // an ordinary `mov` and orders nothing against the preceding store.
-        // See `MpmcChannel::send_bounded`.
+        // See `MpmcSignals::wake_receiver_after_push`.
         if store_load_barrier {
             fence(Ordering::SeqCst);
         }
@@ -154,7 +154,8 @@ impl Channel {
         }
     }
 
-    /// `recv_bounded`'s slow path in the shipped order: take the mutex,
+    /// `recv_bounded`'s slow path (`MpmcSignals::park_receiver_round`) in
+    /// the shipped order: take the mutex,
     /// register, re-check the ring, park only if it is still empty.
     fn waiter_registers_first(&self, store_load_barrier: bool) {
         if self.ring.try_pop() {
