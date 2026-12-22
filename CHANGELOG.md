@@ -397,8 +397,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compile only the future state's allocation per future type. Registration,
   retention publication, the shutdown-race cancellation, the first poll's
   admission, and releasing a refused task's retention run once for every
-  future type through the task's type-erased retention table, which gains a
-  `schedule` entry. LLVM lines (release, LTO off) per spawned future type in
+  future type through the task's type-erased retention table. LLVM lines (release, LTO off) per spawned future type in
   `spawn_monomorphization_probe`: 2,244 to 2,038; the probe drops from 66,975
   to 63,765 lines and `book_task_spawning` from 16,832 to 16,526. Spawn
   timings stay within run-to-run noise (median of four alternating runs:
@@ -416,6 +415,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   four alternating runs: `moirai_spawn_async_ready` 15.4 to 11.3 µs,
   `moirai_spawn_async_wake_once` 15.0 to 13.0 µs, 1,000-task
   `async_tasks/moirai_async` 2.26 to 2.06 ms (within run-to-run noise).
+- `moirai-executor` (code size): an async task's state splits into a header
+  that does not depend on the future type (phase word, lifecycle token,
+  metrics, retention, scheduler handle) and the future, its result sender,
+  and its type-erased table. Phase transitions, wake and enqueue bookkeeping,
+  lifecycle consumption, and retention release are header methods compiled
+  once per scheduler; a refused wake settles its task through a new
+  `complete` table entry. Only the poll loop, dropping the future, and
+  publishing its output compile per future. The state stays 104 bytes for a
+  ready `u64` future (an earlier layout of the split grew it to 112 bytes and
+  tripled batched `spawn_async` cost). LLVM lines (release, LTO off) per
+  spawned future type in `spawn_monomorphization_probe`: 1,620 to 1,245; the
+  probe drops from 57,496 to 51,938 lines and `book_task_spawning` from
+  16,109 to 15,841. Best 2,000-task `spawn_async` batch over six alternating
+  runs: 930 to 930 ns per task; `moirai_spawn_async_ready` median 13.7 to
+  13.0 µs.
 
 ### Fixed
 

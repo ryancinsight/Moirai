@@ -18,8 +18,10 @@
 //! retention published concurrently with closing is ordered against the sweep
 //! by a pair of sequentially consistent fences: the registering spawn either
 //! sees the flag closed and cancels its own task, or the sweep sees the
-//! retention and cancels it; both may, and cancellation is idempotent. Every function here is non-generic; the
-//! generic future state supplies only its type-erased table.
+//! retention and cancels it; both may, and cancellation is idempotent. Every
+//! function here compiles once for every future type: admission is generic
+//! only over the scheduler and lease of the task header, and the future state
+//! supplies its type-erased table.
 
 use std::{
     ptr::NonNull,
@@ -29,10 +31,11 @@ use std::{
 
 use moirai_core::error::{ExecutorError, ExecutorResult};
 
+use super::future_state::AsyncHeader;
 use crate::{
     metrics::ExecutorMetrics,
-    registry::{CancelOutcome, RetainedCell, RetainedTask, TaskRegistry},
-    schedule::job::run_caught,
+    registry::{CancelOutcome, RetainedCell, RetainedTask, StateLease, TaskRegistry},
+    schedule::{WorkSubmit, job::run_caught},
 };
 
 #[cfg(test)]
@@ -75,7 +78,7 @@ impl AsyncTasks {
     /// task's cancellation is published before its first admission, exactly
     /// as the sweep would have, so it settles cancelled without being polled.
     /// Admission compiles once for every future type: the task is reached
-    /// only through its type-erased table.
+    /// only through its header and its type-erased table.
     ///
     /// # Errors
     /// Returns `ShuttingDown`, retaining nothing, when admission was already
@@ -86,16 +89,17 @@ impl AsyncTasks {
     ///
     /// # Safety
     ///
-    /// `task` is live, has never been admitted, and is the registry task
+    /// The task is live, has never been admitted, and is the registry task
     /// `id`; `admit` came from its state's `admission`.
-    pub(crate) unsafe fn admit(
+    pub(crate) unsafe fn admit<S: WorkSubmit, L: StateLease>(
         &self,
         registry: &TaskRegistry,
         metrics: &ExecutorMetrics,
         id: u64,
-        admit: Admit<'_>,
+        admit: Admit<'_, S, L>,
     ) -> ExecutorResult<()> {
-        let Admit { task, retention } = admit;
+        let Admit { task, header } = admit;
+        let retention = header.retention.as_ref();
         if let Some(retention) = retention {
             // SAFETY: `task` embeds this retention, which is published once,
             // here, per this method's contract.
@@ -103,8 +107,8 @@ impl AsyncTasks {
                 let _ = registry.request_cancel(id);
             }
         }
-        // SAFETY: the caller keeps `task` live, and it was never scheduled.
-        if let Err(error) = unsafe { task.schedule() } {
+        // SAFETY: the caller keeps `task` live; `header` is its header.
+        if let Err(error) = unsafe { header.schedule(task) } {
             if let Some(retention) = retention {
                 retention.release();
             }
@@ -144,11 +148,11 @@ impl AsyncTasks {
     }
 }
 
-/// A spawned task's type-erased handles for [`AsyncTasks::admit`]: its
-/// retention table and, for a handle-bearing task, its retention link.
-pub(crate) struct Admit<'a> {
+/// A spawned task's handles for [`AsyncTasks::admit`]: its type-erased table
+/// and its header, which holds its retention link.
+pub(crate) struct Admit<'a, S, L: StateLease> {
     pub(super) task: RetainedTask,
-    pub(super) retention: Option<&'a Retention>,
+    pub(super) header: &'a AsyncHeader<S, L>,
 }
 
 /// How a retained task's publication ordered against shutdown.

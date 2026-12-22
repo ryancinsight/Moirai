@@ -75,17 +75,17 @@ unsafe fn never_polled(_: RetainedTask, _: usize) {
     unreachable!("retention tests never poll a task")
 }
 
-/// Retention tests never admit a poll.
-unsafe fn never_scheduled(_: RetainedTask) -> moirai_core::error::ExecutorResult<()> {
-    unreachable!("retention tests never schedule a task")
+/// Retention tests never settle a task through its table.
+unsafe fn never_completed(_: RetainedTask, _: moirai_core::error::TaskError) {
+    unreachable!("retention tests never settle a task")
 }
 
 static OBSERVER: RetainVTable = RetainVTable {
     acquire: acquire_observer,
     release: release_observer,
     waker: observer_waker,
-    schedule: never_scheduled,
     poll: never_polled,
+    complete: never_completed,
 };
 
 fn publish(cell: &RetainedCell, observer: &Arc<Observer>) {

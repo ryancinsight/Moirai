@@ -31,14 +31,17 @@ use std::{
     task::Waker,
 };
 
-use moirai_core::error::ExecutorResult;
+use moirai_core::error::TaskError;
 
 /// Tag bit of a cell word whose waker is being minted.
 const LOCKED: usize = 1;
 
-/// Type-erased operations on a retained task.
+/// Type-erased operations on an async task.
 ///
-/// Each function takes the task's [`RetainedTask`] header pointer.
+/// Each function takes the task's [`RetainedTask`] header pointer. The
+/// retention cell uses the reference-counting entries; queued poll jobs and
+/// the task's own future-independent code use `poll` and `complete`, so that
+/// code compiles once whatever future types the executor runs.
 #[derive(Debug)]
 pub(crate) struct RetainVTable {
     /// Take one new strong reference to the task.
@@ -48,11 +51,14 @@ pub(crate) struct RetainVTable {
     /// Mint a waker that owns one new strong reference to the task.
     /// Runs no user code.
     pub(crate) waker: unsafe fn(RetainedTask) -> Waker,
-    /// Admit the task's first poll; see [`RetainedTask::schedule`].
-    pub(crate) schedule: unsafe fn(RetainedTask) -> ExecutorResult<()>,
     /// Poll the task on `worker_id`, consuming the strong reference that its
     /// queued poll job owned; see [`OwnedTask::poll`].
     pub(crate) poll: unsafe fn(RetainedTask, usize),
+    /// Settle the task with `error` without polling it: `Cancelled` settles
+    /// it cancelled, any other error settles it failed. The caller keeps the
+    /// task live and exclusively owns a `QUEUED` epoch whose poll job the
+    /// scheduler refused.
+    pub(crate) complete: unsafe fn(RetainedTask, TaskError),
 }
 
 /// The header a retained task embeds: its type-erased operation table.
@@ -119,18 +125,14 @@ impl RetainedTask {
         unsafe { (self.vtable().waker)(self) }
     }
 
-    /// Admit the task's first poll, which owns one new strong reference.
-    ///
-    /// # Errors
-    /// Returns the scheduler's admission error; the task is then left as it
-    /// was before the call and the new reference is released.
+    /// Settle the task with `error` without polling it.
     ///
     /// # Safety
     ///
-    /// The task is live and has never been scheduled.
-    pub(crate) unsafe fn schedule(self) -> ExecutorResult<()> {
+    /// As for [`RetainVTable::complete`].
+    pub(crate) unsafe fn complete(self, error: TaskError) {
         // SAFETY: forwarded from the caller.
-        unsafe { (self.vtable().schedule)(self) }
+        unsafe { (self.vtable().complete)(self, error) }
     }
 }
 

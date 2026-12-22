@@ -49,15 +49,27 @@ fn async_public_handle_path_uses_inline_future_state() {
         .find("\n}\n\n// SAFETY: `state` serializes")
         .expect("async future state must retain its safety contract");
     let async_state = &async_state[..async_state_end];
-    let lifecycle_field = async_state
+    let header_start = async_state
+        .find("pub(crate) struct AsyncHeader<S, L: StateLease>")
+        .expect("async task header must remain present");
+    let (future_state, header) = async_state.split_at(header_start);
+    assert!(
+        future_state.contains("    pub(super) header: AsyncHeader<S, L>,\n}\n"),
+        "the header, which owns the scheduler, must remain the last field"
+    );
+    let lifecycle_field = header
         .find("lifecycle: UnsafeCell<AsyncLifecycle<L>>")
         .expect("async lifecycle field must remain present");
-    let scheduler_field = async_state
+    let scheduler_field = header
         .find("scheduler: S,")
         .expect("async scheduler field must remain present");
     assert!(
         lifecycle_field < scheduler_field,
         "async lifecycle must drop before its scheduler-owned storage"
+    );
+    assert!(
+        header.trim_end().ends_with("pub(super) scheduler: S,"),
+        "the scheduler must remain the header's last field"
     );
 }
 
@@ -71,7 +83,7 @@ fn public_handle_metrics_reuse_lifecycle_duration() {
         "settle_spawned(body, outcome, panic, completion);",
         "fn settle_spawned(",
         "metrics.record_task_completed(completion.duration());",
-        "self.metrics.record_task_completed(execution_time);",
+        "self.header.metrics.record_task_completed(execution_time);",
         "TaskCompletion::duration",
     ] {
         assert!(
