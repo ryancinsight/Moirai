@@ -155,13 +155,14 @@ fn verify_local_ntfs(handle: HANDLE) -> io::Result<()> {
 fn unsupported_volume() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        "file link/stream inspection requires a local NTFS volume with both capabilities",
+        "file metadata inspection requires a local NTFS volume with link, stream and EA capabilities",
     )
 }
 
 fn supported_volume(path: &[u16], filesystem: &[u16], flags: u32) -> bool {
-    // FILE_NAMED_STREAMS | FILE_SUPPORTS_HARD_LINKS (Win32 file-system flags).
-    const REQUIRED: u32 = 0x0004_0000 | 0x0040_0000;
+    // Win32 FILE_NAMED_STREAMS, FILE_SUPPORTS_HARD_LINKS and
+    // FILE_SUPPORTS_EXTENDED_ATTRIBUTES.
+    const REQUIRED: u32 = 0x0004_0000 | 0x0040_0000 | 0x0080_0000;
     let prefix = r"\\?\Volume{";
     let prefix_len = prefix.len();
     let Some(volume) = path.get(prefix_len..prefix_len + 36) else {
@@ -282,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn only_local_ntfs_with_both_capabilities_is_admitted() {
+    fn only_local_ntfs_with_all_capabilities_is_admitted() {
         let local: Vec<u16> = r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\file"
             .encode_utf16()
             .collect();
@@ -290,13 +291,14 @@ mod tests {
         let malformed: Vec<u16> = r"\\?\Volume{invalid}\file".encode_utf16().collect();
         let ntfs = [0x4e, 0x54, 0x46, 0x53, 0];
         let refs = [0x52, 0x65, 0x46, 0x53, 0];
-        let capabilities = 0x0044_0000;
+        let capabilities = 0x00c4_0000;
         assert!(supported_volume(&local, &ntfs, capabilities));
         assert!(!supported_volume(&remote, &ntfs, capabilities));
         assert!(!supported_volume(&malformed, &ntfs, capabilities));
         assert!(!supported_volume(&local, &refs, capabilities));
-        assert!(!supported_volume(&local, &ntfs, 0x0040_0000));
-        assert!(!supported_volume(&local, &ntfs, 0x0004_0000));
+        assert!(!supported_volume(&local, &ntfs, 0x00c0_0000));
+        assert!(!supported_volume(&local, &ntfs, 0x0084_0000));
+        assert!(!supported_volume(&local, &ntfs, 0x0044_0000));
         assert!(!supported_volume(&local[..30], &ntfs, capabilities));
     }
 
