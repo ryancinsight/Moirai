@@ -222,7 +222,14 @@ impl Admission {
             }
             drop(permit);
         });
-        match pool.jobs.try_send(job) {
+        #[cfg(test)]
+        pool.hooks.submitted();
+        let submitted = pool.jobs.try_send(job);
+        #[cfg(test)]
+        if submitted.is_err() {
+            pool.hooks.cancel_submission();
+        }
+        match submitted {
             Ok(()) => Ok(Completion {
                 pool: pool.name,
                 receiver,

@@ -30,7 +30,7 @@ const FILE_SYSTEM: Subject = Subject {
 
 #[test]
 fn executor_runs_other_tasks_while_a_file_operation_is_held() {
-    let _exclusive = test_hooks::exclusive();
+    let _exclusive = test_hooks::exclusive(pool());
     let hooks = pool().hooks();
     let baseline = hooks.progress();
     let executor = Arc::new(AsyncExecutor::new().expect("async executor must start"));
@@ -106,7 +106,6 @@ pub(super) fn abandon_in_flight<F: Future>(future: F, started: usize) {
 
 #[test]
 fn dropped_read_delivers_its_bytes_to_the_next_read() {
-    let _exclusive = test_hooks::exclusive();
     let owned = super::TestEntry::create("dropped-read.bin");
     let path = &owned.path;
     std::fs::write(path, b"abcdef").expect("source write must succeed");
@@ -140,7 +139,6 @@ fn dropped_read_delivers_its_bytes_to_the_next_read() {
 
 #[test]
 fn write_and_seek_after_a_dropped_read_start_at_the_undelivered_bytes() {
-    let _exclusive = test_hooks::exclusive();
     let owned = super::TestEntry::create("rewind.bin");
     let path = &owned.path;
     std::fs::write(path, b"abcdef").expect("source write must succeed");
@@ -183,7 +181,6 @@ fn write_and_seek_after_a_dropped_read_start_at_the_undelivered_bytes() {
 
 #[test]
 fn dropped_write_still_lands_in_call_order() {
-    let _exclusive = test_hooks::exclusive();
     let owned = super::TestEntry::create("dropped-write.bin");
     let path = &owned.path;
     let mut file = block_on(File::create(&path)).expect("create must succeed");
@@ -235,7 +232,6 @@ fn poll_based_read_and_write_run_on_the_pool() {
 
 #[test]
 fn write_queued_when_its_file_drops_still_lands() {
-    let _exclusive = test_hooks::exclusive();
     let owned = super::TestEntry::create("queued-write.bin");
     let path = &owned.path;
     let mut file = block_on(File::create(&path)).expect("create must succeed");
