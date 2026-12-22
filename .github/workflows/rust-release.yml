@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/rust-release.yml'
+      - 'scripts/tests/test_rust_release_workflow.py'
   release:
     types: [published]
   push:
@@ -40,6 +41,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.97.0
+      # The contract tests read this workflow and run the pinned Atlas
+      # planner, so they run whenever either changes.
+      - name: Release workflow contract tests
+        run: python3 -m unittest scripts/tests/test_rust_release_workflow.py
       - name: Check registry dependencies and package all release candidates together
         run: |
           cargo package --locked --registry crates-io -p moirai-core -p moirai-pal -p moirai-sync -p moirai-scheduler -p moirai-executor -p moirai-transport -p moirai-async -p moirai-iter -p moirai-metrics -p moirai-gpu -p moirai-parallel

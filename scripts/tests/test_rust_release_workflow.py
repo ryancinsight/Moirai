@@ -31,6 +31,12 @@ def yaml_block(text: str, heading: str, indent: int) -> str:
         if stripped and not stripped.startswith("#") and indentation <= indent:
             end = index
             break
+    # Comments and blank lines just before the next entry introduce that
+    # entry, not this one.
+    while end > start + 1 and (
+        not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")
+    ):
+        end -= 1
     return "\n".join(lines[start:end])
 
 
@@ -135,10 +141,13 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             self.assertEqual(action_revision.returncode, 0, action_revision.stderr)
             self.assertEqual(action_revision.stdout.strip(), action_pin.group(1))
 
+            # The helper loads Atlas's shared modules from `scripts/` beside
+            # the action (`parents[3]` of the helper), as the action download
+            # does, so extract both with their repository layout.
             archived = subprocess.run(
                 [
                     "git", "-C", str(provider), "archive", "FETCH_HEAD",
-                    ".github/actions/crates-pending",
+                    ".github/actions/crates-pending", "scripts",
                 ],
                 cwd=root,
                 capture_output=True,
@@ -148,15 +157,11 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             self.assertEqual(
                 archived.returncode, 0, archived.stderr.decode(errors="replace")
             )
+            checkout = root / "atlas"
             with tarfile.open(fileobj=io.BytesIO(archived.stdout)) as archive:
-                member = archive.getmember(
-                    ".github/actions/crates-pending/crates_pending.py"
-                )
-                source = archive.extractfile(member)
-                if source is None:
-                    self.fail("pinned action archive lacks its executable helper")
-                helper = root / "crates_pending.py"
-                helper.write_bytes(source.read())
+                archive.getmember(".github/actions/crates-pending/crates_pending.py")
+                archive.extractall(checkout, filter="data")
+            helper = checkout / ".github" / "actions" / "crates-pending" / "crates_pending.py"
 
             workspace = root / "empty-workspace"
             workspace.mkdir()
