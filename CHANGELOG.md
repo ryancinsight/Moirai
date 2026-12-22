@@ -63,7 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   converts both ways (`from_rustls`/`into_rustls` and `From`), so existing
   code keeps working and new code need not name `rustls`. The raw
   re-exports (`moirai_tls::rustls`, `ServerName`, the `TlsStream` alias)
-  are unchanged and move behind a `rustls-compat` feature in 0.15.0. No
+  are unchanged and move behind a `rustls-compat` feature in 0.20.0. No
   existing signature changed; every new item has a doctest.
   - `moirai-tls`: `TlsServerName` (DNS names, IP literals and bracketed
     IPv6), `TlsCertificate` and `TlsPrivateKey` (DER or PEM; the key's
@@ -110,7 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     "invalid TLS server name: invalid dns name" (previously
     "invalid dns name").
 - **0.14.5 roadmap step**: constructors, builders and getters for the
-  public config and stats structs, so 0.15.0 can make their fields private
+  public config and stats structs, so 0.16.0 can make their fields private
   and mark them `#[non_exhaustive]` without stranding callers. Fields and
   existing `new()` functions are unchanged; every new builder or constructor
   has a doctest.
@@ -403,6 +403,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tail is cold); unbounded paths unchanged within noise. The unbounded path's
   never-taken capacity wait was dropped (`new` routes every capacity to the
   ring). No public API change.
+- `moirai-utils` (code size): the `oneshot` channel's waker machine
+  (registration, waker clearing, unlock, the lock CAS, the peer-waker take and
+  the value-free sender drop) is a set of free functions over the state word
+  and waker slots, with the half's bit roles as const parameters, instead of
+  `Channel<T>` methods. It is generated once per half rather than once per
+  payload type, and the channel layout is unchanged. A probe instantiating
+  five payload types drops from about 1,290 to about 760 oneshot LLVM lines per
+  type (6,473 to 4,873 in all, release without LTO); paired criterion runs of
+  send/try-recv, register/send/poll, poll-closed/drop-receiver and
+  register/drop-sender (before vs after, six, two, two and two rounds) read
+  40.1 vs 40.6 ns, 71.3 vs 71.7 ns, 62.1 vs 59.8 ns and 58.4 vs 58.0 ns.
+- `moirai-core` (code size): `TaskHandle`'s blocking wait (the spin, the
+  thread registration and the park loop) and its waker registration run
+  through one value-free view of the result cell, so they are generated once
+  instead of once per output type; `join` and `poll` keep one result take
+  each. The completion protocol and its orderings are unchanged: the wait
+  returns on the `Acquire` completion load and the take is the same
+  `READY -> TAKEN` transition. A probe instantiating five output types drops
+  from about 580 to about 465 handle LLVM lines per type, and
+  `book_task_spawning` by 238 lines (release without LTO). Paired
+  criterion runs (before vs after, three rounds) read 39.7 vs 38.0 ns for a
+  ready join, 52.3 vs 49.0 ns for send-then-join, 69.0 vs 64.0 ns for
+  poll/send/poll and 55.0 vs 54.3 ns for poll-then-drop; the
+  `result_handle_diagnostics` direct ready and send-then-join rows read
+  37.7 vs 36.7 ns and 47.3 vs 47.7 ns.
 
 ### Fixed
 
