@@ -1,0 +1,234 @@
+//! Windows file link/stream inspection using a borrowed standard file handle.
+
+use std::fs::File;
+use std::io;
+use std::os::windows::io::AsRawHandle;
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FileStreamInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+};
+
+/// Link and data-stream profile of a regular Windows file.
+///
+/// A successful result includes the unnamed stream; errors are never interpreted
+/// as absence of additional streams.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WindowsFileStreamProfile {
+    /// Number of file names referring to this file.
+    pub hard_link_count: u32,
+    /// Whether a named data stream exists in addition to the unnamed stream.
+    pub has_named_streams: bool,
+}
+
+/// Inspect the link count and data streams of an already-open regular Windows file.
+///
+/// This is a blocking syscall and does not change the file or its cursor. The
+/// stream query is deliberately bounded (1 KiB stack scratch). Unsupported
+/// filesystems, oversized stream metadata, non-regular/reparse files, and
+/// malformed records return an error. A caller doing replacement must enforce
+/// the necessary exclusive filesystem ownership independently.
+///
+/// # Errors
+///
+/// Returns the underlying system I/O error or an invalid/unsupported-data error.
+pub fn windows_file_stream_profile(file: &File) -> io::Result<WindowsFileStreamProfile> {
+    let handle = HANDLE(file.as_raw_handle());
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file owns a valid borrowed HANDLE throughout the call; the
+    // output points to initialized, writable storage of exactly the API type.
+    unsafe { GetFileInformationByHandle(handle, &mut information) }.map_err(io::Error::from)?;
+    if information.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0)
+        != 0
+        || information.nNumberOfLinks == 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "not an ordinary linked file",
+        ));
+    }
+
+    // FILE_STREAM_INFO contains two LARGE_INTEGER fields (8-byte alignment)
+    // and a variable-length name. Parse from bytes, rather than casting records.
+    #[repr(align(8))]
+    struct StreamScratch([u8; 1024]);
+    let mut scratch = StreamScratch([0; 1024]);
+    // SAFETY: handle remains borrowed; scratch has 8-byte alignment and
+    // contains the exact writable byte capacity (1024) passed to Win32.
+    unsafe {
+        GetFileInformationByHandleEx(handle, FileStreamInfo, scratch.0.as_mut_ptr().cast(), 1024)
+    }
+    .map_err(io::Error::from)?;
+
+    Ok(WindowsFileStreamProfile {
+        hard_link_count: information.nNumberOfLinks,
+        has_named_streams: parse_stream_profile(&scratch.0)?,
+    })
+}
+
+fn malformed() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid Windows stream metadata",
+    )
+}
+
+/// FILE_STREAM_INFO: two DWORDs, two LARGE_INTEGERs, then UTF-16 name bytes.
+/// NextEntryOffset is byte-relative and a zero offset terminates the list.
+fn parse_stream_profile(mut records: &[u8]) -> io::Result<bool> {
+    const HEADER: usize = 24;
+    const UNNAMED: &[u8] = b":\0:\0$\0D\0A\0T\0A\0";
+    let mut unnamed = false;
+    let mut named = false;
+    loop {
+        let header = records.get(..HEADER).ok_or_else(malformed)?;
+        let next = u32::from_le_bytes(header[..4].try_into().map_err(|_| malformed())?) as usize;
+        let name_len =
+            u32::from_le_bytes(header[4..8].try_into().map_err(|_| malformed())?) as usize;
+        if name_len == 0 || !name_len.is_multiple_of(2) {
+            return Err(malformed());
+        }
+        let name_end = HEADER.checked_add(name_len).ok_or_else(malformed)?;
+        let name = records.get(HEADER..name_end).ok_or_else(malformed)?;
+        if !name.starts_with(b":\0")
+            || !name.ends_with(b":\0$\0D\0A\0T\0A\0")
+            || name.chunks_exact(2).any(|unit| unit == [0, 0])
+        {
+            return Err(malformed());
+        }
+        if name == UNNAMED {
+            if unnamed {
+                return Err(malformed());
+            }
+            unnamed = true;
+        } else {
+            named = true;
+        }
+        if next == 0 {
+            return if unnamed { Ok(named) } else { Err(malformed()) };
+        }
+        if next < name_end || !next.is_multiple_of(8) {
+            return Err(malformed());
+        }
+        records = records.get(next..).ok_or_else(malformed)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordinary_empty_and_nonempty_files_have_only_default_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.bin");
+        let empty = File::create_new(&path).unwrap();
+        assert_eq!(
+            windows_file_stream_profile(&empty).unwrap(),
+            WindowsFileStreamProfile {
+                hard_link_count: 1,
+                has_named_streams: false
+            }
+        );
+        drop(empty);
+        std::fs::write(&path, b"data").unwrap();
+        let file = File::open(&path).unwrap();
+        assert_eq!(
+            windows_file_stream_profile(&file).unwrap(),
+            WindowsFileStreamProfile {
+                hard_link_count: 1,
+                has_named_streams: false
+            }
+        );
+    }
+
+    #[test]
+    fn alternate_stream_and_hard_link_are_observed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.bin");
+        std::fs::write(&path, b"default").unwrap();
+        let mut stream = path.as_os_str().to_os_string();
+        stream.push(":test-meta");
+        std::fs::write(&stream, b"metadata").unwrap();
+        assert_eq!(
+            windows_file_stream_profile(&File::open(&path).unwrap()).unwrap(),
+            WindowsFileStreamProfile {
+                hard_link_count: 1,
+                has_named_streams: true
+            }
+        );
+        let alias = dir.path().join("alias.bin");
+        std::fs::hard_link(&path, &alias).unwrap();
+
+        let file = File::open(&path).unwrap();
+        assert_eq!(
+            windows_file_stream_profile(&file).unwrap(),
+            WindowsFileStreamProfile {
+                hard_link_count: 2,
+                has_named_streams: true
+            }
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"default");
+        assert_eq!(std::fs::read(&stream).unwrap(), b"metadata");
+    }
+
+    #[test]
+    fn hard_link_without_named_stream_reports_two_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.bin");
+        let alias = dir.path().join("alias.bin");
+        std::fs::write(&path, b"default").unwrap();
+        std::fs::hard_link(&path, &alias).unwrap();
+        assert_eq!(
+            windows_file_stream_profile(&File::open(&path).unwrap()).unwrap(),
+            WindowsFileStreamProfile {
+                hard_link_count: 2,
+                has_named_streams: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_directory_is_rejected() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        let dir = tempfile::tempdir().unwrap();
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(dir.path())
+            .unwrap();
+        assert!(windows_file_stream_profile(&handle).is_err());
+    }
+
+    #[test]
+    fn oversized_stream_metadata_never_reports_absence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.bin");
+        std::fs::write(&path, b"default").unwrap();
+        for index in 0..80 {
+            let mut stream = path.as_os_str().to_os_string();
+            stream.push(format!(":synthetic-stream-{index:03}"));
+            std::fs::write(&stream, b"x").unwrap();
+        }
+        let file = File::open(&path).unwrap();
+        assert!(windows_file_stream_profile(&file).is_err());
+    }
+
+    #[test]
+    fn malformed_stream_records_fail_closed() {
+        let mut record = [0u8; 64];
+        assert!(parse_stream_profile(&record).is_err());
+        record[4..8].copy_from_slice(&14u32.to_le_bytes());
+        record[24..38].copy_from_slice(b":\0:\0$\0D\0A\0T\0A\0");
+        assert!(!parse_stream_profile(&record).unwrap());
+        record[..4].copy_from_slice(&2u32.to_le_bytes());
+        assert!(parse_stream_profile(&record).is_err());
+        record[..4].fill(0);
+        record[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse_stream_profile(&record).is_err());
+        record[4..8].copy_from_slice(&14u32.to_le_bytes());
+        record[24] = b'x';
+        assert!(parse_stream_profile(&record).is_err());
+    }
+}
