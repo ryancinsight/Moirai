@@ -54,8 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `moirai-runtime`: re-exports `TaskManager`, `TaskStatus` and `TaskStats`
-  from `moirai-core`. `Moirai` implements `TaskManager`, so
+- `moirai-runtime`: re-exports `TaskStatus` and `TaskStats` from
+  `moirai-core`, and `TaskManager` (already in `moirai::prelude`) at the crate
+  root. `Moirai` implements `TaskManager`, so
   `runtime.task_status(id)` and the status it returns can be named without a
   direct `moirai-core` dependency.
 - **0.14.12 roadmap step (#848 step 1)**: `moirai_pal::event_wait`, the

@@ -301,6 +301,7 @@ mod tests {
         public: bool,
     ) -> Vec<u8> {
         fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+            assert!(body.len() <= 0xff, "test DER bodies stay under 256 bytes");
             let mut out = vec![tag];
             if body.len() < 0x80 {
                 out.push(body.len() as u8);
@@ -366,6 +367,23 @@ mod tests {
             &point,
             &public_key_to_spki(&alg_id::ECDSA_P384, &point),
         );
+    }
+
+    /// A SEC1 key whose embedded public key belongs to another scalar is
+    /// rejected rather than loaded with a public key it does not match.
+    #[test]
+    fn sec1_key_with_foreign_public_key_is_rejected() {
+        let secret = p256::SecretKey::from_slice(&[9; 32]).expect("valid scalar");
+        let other = p256::SecretKey::from_slice(&[10; 32]).expect("valid scalar");
+        let foreign = other.public_key().to_sec1_bytes();
+        let der = PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(sec1_der(
+            &secret.to_bytes(),
+            P256_OID,
+            &foreign,
+            true,
+            true,
+        )));
+        assert!(any_supported_type(&der).is_err());
     }
 
     /// The PKCS#8 and PKCS#1 forms of one RSA key report rustls's own
