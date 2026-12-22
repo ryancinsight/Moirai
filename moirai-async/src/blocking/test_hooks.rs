@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use super::BlockingPool;
+
 /// Upper wait for a pool stage to be reached. Every job the tests gate
 /// finishes in microseconds once released; the bound only catches a hang.
 pub(crate) const STAGE_LIMIT: Duration = Duration::from_secs(10);
@@ -29,6 +31,7 @@ struct HookState {
     live: usize,
     started: usize,
     disposed: usize,
+    submitted: usize,
 }
 
 impl HookState {
@@ -67,6 +70,7 @@ impl Hooks {
                 live: 0,
                 started: 0,
                 disposed: 0,
+                submitted: 0,
             }),
             changed: Condvar::new(),
             peak: AtomicUsize::new(0),
@@ -102,6 +106,34 @@ impl Hooks {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         Running(self)
+    }
+
+    /// Count submissions before a worker can observe the job.
+    pub(super) fn submitted(&self) {
+        self.state().submitted += 1;
+    }
+
+    /// A failed channel send did not publish the counted job.
+    pub(super) fn cancel_submission(&self) {
+        self.state().submitted -= 1;
+        self.changed.notify_all();
+    }
+
+    fn wait_idle(&self, limit: Duration) -> (usize, Progress) {
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(self.state(), limit, |state| {
+                state.submitted != state.disposed
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        (state.submitted, state.progress())
+    }
+
+    fn clear_injections(&self) {
+        let mut state = self.state();
+        state.closed = false;
+        state.panics = 0;
+        self.changed.notify_all();
     }
 
     /// Record that a worker finished with a job and released its slot.
@@ -148,9 +180,75 @@ impl Hooks {
     }
 }
 
-/// Serialize tests that close a gate or read a pool's counters. Under
-/// `cargo test` they share one process, and therefore every pool.
-pub(crate) fn exclusive() -> MutexGuard<'static, ()> {
+/// Exclusive use of a process-wide pool in tests, including ordinary jobs
+/// that affect another test's gates and counters.
+pub(crate) struct PoolScope {
+    pool: &'static BlockingPool,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl PoolScope {
+    /// A completion replies before retiring the worker's admission and
+    /// counter. Do not carry those tails into the next test's baseline.
+    pub(crate) fn settle(&self) {
+        let (submitted, progress) = self.pool.hooks().wait_idle(STAGE_LIMIT);
+        let (free, total) = (self.pool.free_admissions(), self.pool.admissions());
+        if !std::thread::panicking() {
+            assert!(
+                submitted == progress.disposed && progress.live == 0 && free == total,
+                "test left shared-pool work: submitted={submitted}, disposed={}, live={}, slots={free}/{total}",
+                progress.disposed,
+                progress.live,
+            );
+        }
+    }
+}
+
+impl Drop for PoolScope {
+    fn drop(&mut self) {
+        // Release test-only gates even when an assertion unwinds. Never
+        // panic a second time on that unwind.
+        self.pool.hooks().clear_injections();
+        self.settle();
+    }
+}
+
+/// Serialize every test that uses a process-wide pool and its hook state.
+pub(crate) fn exclusive(pool: &'static BlockingPool) -> PoolScope {
     static EXCLUSIVE: Mutex<()> = Mutex::new(());
-    EXCLUSIVE.lock().unwrap_or_else(PoisonError::into_inner)
+    let scope = PoolScope {
+        pool,
+        _lock: EXCLUSIVE.lock().unwrap_or_else(PoisonError::into_inner),
+    };
+    scope.settle();
+    scope
+}
+
+#[test]
+fn idle_accounting_includes_skipped_jobs_and_reply_retirement_tails() {
+    let hooks = Hooks::new();
+    assert_eq!(hooks.wait_idle(Duration::ZERO), (0, hooks.progress()));
+
+    hooks.submitted();
+    let running = hooks.enter();
+    drop(running);
+    // The job finished running; it may have sent its reply already, but
+    // the worker has not disposed of it (released its admission slot).
+    let (submitted, progress) = hooks.wait_idle(Duration::ZERO);
+    assert_eq!((submitted, progress.live, progress.disposed), (1, 0, 0));
+    hooks.disposed();
+    assert_eq!(hooks.wait_idle(Duration::ZERO), (1, hooks.progress()));
+    assert_eq!(hooks.progress().disposed, 1);
+
+    hooks.submitted();
+    // A queued job that was abandoned skips enter, but must still retire.
+    let (submitted, progress) = hooks.wait_idle(Duration::ZERO);
+    assert_eq!((submitted, progress.started, progress.disposed), (2, 1, 1));
+    hooks.disposed();
+    assert_eq!(hooks.progress().disposed, 2);
+
+    hooks.submitted();
+    hooks.cancel_submission();
+    assert_eq!(hooks.wait_idle(Duration::ZERO), (2, hooks.progress()));
+    assert_eq!(hooks.progress().disposed, 2);
 }

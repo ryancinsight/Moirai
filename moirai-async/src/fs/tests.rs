@@ -2,6 +2,7 @@ use super::*;
 
 mod blocking;
 mod ordering;
+use crate::blocking::test_hooks::{self, PoolScope};
 use crate::io::{AsyncLength, AsyncReadAt};
 use std::io::SeekFrom;
 use std::path::PathBuf;
@@ -25,22 +26,35 @@ fn test_path(name: &str) -> PathBuf {
     path
 }
 
-/// RAII owner for a `test_path` entry: the file or tree is removed when the
-/// guard drops, so a test that fails or panics mid-body cannot leak it.
+/// RAII owner for a test file/tree and its exclusive shared-pool scope.
+/// Every operation test uses this fixture, including those that do not
+/// directly inspect hooks, so their jobs cannot corrupt another baseline.
 struct TestEntry {
     path: PathBuf,
+    scope: PoolScope,
 }
 
 impl TestEntry {
     fn create(name: &str) -> Self {
+        let scope = test_hooks::exclusive(pool());
         Self {
             path: test_path(name),
+            scope,
         }
     }
 }
 
 impl Drop for TestEntry {
     fn drop(&mut self) {
+        // Stream-request hooks are global too; release an injected hold even
+        // if the test unwinds before its usual reset.
+        file::request::test_hooks::set_hold_after_run(false);
+        file::request::test_hooks::cap_single_writes(0);
+        if std::thread::panicking() {
+            pool().hooks().set_gate_closed(false);
+            pool().hooks().inject_panics(0);
+        }
+        self.scope.settle();
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_dir_all(&self.path);
     }
