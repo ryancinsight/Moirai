@@ -35,6 +35,15 @@ pub trait FusableChannel<T>: Send + Sync {
     fn pending_len(&self) -> usize {
         0
     }
+
+    /// Try to receive a single item without going through a `Vec` batch.
+    ///
+    /// Implementors with a non-allocating `try_recv` can override this so
+    /// [`MergeStrategy::FairMerge`] and [`MergeStrategy::Priority`] avoid
+    /// allocating a 1-element `Vec` on every poll.
+    fn recv_one(&self) -> Option<T> {
+        self.recv_batch(1).into_iter().next()
+    }
 }
 
 impl<T, I, C> ChannelFusedIter<T, I, C>
@@ -212,15 +221,15 @@ pub struct ChannelMerger<T, C> {
 /// Merge strategy used by a channel merger.
 #[derive(Debug, Clone, Copy)]
 pub enum MergeStrategy {
-    /// Fair round-robin merging (`recv_batch(1)`).
+    /// Fair round-robin merging (`recv_one()`).
     FairMerge,
-    /// Always poll from index 0 (`recv_batch(1)`) so lower indices preempt immediately.
+    /// Always poll from index 0 (`recv_one()`) so lower indices preempt immediately.
     Priority,
     /// Rotating batch merging (`recv_batch(64)`) starting from the next channel index.
     FirstAvailable,
 }
 
-fn backoff_step(attempts: &mut u32) {
+pub(crate) fn backoff_step(attempts: &mut u32) {
     let n = *attempts;
     *attempts = n.saturating_add(1);
     if n < 16 {
@@ -259,16 +268,20 @@ where
             return None;
         }
         match self.strategy {
-            MergeStrategy::FairMerge | MergeStrategy::FirstAvailable => {
-                let batch = if matches!(self.strategy, MergeStrategy::FairMerge) {
-                    1
-                } else {
-                    64
-                };
+            MergeStrategy::FairMerge => {
                 for _ in 0..n {
                     let idx = self.next_channel % n;
                     self.next_channel = (idx + 1) % n;
-                    let items = self.channels[idx].recv_batch(batch);
+                    if let Some(item) = self.channels[idx].recv_one() {
+                        return Some(item);
+                    }
+                }
+            }
+            MergeStrategy::FirstAvailable => {
+                for _ in 0..n {
+                    let idx = self.next_channel % n;
+                    self.next_channel = (idx + 1) % n;
+                    let items = self.channels[idx].recv_batch(64);
                     if !items.is_empty() {
                         self.buffer.extend(items);
                         return self.buffer.pop_front();
@@ -277,10 +290,8 @@ where
             }
             MergeStrategy::Priority => {
                 for channel in &self.channels {
-                    let items = channel.recv_batch(1);
-                    if !items.is_empty() {
-                        self.buffer.extend(items);
-                        return self.buffer.pop_front();
+                    if let Some(item) = channel.recv_one() {
+                        return Some(item);
                     }
                 }
             }

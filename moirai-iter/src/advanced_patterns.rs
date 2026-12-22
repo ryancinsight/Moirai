@@ -12,19 +12,8 @@ use moirai_utils::CACHE_LINE_SIZE;
 
 use moirai_core::channel::{ChannelConfig, ChannelError, UnifiedReceiver, UnifiedSender};
 
-use std::{iter::FusedIterator, marker::PhantomData, time::Duration};
-
-fn backoff_step(attempts: &mut u32) {
-    let n = *attempts;
-    *attempts = n.saturating_add(1);
-    if n < 16 {
-        std::hint::spin_loop();
-    } else if n < 32 {
-        std::thread::yield_now();
-    } else {
-        std::thread::sleep(Duration::from_micros(50));
-    }
-}
+use crate::channel_fusion::backoff_step;
+use std::{iter::FusedIterator, marker::PhantomData};
 
 /// Zero-copy iterator that operates directly on channel streams
 pub struct StreamingIterator<T> {
