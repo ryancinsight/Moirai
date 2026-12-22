@@ -53,9 +53,37 @@ where
     Init: Fn() -> S + Send + Sync,
     F: Fn(&mut S, &mut [T]) + Send + Sync,
 {
+    try_for_each_chunk_mut_enumerated_with_state::<P, T, S, Init, _>(
+        data,
+        chunk_size,
+        init,
+        |state, _chunk_index, chunk| f(state, chunk),
+    )
+}
+
+/// The fallible form of [`for_each_chunk_mut_enumerated_with_state`].
+///
+/// # Errors
+///
+/// Returns [`ExecutorError::SpawnFailed`] when a closure panicked while the
+/// policy ran it in parallel, or another executor error raised after work
+/// may have started. Argument checks still panic, as in the plain form.
+pub fn try_for_each_chunk_mut_enumerated_with_state<P, T, S, Init, F>(
+    data: &mut [T],
+    chunk_size: usize,
+    init: Init,
+    f: F,
+) -> ExecutorResult<()>
+where
+    P: ExecutionPolicy,
+    T: Send,
+    S: Send,
+    Init: Fn() -> S + Send + Sync,
+    F: Fn(&mut S, usize, &mut [T]) + Send + Sync,
+{
     assert!(
         chunk_size > 0,
-        "moirai global executor: for_each_chunk_mut_with_state: chunk_size must be greater than zero"
+        "moirai global executor: for_each_chunk_mut_enumerated_with_state: chunk_size must be greater than zero"
     );
     let n = data.len();
     if n == 0 {
@@ -64,8 +92,8 @@ where
     let num_chunks = n.div_ceil(chunk_size);
     if !P::parallelize_chunks(n, num_chunks) || num_chunks <= 1 {
         let mut state = init();
-        for chunk in data.chunks_mut(chunk_size) {
-            f(&mut state, chunk);
+        for (chunk_index, chunk) in data.chunks_mut(chunk_size).enumerate() {
+            f(&mut state, chunk_index, chunk);
         }
         return Ok(());
     }
@@ -89,7 +117,7 @@ where
             // `0..num_chunks`, so each chunk index is visited by exactly one
             // worker and distinct indices name disjoint element ranges.
             let chunk = unsafe { partitions.get_unchecked_chunk(chunk_index) }.into_mut_slice();
-            f(&mut state, chunk);
+            f(&mut state, chunk_index, chunk);
         }
     })
 }

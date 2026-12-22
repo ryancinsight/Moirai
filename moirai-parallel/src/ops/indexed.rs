@@ -172,6 +172,52 @@ where
     indexed(len, f)
 }
 
+/// Apply `f(state, index)` to every index in `0..len`, creating one reusable
+/// state value per worker shard, scheduled by policy `P`.
+///
+/// The fallible form of [`for_each_index_with_state`](super::for_each_index_with_state).
+///
+/// # Errors
+///
+/// As [`try_for_each_with`].
+pub fn try_for_each_index_with_state<P, S, Init, F>(
+    len: usize,
+    init: Init,
+    f: F,
+) -> ExecutorResult<()>
+where
+    P: ExecutionPolicy,
+    S: Send,
+    Init: Fn() -> S + Send + Sync,
+    F: Fn(&mut S, usize) + Send + Sync,
+{
+    if len == 0 {
+        return Ok(());
+    }
+    if !P::parallelize(len) {
+        let mut state = init();
+        for i in 0..len {
+            f(&mut state, i);
+        }
+        return Ok(());
+    }
+    let workers = moirai_core::executor::logical_parallelism().min(len).max(1);
+    let chunk = len.div_ceil(workers);
+    let init_ref = &init;
+    let f_ref = &f;
+    indexed(workers, move |worker| {
+        let start = worker * chunk;
+        if start >= len {
+            return;
+        }
+        let end = (start + chunk).min(len);
+        let mut state = init_ref();
+        for i in start..end {
+            f_ref(&mut state, i);
+        }
+    })
+}
+
 /// Map-reduce over `data`, scheduled by policy `P`.
 ///
 /// The fallible form of [`map_reduce_with`](super::map_reduce_with). `reduce`

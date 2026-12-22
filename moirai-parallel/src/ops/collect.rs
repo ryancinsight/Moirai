@@ -85,6 +85,61 @@ where
     map_collect(len, chunk_size, |_, range| range.map(&map))
 }
 
+/// Map over `0..len` with one reusable state value per worker chunk, collecting
+/// results in index order under policy `P`.
+///
+/// # Panics
+///
+/// Panics if `init` or `map` panicked; [`try_map_collect_index_with_state`]
+/// reports that as an error.
+pub fn map_collect_index_with_state<P, S, R, Init, Map>(len: usize, init: Init, map: Map) -> Vec<R>
+where
+    P: ExecutionPolicy,
+    S: Send,
+    R: Send,
+    Init: Fn() -> S + Send + Sync,
+    Map: Fn(&mut S, usize) -> R + Send + Sync,
+{
+    completed(
+        try_map_collect_index_with_state::<P, _, _, _, _>(len, init, map),
+        "moirai global executor: map_collect_index_with_state",
+    )
+}
+
+/// The fallible form of [`map_collect_index_with_state`].
+///
+/// # Errors
+///
+/// As [`try_map_collect_with`].
+pub fn try_map_collect_index_with_state<P, S, R, Init, Map>(
+    len: usize,
+    init: Init,
+    map: Map,
+) -> ExecutorResult<Vec<R>>
+where
+    P: ExecutionPolicy,
+    S: Send,
+    R: Send,
+    Init: Fn() -> S + Send + Sync,
+    Map: Fn(&mut S, usize) -> R + Send + Sync,
+{
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    if !P::parallelize(len) {
+        let mut state = init();
+        return Ok((0..len).map(|i| map(&mut state, i)).collect());
+    }
+    let chunk_size = NonZeroUsize::new(worker_chunk_size(len))
+        .expect("invariant: each worker chunk holds at least one element");
+    let init = &init;
+    let map = &map;
+    map_collect(len, chunk_size, |_, range| {
+        let mut state = init();
+        range.map(move |i| map(&mut state, i))
+    })
+}
+
 /// Map each element in place with `f(index, &mut element)`, collecting the
 /// returned values in order under policy `P`.
 ///
