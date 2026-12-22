@@ -39,21 +39,25 @@ mod shards;
 mod unit_tasks;
 pub use chunks::{
     ChunkBuffersError, TryChunkBuffersError, for_each_chunk_buffers_mut_enumerated_with,
-    for_each_chunk_mut_enumerated_with, for_each_chunk_mut_with, for_each_chunk_mut_with_state,
+    for_each_chunk_mut_enumerated_with, for_each_chunk_mut_enumerated_with_state,
+    for_each_chunk_mut_with, for_each_chunk_mut_with_state,
     for_each_chunk_pair_mut_enumerated_with, for_each_chunk_quad_mut_enumerated_with,
     for_each_chunk_triple_mut_enumerated_with, try_for_each_chunk_buffers_mut_enumerated_with,
-    try_for_each_chunk_mut_enumerated_with, try_for_each_chunk_mut_with,
-    try_for_each_chunk_mut_with_state, try_for_each_chunk_pair_mut_enumerated_with,
-    try_for_each_chunk_quad_mut_enumerated_with, try_for_each_chunk_triple_mut_enumerated_with,
+    try_for_each_chunk_mut_enumerated_with, try_for_each_chunk_mut_enumerated_with_state,
+    try_for_each_chunk_mut_with, try_for_each_chunk_mut_with_state,
+    try_for_each_chunk_pair_mut_enumerated_with, try_for_each_chunk_quad_mut_enumerated_with,
+    try_for_each_chunk_triple_mut_enumerated_with,
 };
 pub use collect::{
-    map_collect_index_with, map_collect_mut_with, map_collect_with, try_map_collect_index_with,
-    try_map_collect_mut_with, try_map_collect_with,
+    map_collect_index_with, map_collect_index_with_state, map_collect_mut_with, map_collect_with,
+    try_map_collect_index_with, try_map_collect_index_with_state, try_map_collect_mut_with,
+    try_map_collect_with,
 };
 use dispatch::completed;
 pub use indexed::{
     try_enumerate_mut_with, try_enumerate_with, try_fold_reduce_with, try_for_each_index_with,
-    try_for_each_mut_with, try_for_each_with, try_map_reduce_with, try_reduce_index_with,
+    try_for_each_index_with_state, try_for_each_mut_with, try_for_each_with, try_map_reduce_with,
+    try_reduce_index_with,
 };
 pub use scope::{Scope, scope, try_scope};
 pub use unit_tasks::{
@@ -339,6 +343,26 @@ where
     completed(
         try_for_each_index_with::<P, _>(len, f),
         "moirai global executor: for_each_index_with",
+    );
+}
+
+/// Apply `f(state, index)` to every index in `0..len` in parallel, creating one
+/// reusable state value per worker shard, scheduled by policy `P`.
+///
+/// # Panics
+///
+/// Panics if `init` or `f` panicked; [`try_for_each_index_with_state`] reports
+/// that as an error.
+pub fn for_each_index_with_state<P, S, Init, F>(len: usize, init: Init, f: F)
+where
+    P: ExecutionPolicy,
+    S: Send,
+    Init: Fn() -> S + Send + Sync,
+    F: Fn(&mut S, usize) + Send + Sync,
+{
+    completed(
+        try_for_each_index_with_state::<P, _, _, _>(len, init, f),
+        "moirai global executor: for_each_index_with_state",
     );
 }
 

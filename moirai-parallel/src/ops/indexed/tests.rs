@@ -5,10 +5,10 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::{
-    Parallel, try_enumerate_mut_with, try_enumerate_with, try_fold_reduce_with,
-    try_for_each_index_with, try_for_each_mut_with, try_for_each_with, try_map_collect_index_with,
-    try_map_collect_mut_with, try_map_collect_with, try_map_reduce_with, try_reduce_index_with,
-    try_scope,
+    Parallel, Sequential, for_each_index_with_state, try_enumerate_mut_with, try_enumerate_with,
+    try_fold_reduce_with, try_for_each_index_with, try_for_each_index_with_state,
+    try_for_each_mut_with, try_for_each_with, try_map_collect_index_with, try_map_collect_mut_with,
+    try_map_collect_with, try_map_reduce_with, try_reduce_index_with, try_scope,
 };
 
 const LEN: usize = 10_007;
@@ -376,4 +376,51 @@ fn unit_task_and_partition_operators_report_a_scheduled_panic() {
         .map(|values| values.len()),
         panicked.map(|()| 0)
     );
+}
+
+#[test]
+fn for_each_index_with_state_visits_every_index_and_reuses_state() {
+    let seq_inits = AtomicUsize::new(0);
+    let seq_sum = AtomicU64::new(0);
+    for_each_index_with_state::<Sequential, _, _, _>(
+        16,
+        || {
+            seq_inits.fetch_add(1, Ordering::Relaxed);
+            1_u64
+        },
+        |acc, i| {
+            seq_sum.fetch_add(i as u64 + *acc, Ordering::Relaxed);
+            *acc = 1;
+        },
+    );
+    assert_eq!(seq_inits.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        seq_sum.load(Ordering::Relaxed),
+        (0..16).map(|i| i + 1).sum::<u64>()
+    );
+
+    let visits: Vec<AtomicUsize> = (0..LEN).map(|_| AtomicUsize::new(0)).collect();
+    let par_inits = AtomicUsize::new(0);
+    try_for_each_index_with_state::<Parallel, _, _, _>(
+        LEN,
+        || {
+            par_inits.fetch_add(1, Ordering::Relaxed);
+            0_usize
+        },
+        |seen, i| {
+            *seen += 1;
+            visits[i].fetch_add(1, Ordering::Relaxed);
+        },
+    )
+    .expect("healthy executor");
+    assert!(par_inits.load(Ordering::Relaxed) >= 1);
+    assert!(visits.iter().all(|v| v.load(Ordering::Relaxed) == 1));
+
+    let empty_inits = AtomicUsize::new(0);
+    for_each_index_with_state::<Parallel, _, _, _>(
+        0,
+        || empty_inits.fetch_add(1, Ordering::Relaxed),
+        |_, _| panic!("empty input must not invoke closure"),
+    );
+    assert_eq!(empty_inits.load(Ordering::Relaxed), 0);
 }

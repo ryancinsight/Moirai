@@ -339,3 +339,50 @@ fn fork_join_latency_distribution() {
         }
     }
 }
+
+#[test]
+fn enumerated_chunk_mut_with_state_reuses_worker_state_and_passes_indices() {
+    let mut seq = [0_usize; 7];
+    let seq_inits = AtomicUsize::new(0);
+    for_each_chunk_mut_enumerated_with_state::<Sequential, _, _, _, _>(
+        &mut seq,
+        3,
+        || seq_inits.fetch_add(1, Ordering::Relaxed) + 10,
+        |state, chunk_index, chunk| chunk.fill(*state + chunk_index),
+    );
+    assert_eq!(seq_inits.load(Ordering::Relaxed), 1);
+    assert_eq!(seq, [10, 10, 10, 11, 11, 11, 12]);
+
+    let mut par = [0_usize; 19];
+    let par_inits = AtomicUsize::new(0);
+    for_each_chunk_mut_enumerated_with_state::<Parallel, _, _, _, _>(
+        &mut par,
+        3,
+        || {
+            par_inits.fetch_add(1, Ordering::Relaxed);
+            0_usize
+        },
+        |uses, chunk_index, chunk| {
+            *uses += 1;
+            for v in chunk {
+                *v = chunk_index + 1;
+            }
+        },
+    );
+    assert!(par_inits.load(Ordering::Relaxed) >= 1);
+    assert!(par_inits.load(Ordering::Relaxed) <= 7);
+    assert_eq!(
+        par,
+        [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7]
+    );
+
+    let mut empty: [u8; 0] = [];
+    let empty_inits = AtomicUsize::new(0);
+    for_each_chunk_mut_enumerated_with_state::<Parallel, _, _, _, _>(
+        &mut empty,
+        3,
+        || empty_inits.fetch_add(1, Ordering::Relaxed),
+        |_, _, _| panic!("empty input must not invoke closure"),
+    );
+    assert_eq!(empty_inits.load(Ordering::Relaxed), 0);
+}

@@ -166,6 +166,34 @@ pub fn for_each_chunk_mut_with_state<P, T, S, Init, F>(
     );
 }
 
+/// Apply `f(state, chunk_index, chunk)` to each consecutive mutable chunk,
+/// creating one reusable state value per scheduled worker shard.
+///
+/// Combines [`for_each_chunk_mut_enumerated_with`] and
+/// [`for_each_chunk_mut_with_state`]: each worker shard initializes `S` once
+/// and reuses it across its contiguous range of `(chunk_index, chunk)` pairs.
+///
+/// # Panics
+///
+/// Panics if `chunk_size == 0`.
+pub fn for_each_chunk_mut_enumerated_with_state<P, T, S, Init, F>(
+    data: &mut [T],
+    chunk_size: usize,
+    init: Init,
+    f: F,
+) where
+    P: ExecutionPolicy,
+    T: Send,
+    S: Send,
+    Init: Fn() -> S + Send + Sync,
+    F: Fn(&mut S, usize, &mut [T]) + Send + Sync,
+{
+    completed(
+        try_for_each_chunk_mut_enumerated_with_state::<P, T, S, Init, F>(data, chunk_size, init, f),
+        "moirai global executor: for_each_chunk_mut_enumerated_with_state",
+    );
+}
+
 /// Apply `f(index, chunks)` to matching chunks from a fixed set of distinct
 /// mutable buffers, scheduled by policy `P`.
 ///
