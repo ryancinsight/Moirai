@@ -204,7 +204,10 @@
 pub use moirai_core::{
     Priority, Task, TaskContext, TaskHandle, TaskId,
     error::*,
-    executor::{Executor, ExecutorConfig, ExecutorControl, TaskSpawner, WorkerPlacement},
+    executor::{
+        Executor, ExecutorConfig, ExecutorControl, TaskManager, TaskSpawner, TaskStats, TaskStatus,
+        WorkerPlacement,
+    },
     scheduler::*,
     task::*,
 };

@@ -52,12 +52,9 @@ mod tests {
         time::Duration,
     };
 
-    use moirai_core::{
-        TaskError,
-        executor::{TaskManager, TaskStatus},
-    };
-
-    use crate::Moirai;
+    // Through the facade's own re-exports, so a caller needs no
+    // `moirai-core` dependency to read a task's status.
+    use crate::{Moirai, TaskError, TaskManager, TaskStatus};
 
     struct Parked {
         entered: Option<mpsc::SyncSender<()>>,

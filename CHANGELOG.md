@@ -54,6 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `moirai-runtime`: re-exports `TaskStatus` and `TaskStats` from
+  `moirai-core`, and `TaskManager` (already in `moirai::prelude`) at the crate
+  root. `Moirai` implements `TaskManager`, so
+  `runtime.task_status(id)` and the status it returns can be named without a
+  direct `moirai-core` dependency.
 - **0.14.12 roadmap step (#848 step 1)**: `moirai_pal::event_wait`, the
   presentation-free seam a GUI event loop uses to make Moirai work progress
   (ADR 0096). `EventWait` is a thread-bound wait that ends on a wake or, on
@@ -503,8 +508,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `moirai-crypto`: the provider's signing keys (ECDSA P-256/P-384 and RSA)
   report their `SubjectPublicKeyInfo` through `SigningKey::public_key`, encoded
   once when the key loads. rustls's `CertifiedKey::keys_match` now checks the
-  certificate against the key instead of reporting the match as unknown, and
-  raw-public-key (RFC 7250) setups can use the provider's keys.
+  certificate against the key instead of reporting the match as unknown, so
+  `with_single_cert` and `with_client_auth_cert` now fail with
+  `Error::InconsistentKeys(KeyMismatch)` for a certificate that does not
+  belong to its key, where they used to accept it. Raw-public-key (RFC 7250)
+  setups can use the provider's keys.
 - `moirai-runtime`: `Moirai::spawn_fn` (and the global `spawn_fn`) runs its
   closure on the work-stealing compute workers, as its documentation and the
   book always said, instead of on the blocking lane used by `spawn_blocking`.
