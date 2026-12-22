@@ -496,6 +496,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `moirai-crypto`: the provider's key loader parses SEC1 (`BEGIN EC PRIVATE
+  KEY`) P-256 and P-384 keys. It passed the SEC1 DER to the raw-scalar
+  parser, so every SEC1 key was rejected as unsupported; PKCS#8 keys were
+  unaffected.
+- `moirai-crypto`: the provider's signing keys (ECDSA P-256/P-384 and RSA)
+  report their `SubjectPublicKeyInfo` through `SigningKey::public_key`, encoded
+  once when the key loads. rustls's `CertifiedKey::keys_match` now checks the
+  certificate against the key instead of reporting the match as unknown, and
+  raw-public-key (RFC 7250) setups can use the provider's keys.
 - `moirai-runtime`: `Moirai::spawn_fn` (and the global `spawn_fn`) runs its
   closure on the work-stealing compute workers, as its documentation and the
   book always said, instead of on the blocking lane used by `spawn_blocking`.
