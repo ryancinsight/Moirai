@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "1.0.0-rc.1"
+version = "0.14.0"
 dependencies = [
  "aequitas",
  "futures-io",
@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async-macros"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "1.0.0-rc.1"
+version = "0.14.0"
 dependencies = [
  "aequitas",
  "bytemuck",
@@ -828,7 +828,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-crypto"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
@@ -848,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "1.0.0-rc.1"
+version = "0.14.0"
 dependencies = [
  "melinoe",
  "moirai-core",
@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "1.0.0-rc.1"
+version = "0.14.0"
 dependencies = [
  "http",
  "httparse",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-pal"
-version = "1.0.0-rc.1"
+version = "0.14.0"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -902,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "1.0.0-rc.1"
+version = "0.14.0"
 dependencies = [
  "loom",
  "mnemosyne-memory",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-tls"
-version = "1.0.0-rc.1"
+version = "0.14.0"
 dependencies = [
  "futures-rustls",
  "moirai-async",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-utils"
-version = "1.0.0-rc.1"
+version = "0.14.0"
 
 [[package]]
 name = "nu-ansi-term"

@@ -18,7 +18,7 @@ consumption.
 The inherent `AtomicU8::get_mut` and `CacheAligned::get_mut` APIs are unaffected.
 [ADR 0085](../adr/0085-result-state-access.md) records the access decision.
 
-## Awaitable task handles (additive, 1.0.0-rc.2)
+## Awaitable task handles (additive, 0.14.0)
 
 `moirai_core::TaskHandle<T>` now implements `Future` with
 `Output = Option<Result<T, TaskError>>`, the same value blocking `join`
@@ -39,7 +39,7 @@ emptied cell before returning, so the waiter's destructor may re-enter the cell.
 built a fresh waiter. Both must be serialized with every other registration and
 removal on the cell, as `register` already requires. Nothing existing changes.
 
-## Async task ownership and settlement (behavior change, 1.0.0-rc.2)
+## Async task ownership and settlement (behavior change, 0.14.0)
 
 [ADR 0084](../adr/0084-async-task-ownership.md) records these changes.
 
@@ -60,7 +60,7 @@ removal on the cell, as `register` already requires. Nothing existing changes.
   replaces the result. A panic in the future's destructor is contained and
   reports `TaskError::Panicked`, even after the future returned a value.
 
-## Deadline waits (behavior change, 1.0.0-rc.2)
+## Deadline waits (behavior change, 0.14.0)
 
 `wait_for_task(id, Some(duration))` now wakes at the deadline and returns
 `Err(ExecutorError::SpawnFailed(TaskError::Timeout))` even if nothing else

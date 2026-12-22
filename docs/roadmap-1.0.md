@@ -12,17 +12,16 @@ this plan says which release point each gate belongs to.
 | Fact | Value |
 | --- | --- |
 | crates.io | 11 crates at `0.13.0` (core, executor, scheduler, transport, sync, async, pal, iter, parallel, metrics, gpu). Runtime facade `0.12.1`, utils `0.12.1`, tls/http/quic/stream/async-macros `0.12.0`, crypto `0.12.1`. |
-| main manifests | 14 crates and the facade at `1.0.0-rc.1` (#883, 2026-12-20), not published. QUIC, stream, async-macros, webview and python stay `0.12.0`, crypto `0.12.2`. |
-| Changelog | `0.14.0`, `0.15.0` and `1.0.0-rc.1` sections were never published. `1.0.0-rc.2` already holds three breaking changes (#780, #777, #796) and many fixes. |
+| main manifests | 14 crates and the facade at `0.14.0` (relabelled from the unpublished `1.0.0-rc.1` of #883), not published; publication waits for #833 and #896. async-macros `0.13.0`, crypto `0.13.0`; QUIC, stream, webview and python stay `0.12.0`. |
+| Changelog | The unpublished `0.14.0`, `0.15.0`, `1.0.0-rc.1` and `1.0.0-rc.2` sections are folded into one `0.14.0` entry with a migration section. |
 | Publication | `rust-release.yml` keeps `cohort-json: '{}'`, so merges to main publish nothing. A release is a reviewed PR that arms the cohort, or `crate-<pkg>-v<ver>` release tags. |
 | CI on main | Green, including Miri PR gate, Loom models, native QUIC on Linux and Windows, WebView2 and Apple host jobs. |
 | Open PRs | #896 (QUIC BBR default, ADR 0095), #833 (QUIC admission and replay evidence), #831 (QUIC byte budgets note), drafts #812/#813 (ECDSA, #810), #789 (shared reactor readiness, #787), #758/#760 (HTTP perf). |
 | Open issues | #848 (window/WebView move to Métis), #810, #801, #791, #787, #781, #779, #766. |
 
-Because QUIC and the facade depend on crates that are now `1.0.0-rc.1` on
-main, nothing on main can be published as it stands. The Runtime `0.14` and
-QUIC `0.13` release that the Atlas release task has approval for needs
-main's cohort back on a `0.x` version first.
+Main's cohort is back on a `0.x` version (`0.14.0`), which the Runtime `0.14`
+and QUIC `0.13` release that the Atlas release task has approval for needed.
+Publication waits for #833 and #896.
 
 **Version line.** `1.0.0-rc.1` was never published, so relabelling it is not
 a yank. Main has breaking changes since `0.13.0` (the unpublished `0.14.0`,
@@ -105,7 +104,7 @@ row says so.
 | 0.14.2 | iter | Moved into 0.14.0: #801 landed before 0.14.0 was published, so its breaking parts ride in that release. `AsyncIterator` is poll-driven (ADR 0018), adapters are lazy and never `block_on` inside `poll`, `take`/`skip` stop pulling, and terminals store the in-flight future inline. | Done (#801 regression tests). |
 | 0.14.3 | iter, parallel | Typed `ExecutionError` for the `moirai-iter` execution contexts (no `Box<dyn Error>`; landed before 0.14.0, so it rides in 0.14.0). In `moirai-parallel`, fallible `try_*` variants beside the panicking `par_*` functions and a sequential fallback when the executor is shutting down, matching `join_with`; real `AsyncContext` on the runtime behind the existing synchronous `execute`/`execute_iter` signatures. Done: #912, #913, #915 (executor `_or_inline` fan-out, scope flush), #916, and the `AsyncContext` blocking-lane batches. | Serial-oracle tests for each `try_*`. |
 | 0.14.4 | core, async, iter, scheduler, metrics | Done before this roadmap: #830 moved the #781 durations to `Duration`/`Instant` and the rate limiter to `aequitas::Frequency`. Byte budgets remain for 0.14.10. | #781 stays open for bytes only. |
-| 0.14.5 | core, executor, async, http, transport, pal | Constructors and builders for every public config and stats struct, so 0.16.0 can make fields private and add `#[non_exhaustive]` without stranding callers; a new `TaskBuilder` constructor without the dummy id; `no_std` `Instant` documented as a tick, with a caller-supplied clock through a new constructor. Existing fields and `new()` stay unchanged. Done: `with_*` setters or the crate's existing builder, constructors for structs other crates build, getters everywhere, and snapshots for the atomic metrics (`ExecutorMetricsSnapshot`, `ServerStats`/`UdpStats::snapshot`); the structs are listed in the 1.0.0-rc.2 changelog. Structs whose fields are already private (`WebSocketLimits`, `ProcessWaitPolicy`, `WindowConfig`, `WebViewConfig`) needed nothing. | Doctest per builder. |
+| 0.14.5 | core, executor, async, http, transport, pal | Constructors and builders for every public config and stats struct, so 0.16.0 can make fields private and add `#[non_exhaustive]` without stranding callers; a new `TaskBuilder` constructor without the dummy id; `no_std` `Instant` documented as a tick, with a caller-supplied clock through a new constructor. Existing fields and `new()` stay unchanged. Done: `with_*` setters or the crate's existing builder, constructors for structs other crates build, getters everywhere, and snapshots for the atomic metrics (`ExecutorMetricsSnapshot`, `ServerStats`/`UdpStats::snapshot`); the structs are listed in the 0.14.0 changelog. Structs whose fields are already private (`WebSocketLimits`, `ProcessWaitPolicy`, `WindowConfig`, `WebViewConfig`) needed nothing. | Doctest per builder. |
 | 0.14.6 | executor, scheduler | `ExecutorBuilder::try_build -> Result<_, ExecutorError>`; outline the `C`-independent part of `admit_job`. The allocation-free queue-full error needs a new payload, so it waits for 0.17.0. Done in #918. | Doctest for `try_build`; no `spawn` regression. |
 | 0.14.7 | core, executor, iter | Documented replacements for cross-crate `#[doc(hidden)] pub` items (`MapOutput`, `MapOutputChunks`, `diagnostic_*`). `MapOutput`: `HybridExecutor::map_collect_chunks_or_inline` replaces it in every consumer, and the hidden type is deprecated, moving into the executor in 0.15.0. `diagnostic_*`: documented as unstable feature-gated benchmark probes outside semver, like the scheduler probes; no longer hidden. The `cfg(fuzzing)` IPC layout hooks stay hidden, since only the separate fuzz workspace builds them. | No workspace crate needs a hidden item. |
 | 0.14.8 | http, tests, fuzz | #766: 1xx interim responses, `Connection` token list, HTTP/1.0 keep-alive. #779: `ipc_layout` fuzz reaches its overflow branches; vacuous ordering assertions replaced. | Regression tests; overflow branches covered. |

@@ -5,10 +5,69 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0-rc.2] - Unreleased
+## [0.14.0] - Unreleased
+
+### Migration from 0.13
+
+- Dependencies: move every cohort crate to `0.14` (`moirai-runtime`,
+  `moirai-core`, `moirai-executor`, `moirai-scheduler`, `moirai-transport`,
+  `moirai-sync`, `moirai-async`, `moirai-pal`, `moirai-iter`,
+  `moirai-parallel`, `moirai-metrics`, `moirai-gpu`, `moirai-utils`,
+  `moirai-tls`, `moirai-http`), and `moirai-async-macros` and `moirai-crypto`
+  to `0.13`.
+- aequitas: move your own `aequitas` dependency to `0.12`. `RateLimiter::new`
+  takes an aequitas `0.12` `Frequency`, and `moirai_core::bytes` re-exports the
+  aequitas `0.12` `Information` and `Byte` types.
+- Cargo features: drop `mnemosyne-memory`, `encryption`, `compression`, `local`
+  and the subcrate `parallel` features from your feature lists (they did
+  nothing); use the `mnemosyne` feature where you want Mnemosyne.
+- `moirai_utils::{simd, SimdScalar, SimdReal, has_native_vector_path,
+  SimdCounter, global_simd_counter}` are gone: use `moirai_iter::simd_iter` or
+  a dedicated SIMD crate.
+- Executor config: delete uses of `PreemptionConfig`, `MemoryConfig`,
+  `SMALL_POOL_SIZE`/`MEDIUM_POOL_SIZE`/`LARGE_POOL_SIZE`,
+  `ExecutorConfig::{preemption, memory}` and
+  `ExecutorBuilder::{preemption_config, memory_config}`; none of them was read.
+- `moirai_iter` execution contexts return `Result<_, ExecutionError>` instead of
+  `Result<_, Box<dyn Error + Send + Sync>>`; `ExecutionError` is
+  `#[non_exhaustive]`, so match `Err` with a wildcard arm.
+- `AsyncIterator`: replace `.into_vec()` with `.collect::<Vec<_>>().await`;
+  implement `poll_next` for custom sources; `collect` targets need
+  `FromIterator`; types that name `AsyncMap`, `AsyncFilter`, `AsyncForEach`,
+  `AsyncFold` or `AsyncReduce` gain a `Fut` parameter, and `ParAsyncMap`/
+  `ParAsyncFilter` closures are named through `ParMapFn`/`ParFilterFn`.
+- `moirai_iter::windows::WindowsMut` is removed: iterate by index or use
+  `chunks_mut` for non-overlapping windows.
+- `ExternalLinks::new` rejects non-canonical HTTPS URLs: pass the canonical
+  WHATWG form (lowercase scheme and host, no default `:443`, a `/` path, no dot
+  segments).
+- `moirai-crypto`: move to `0.13`. Peers presenting RSA keys under 2048 bits
+  now fail verification, and a certificate configured with a key it does not
+  belong to now fails at setup instead of at the peer.
+- `#[moirai_async::main]` goes only on `async fn main()` with no arguments,
+  parameters or generics.
+- `moirai-metrics`: `PrometheusExporter::export` and `counter`/`gauge`/
+  `histogram` panic on colliding or reserved names; use `try_export` and
+  `try_counter`/`try_gauge`/`try_histogram` to get an error instead.
+- `moirai_core::memory::MapOutput` is deprecated: a build with `-D warnings`
+  that names it fails. Use `HybridExecutor::map_collect_chunks_or_inline`.
+- `moirai-pal` in the browser rejects a file larger than
+  `Number.MAX_SAFE_INTEGER` bytes instead of reporting an inexact size.
+- Log filters on the timer driver target `moirai_pal::timer::driver` instead of
+  `moirai_async::timer::driver`.
 
 ### Breaking
 
+- `moirai-crypto` `0.13.0` (minor): the provider now refuses inputs that
+  `0.12.1` accepted. RSA signature verification rejects moduli under 2048
+  bits, and because signing keys report their public key, rustls's
+  `with_single_cert` and `with_client_auth_cert` fail with `KeyMismatch` for a
+  certificate that does not belong to its key.
+- `moirai-async-macros` `0.13.0` (minor): `#[moirai_async::main]` now rejects,
+  at compile time, attribute arguments, a non-`async` function, a function not
+  named `main`, and a `main` with parameters or generic parameters; `0.12.0`
+  accepted these silently. It now keeps `main`'s return type (`Result`,
+  `ExitCode` or any `Termination`) and moves the body into the executor.
 - The workspace moves to aequitas 0.12.0, the first release with the `Byte`
   unit and exact integer construction. `moirai-async`'s `RateLimiter::new`
   takes the aequitas 0.12 `Frequency`, so its callers move to aequitas 0.12
@@ -51,6 +110,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   byte-match WebKit's `absoluteString`.
 - **#796**: Removed unused placeholder `moirai_iter::windows::WindowsMut`
   (overlapping mutable slices cannot soundly implement `Iterator`).
+- Removed phantom no-op Cargo features (`mnemosyne-memory`, `encryption`,
+  `compression`, `local`, and subcrate `parallel = []`) that gated zero `cfg`
+  sites across workspace crates; use `mnemosyne` directly where optional
+  Mnemosyne integration exists.
+- Removed `moirai_utils::{simd, SimdScalar, SimdReal, has_native_vector_path, SimdCounter, global_simd_counter}` and the `simd_benchmarks` target (Wave R4, superseded by dedicated SIMD crates; iterator SIMD remains in `moirai-iter::simd_iter`).
 
 ### Added
 
@@ -251,6 +315,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Versions: the cohort publishes as `0.14.0` (crates.io had `0.13.0`, or
+  `0.12.1` for `moirai-runtime` and `moirai-utils` and `0.12.0` for
+  `moirai-tls` and `moirai-http`). `moirai-async-macros` moves to `0.13.0`
+  (breaking, above). `moirai-crypto` moves to `0.13.0` (breaking, above;
+  also adds `base64_decode_array`, SHA-512 RSA verifiers, provider-owned ECDSA
+  verification, SEC1 key parsing and a Moirai-owned X25519; its public rustls
+  `0.23` dependency is unchanged). `moirai-stream` stays `0.12.0`: its
+  sources are unchanged since that release. `moirai-quic` is released
+  separately (see its section below).
 - `moirai-executor`: scheduled jobs compile only the storage branch each job
   type takes (inline or boxed), and a caught panic payload is dropped by one
   shared function instead of one copy per job. The `basic_usage` example
@@ -498,6 +571,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   poll/send/poll and 55.0 vs 54.3 ns for poll-then-drop; the
   `result_handle_diagnostics` direct ready and send-then-join rows read
   37.7 vs 36.7 ns and 47.3 vs 47.7 ns.
+- The 15-crate core/runtime/network cohort (`moirai-core`,
+  `moirai-executor`, `moirai-scheduler`, `moirai-transport`, `moirai-sync`,
+  `moirai-async`, `moirai-pal`, `moirai-iter`, `moirai-parallel`,
+  `moirai-metrics`, `moirai-gpu`, `moirai-runtime`, `moirai-utils`,
+  `moirai-tls`, `moirai-http`) publishes as `0.14.0`. Main carried the
+  `1.0.0-rc.1` label for a while, but it was never published; this release
+  relabels it (see `docs/roadmap-1.0.md`).
+- **Wave R5 (Modularity & Test Hygiene, `#879`–`#882`)**:
+  - Guarded live warmup calls behind `--list` in
+    `benchmarks/benches/process_server_routed_execution.rs` (`#879`).
+  - Extracted inline test modules from `moirai-async/src/executor/core.rs`,
+    `moirai-async/src/sync/mpsc.rs`, and `moirai-iter/src/parallel/sorting.rs`
+    into sibling `tests.rs` files (`#880`).
+  - Vertically split `moirai-parallel/src/ops.rs` (`ops/scope.rs`),
+    `moirai-executor/src/registry/state.rs` (`registry/waker_slot.rs`), and
+    `moirai-iter/src/windows.rs` (`windows/chunks.rs`) (`#881`).
+  - Vertically split `moirai-iter/src/parallel/sources.rs`
+    (`sources/borrowed.rs`) and `moirai-iter/src/parallel/consumers.rs`
+    (`consumers/terminals.rs`), bringing every splittable production file in
+    the workspace to `<= 500` LOC (`#882`).
+- Updated `benchmarks/tests/benchmark_contracts/artifact_contracts.rs` with
+  prerelease-aware SemVer 2.0.0 comparison (`semver_triple` / `semver_accepts`).
+- **Wave R4-4a (ZST backoff & `no_std` utils, `#874`)**: parameterized
+  `SpinLock` / `SpinLockGuard` with a ZST `BackoffPolicy` (`AdaptiveBackoff`
+  default + `SpinOnlyBackoff`) via `PhantomData<fn() -> B>` and fixed
+  `moirai-utils` `--no-default-features --all-targets` (`cache.rs` `.addr()`,
+  stack array in `memory.rs`, `std`-gated `AtomicBool` in `queue/tests.rs`).
+- **Wave R4-4b (wait-free `oneshot` & Loom model, `#875`–`#877`)**: replaced
+  the `Mutex`-backed `oneshot` state with a wait-free single-`AtomicU8` state
+  machine (`Channel<u32>` = `40 B`, `Arc<Channel<u64>>` = `64 B`,
+  `UnlockGuard` unwind safety) and added the 5-scenario Loom exhaustive model
+  in `moirai-async/tests/loom_oneshot.rs`.
+- `moirai-utils`, `moirai-http`, and `moirai-tls` (last published at
+  `0.12.x`) take the cohort version and publish as `0.14.0` (minor, breaking).
+- **Wave R1 (Safety & Dependency Hygiene, `#836`–`#850`)**: restored
+  `moirai-core` `no_std` compilation, pruned 13 dead non-optional workspace
+  dependencies, hardened `SlabAllocator`, `LockFreeStack`, and `broadcast`,
+  cleared all production `MOIRAI-UNWRAP-1` and crate-level `#![allow]`
+  suppressions, and reached `scripts/safety_ratchet.py` baseline `0/0`.
+- **Wave R2 (Compiler Gates, Loom & PR Miri, `#851`–`#853`)**: enabled
+  `unsafe_op_in_unsafe_fn = "deny"` and CI `clippy::undocumented_unsafe_blocks`,
+  fixed `StackNode<T: Send>` and `LockFreeQueue::drop` wraparound +
+  `needs_drop::<T>()`, added `loom_async_future_state` CI coverage, and added
+  the PR-gated `miri-pr` (`stacked-borrows`) job to `verdict.needs`.
+- **Wave R3 (Zero-Alloc & Cache-Line Compaction, `#854`–`#863`)**: consolidated
+  `BroadcastChannel` to a single `Arc`, added 3-state atomic `Mutex` fast path
+  with `WaitQueue::pending` drain fix and Loom model, eliminated boxed futures
+  in `File::poll_admission` (`BlockingPool::workers_ready`), switched
+  `moirai-metrics` to `RwLock` with zero-alloc `get_or_create` hits, isolated
+  `MpmcChannel` waiter atomics across 4 sectors, compacted `ScheduledJob` to a
+  single `&'static JobVTable` with `120B` SBO, replaced `BTreeMap` `WaitQueue`
+  with a generational O(1) slot slab, shrunk `ErasedTaskFuture` to `16B` with
+  eager drop on `Ready`, and compacted `Arc<AsyncTask>` into one `64B` cache
+  line while dropping spawn `Arc` clone and `Instant::now()`.
+- `moirai-utils` moves with the workspace cohort (it was briefly labelled
+  `0.12.2` on main, never published) and publishes as `0.14.0`.
 
 ### Fixed
 
@@ -669,9 +798,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PrometheusExporter::try_export`, tightens `PrometheusExporter::export` and
   `counter`/`gauge`/`histogram` to panic on colliding/reserved names instead of
   emitting duplicate families, and preserves zero-allocation lookup hits.
-
-### Fixed
-
 - `moirai-quic`: QUIC admission uses atomic `try_update`; ordering and
   overflow behavior are unchanged.
 - Archived QUIC measurements are verified against the lockfile they were
@@ -679,39 +805,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer fails the recovery evidence tests. Live recovery runs continue to use
   the workspace lockfile.
 
-## [1.0.0-rc.1] - Unreleased
-
-### Changed
-
-- Promoted the 15-crate core/runtime/network cohort (`moirai-core`,
-  `moirai-executor`, `moirai-scheduler`, `moirai-transport`, `moirai-sync`,
-  `moirai-async`, `moirai-pal`, `moirai-iter`, `moirai-parallel`,
-  `moirai-metrics`, `moirai-gpu`, `moirai-runtime`, `moirai-utils`,
-  `moirai-tls`, `moirai-http`) to `1.0.0-rc.1`.
-- **Wave R5 (Modularity & Test Hygiene, `#879`–`#882`)**:
-  - Guarded live warmup calls behind `--list` in
-    `benchmarks/benches/process_server_routed_execution.rs` (`#879`).
-  - Extracted inline test modules from `moirai-async/src/executor/core.rs`,
-    `moirai-async/src/sync/mpsc.rs`, and `moirai-iter/src/parallel/sorting.rs`
-    into sibling `tests.rs` files (`#880`).
-  - Vertically split `moirai-parallel/src/ops.rs` (`ops/scope.rs`),
-    `moirai-executor/src/registry/state.rs` (`registry/waker_slot.rs`), and
-    `moirai-iter/src/windows.rs` (`windows/chunks.rs`) (`#881`).
-  - Vertically split `moirai-iter/src/parallel/sources.rs`
-    (`sources/borrowed.rs`) and `moirai-iter/src/parallel/consumers.rs`
-    (`consumers/terminals.rs`), bringing every splittable production file in
-    the workspace to `<= 500` LOC (`#882`).
-- Updated `benchmarks/tests/benchmark_contracts/artifact_contracts.rs` with
-  prerelease-aware SemVer 2.0.0 comparison (`semver_triple` / `semver_accepts`).
-
 ### Deferred / Pre-1.0.0 Notes
 
 - Pre-existing open PRs remain untouched for independent review/rebase:
   `#868`, `#833`, `#831` (QUIC), `#812`, `#813` (ECDSA crypto), `#789` (PAL
   shared reactor readiness), and `#760`, `#758` (HTTP perf).
-- `moirai-quic` (`0.12.0`), `moirai-crypto` (`0.12.2`), `moirai-webview`
-  (`0.12.0`), `moirai-stream` (`0.12.0`), and `moirai-async-macros` (`0.12.0`)
-  remain on `0.12.x` pending those PRs and native hardware qualification.
+- `moirai-quic` (`0.12.0`, released separately), `moirai-crypto` (`0.13.0`),
+  `moirai-webview` (`0.12.0`), `moirai-stream` (`0.12.0`), and
+  `moirai-async-macros` (`0.13.0`) keep their own versions outside the
+  `0.14.0` cohort, pending those PRs and native hardware qualification.
 - External blockers for final `1.0.0`:
   - `themis` (`0.11.x`), `melinoe` (`0.10.x`), and `mnemosyne` (`1.0.0`)
     crates.io publication (`mnemosyne-core = "0.4.0"` and
@@ -719,59 +821,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Native Windows WebView2 and Apple WKWebView hardware sign-off receipts.
   - `.github/workflows/rust-release.yml` keeps `cohort-json: '{}'` at rest
     until release publication is authorized.
-
-## [0.15.0] - Unreleased
-
-### Breaking
-
-- Removed phantom no-op Cargo features (`mnemosyne-memory`, `encryption`,
-  `compression`, `local`, and subcrate `parallel = []`) that gated zero `cfg`
-  sites across workspace crates; use `mnemosyne` directly where optional
-  Mnemosyne integration exists.
-- Removed `moirai_utils::{simd, SimdScalar, SimdReal, has_native_vector_path, SimdCounter, global_simd_counter}` and the `simd_benchmarks` target (Wave R4, superseded by dedicated SIMD crates; iterator SIMD remains in `moirai-iter::simd_iter`).
-
-### Changed
-
-- **Wave R4-4a (ZST backoff & `no_std` utils, `#874`)**: parameterized
-  `SpinLock` / `SpinLockGuard` with a ZST `BackoffPolicy` (`AdaptiveBackoff`
-  default + `SpinOnlyBackoff`) via `PhantomData<fn() -> B>` and fixed
-  `moirai-utils` `--no-default-features --all-targets` (`cache.rs` `.addr()`,
-  stack array in `memory.rs`, `std`-gated `AtomicBool` in `queue/tests.rs`).
-- **Wave R4-4b (wait-free `oneshot` & Loom model, `#875`–`#877`)**: replaced
-  the `Mutex`-backed `oneshot` state with a wait-free single-`AtomicU8` state
-  machine (`Channel<u32>` = `40 B`, `Arc<Channel<u64>>` = `64 B`,
-  `UnlockGuard` unwind safety) and added the 5-scenario Loom exhaustive model
-  in `moirai-async/tests/loom_oneshot.rs`.
-- Minor-bumped `moirai-utils` (`0.12.2 -> 0.13.0`), `moirai-http`
-  (`0.12.6 -> 0.13.0`), and `moirai-tls` (`0.12.2 -> 0.13.0`) paired with the
-  12-crate `0.15.0` workspace cohort.
-
-## [0.14.0] - Unreleased
-
-### Changed
-
-- **Wave R1 (Safety & Dependency Hygiene, `#836`–`#850`)**: restored
-  `moirai-core` `no_std` compilation, pruned 13 dead non-optional workspace
-  dependencies, hardened `SlabAllocator`, `LockFreeStack`, and `broadcast`,
-  cleared all production `MOIRAI-UNWRAP-1` and crate-level `#![allow]`
-  suppressions, and reached `scripts/safety_ratchet.py` baseline `0/0`.
-- **Wave R2 (Compiler Gates, Loom & PR Miri, `#851`–`#853`)**: enabled
-  `unsafe_op_in_unsafe_fn = "deny"` and CI `clippy::undocumented_unsafe_blocks`,
-  fixed `StackNode<T: Send>` and `LockFreeQueue::drop` wraparound +
-  `needs_drop::<T>()`, added `loom_async_future_state` CI coverage, and added
-  the PR-gated `miri-pr` (`stacked-borrows`) job to `verdict.needs`.
-- **Wave R3 (Zero-Alloc & Cache-Line Compaction, `#854`–`#863`)**: consolidated
-  `BroadcastChannel` to a single `Arc`, added 3-state atomic `Mutex` fast path
-  with `WaitQueue::pending` drain fix and Loom model, eliminated boxed futures
-  in `File::poll_admission` (`BlockingPool::workers_ready`), switched
-  `moirai-metrics` to `RwLock` with zero-alloc `get_or_create` hits, isolated
-  `MpmcChannel` waiter atomics across 4 sectors, compacted `ScheduledJob` to a
-  single `&'static JobVTable` with `120B` SBO, replaced `BTreeMap` `WaitQueue`
-  with a generational O(1) slot slab, shrunk `ErasedTaskFuture` to `16B` with
-  eager drop on `Ready`, and compacted `Arc<AsyncTask>` into one `64B` cache
-  line while dropping spawn `Arc` clone and `Instant::now()`.
-- `moirai-utils` `0.12.2` patch bump paired with the 12-crate `0.14.0`
-  workspace cohort.
 
 ## moirai-quic — Unreleased
 
