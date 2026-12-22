@@ -133,9 +133,11 @@ impl<T> MpmcChannel<T> {
     /// Take the channel mutex together with the unbounded deque it guards.
     #[inline]
     pub(super) fn lock_queue(&self) -> Locked<'_, T> {
+        let signals = self.signals();
         Locked {
-            guard: self.signals().lock(),
+            guard: signals.lock(),
             queue: &self.queue,
+            signals,
         }
     }
 
@@ -250,6 +252,9 @@ impl<T> MpmcChannel<T> {
 pub(super) struct Locked<'a, T> {
     guard: MutexGuard<'a, MpmcControl>,
     queue: &'a UnsafeCell<VecDeque<T>>,
+    /// The same channel's signals, so a wait can only ever re-take the lock
+    /// that guards `queue`.
+    signals: MpmcSignals<'a>,
 }
 
 impl<'a, T> Locked<'a, T> {
@@ -280,18 +285,27 @@ impl<'a, T> Locked<'a, T> {
 
     /// Wait on `not_empty` until the deque holds an item or the channel is
     /// closed, through the shared, element-type-free wait loop.
-    pub(super) fn wait_for_item(self, signals: MpmcSignals<'a>) -> Self {
-        let Self { guard, queue } = self;
+    pub(super) fn wait_for_item(self) -> Self {
+        let Self {
+            guard,
+            queue,
+            signals,
+        } = self;
         let guard = signals.wait_while(
             guard,
             &signals.lock.not_empty,
             &signals.waiters.receiver_waiter_count.0,
             // SAFETY: `wait_while` evaluates the predicate only while it holds
-            // the guard it was given, which is the guard of `queue`'s channel
-            // (see `lock_queue`), so this read is under the lock.
+            // the guard it was given, and `signals` is `queue`'s own channel's
+            // (both are set together in `lock_queue`), so this read is under
+            // the lock.
             &|control| unsafe { (*queue.get()).is_empty() } && !control.closed,
         );
-        Self { guard, queue }
+        Self {
+            guard,
+            queue,
+            signals,
+        }
     }
 }
 

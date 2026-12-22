@@ -49,7 +49,7 @@ impl<T: Send> MpmcChannel<T> {
         // The first check stays inline so a receive that finds an item pays
         // no call into the shared wait loop.
         if held.queue().is_empty() && !held.control().closed {
-            held = held.wait_for_item(self.signals());
+            held = held.wait_for_item();
         }
 
         match held.queue_mut().pop_front() {
