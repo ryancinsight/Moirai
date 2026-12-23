@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The remaining workspace targets keep their separate release schedules.
 - Crypto retains the [published exchange adapter](moirai-crypto/RELEASE.md)
   for this branch. TLS and HTTP archive tests use the public executor directly.
-  All three packages include their test certificates.
+  All three packages include their test certificates. HTTP checks the Range
+  field received on the reused socket and the provider lists its current
+  signature support and dependency versions.
 - The async timeout guard checks its adapter at compile time on Rust 1.95
   and 1.97. Named releases compare APIs against locked registry archives.
 

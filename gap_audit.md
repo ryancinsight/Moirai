@@ -8,6 +8,11 @@ Packages now carry matching fixtures and use the versioned executor.
 Rust 1.95 rejected the unfulfilled lint expectation in the timeout projection
 with warnings denied. An explicit type witness keeps the coherence check live.
 
+Review found that the HTTP test replied based on path alone (#979). All four
+mutations passed before the fix. Dropping, duplicating, changing or leaking
+the Range field now fails the assertion on bytes received on the same socket.
+The provider README also reflects the dependency and signature tables (#980).
+
 The first six-archive rehearsal passed 363 tests and 131 doctests at the Rust
 floor. The source suite passed 367 tests with Rust 1.97. The locked API audit
 reported timer diagnostics and a duration constant now exported from PAL, and

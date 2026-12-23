@@ -8,18 +8,13 @@ use moirai_http::{HttpClient, WebSocketConfig, accept_websocket};
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream};
 
-/// Read an HTTP request head; return `(method, path)` or `None` at EOF.
-async fn read_request_head(stream: &mut TcpStream) -> std::io::Result<Option<(String, String)>> {
+/// Read a bodyless request on the persistent connection.
+async fn read_request_head(stream: &mut TcpStream) -> std::io::Result<Option<ObservedRequest>> {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 1024];
     loop {
         if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            let line_end = buf.windows(2).position(|w| w == b"\r\n").unwrap_or(p);
-            let line = String::from_utf8_lossy(&buf[..line_end]).into_owned();
-            let mut it = line.split_whitespace();
-            let method = it.next().unwrap_or("").to_string();
-            let path = it.next().unwrap_or("").to_string();
-            return Ok(Some((method, path)));
+            return Ok(Some(ObservedRequest::from_head(&buf[..p])));
         }
         let n = stream.read(&mut tmp).await?;
         if n == 0 {
@@ -74,11 +69,27 @@ fn http_framing_header_passthrough_and_keepalive() {
                 ("GET", "/range"),
                 ("HEAD", "/fixed"),
             ] {
-                let (method, path) = read_request_head(&mut stream)
+                let request = read_request_head(&mut stream)
                     .await?
                     .expect("persistent request");
-                assert_eq!((method.as_str(), path.as_str()), expected);
-                stream.write_all(&response_for(&method, &path)).await?;
+                let route = (request.method.as_str(), request.path.as_str());
+                assert_eq!(route, expected);
+                let ranges: Vec<_> = request
+                    .headers
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("range"))
+                    .map(|(_, value)| value.as_str())
+                    .collect();
+                let expected_ranges: &[&str] = if expected.1 == "/range" {
+                    &["bytes=0-4"]
+                } else {
+                    &[]
+                };
+                assert_eq!(
+                    ranges, expected_ranges,
+                    "received Range fields for {expected:?}"
+                );
+                stream.write_all(&response_for(route.0, route.1)).await?;
                 stream.flush().await?;
             }
             Ok::<_, std::io::Error>(())
@@ -259,6 +270,27 @@ struct ObservedRequest {
 }
 
 impl ObservedRequest {
+    fn from_head(head: &[u8]) -> Self {
+        let head = std::str::from_utf8(head).expect("ASCII request head");
+        let mut lines = head.lines();
+        let mut request_line = lines.next().expect("request line").split_whitespace();
+        let method = request_line.next().expect("request method").to_owned();
+        let path = request_line.next().expect("request path").to_owned();
+        let headers: Vec<_> = lines
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                let (name, value) = line.split_once(':').expect("header delimiter");
+                (name.to_owned(), value.trim().to_owned())
+            })
+            .collect();
+        Self {
+            method,
+            path,
+            headers,
+            body: Vec::new(),
+        }
+    }
+
     fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -274,32 +306,17 @@ fn read_observed_request(stream: &mut StdTcpStream) -> ObservedRequest {
         stream.read_exact(&mut byte).expect("request head byte");
         head.push(byte[0]);
     }
-    let head = String::from_utf8(head).expect("ASCII request head");
-    let mut lines = head.lines();
-    let mut request_line = lines.next().expect("request line").split_whitespace();
-    let method = request_line.next().expect("request method").to_owned();
-    let path = request_line.next().expect("request path").to_owned();
-    let headers: Vec<_> = lines
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            let (name, value) = line.split_once(':').expect("header delimiter");
-            (name.to_owned(), value.trim().to_owned())
-        })
-        .collect();
-    let content_length = headers
+    let mut request = ObservedRequest::from_head(&head);
+    let content_length = request
+        .headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
         .map_or(0, |(_, value)| {
             value.parse::<usize>().expect("content length")
         });
-    let mut body = vec![0; content_length];
-    stream.read_exact(&mut body).expect("request body");
-    ObservedRequest {
-        method,
-        path,
-        headers,
-        body,
-    }
+    request.body.resize(content_length, 0);
+    stream.read_exact(&mut request.body).expect("request body");
+    request
 }
 
 fn write_response(stream: &mut StdTcpStream, response: &[u8]) {
