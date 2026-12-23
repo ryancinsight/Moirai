@@ -152,6 +152,7 @@ pub(super) fn run_lanes(batch_count: usize, lanes: usize, run_batch: &(dyn Fn(us
     let executor = moirai_executor::global();
     let lanes = lanes.min(executor.config().worker_threads.max(1));
     let scheduled = executor.scope::<BlockingTask, _>(|scope| {
+        scope.reserve_jobs(lanes)?;
         for _ in 0..lanes {
             scope.spawn(move |_| lane())?;
         }

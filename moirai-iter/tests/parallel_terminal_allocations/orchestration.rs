@@ -96,6 +96,7 @@ fn async_context_allocates_batches_one_slot_vector_the_output_and_lane_jobs() {
     let ceiling = 1 + 1 + CHUNKS + 1 + 1 + lane_count() + 1;
     let (mapped, allocations) = allocations_of(|| context.execute_iter(input(), |value| value + 1));
     assert_eq!(mapped.expect("map").len(), LEN);
+    eprintln!("blocking-lane map allocated {allocations} times (ceiling {ceiling})");
     assert!(
         allocations <= ceiling,
         "blocking-lane map allocated {allocations} times"

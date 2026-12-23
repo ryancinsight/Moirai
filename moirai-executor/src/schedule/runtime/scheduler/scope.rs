@@ -23,6 +23,25 @@ impl<'scope, C, const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
 where
     C: WorkClass,
 {
+    /// Reserve registration storage for `additional` scoped jobs.
+    ///
+    /// Use this when a caller already knows its batch size. Reservation
+    /// does not register, dispatch, or complete any work, and leaves existing
+    /// registered jobs unchanged if the capacity cannot be reserved.
+    ///
+    /// # Errors
+    ///
+    /// Returns resource exhaustion if the capacity is unrepresentable or
+    /// allocation fails.
+    pub fn reserve_jobs(&self, additional: usize) -> ExecutorResult<()> {
+        self.jobs
+            .borrow_mut()
+            .try_reserve_exact(additional)
+            .map_err(|_| {
+                ExecutorError::SpawnFailed(moirai_core::error::TaskError::ResourceExhausted)
+            })
+    }
+
     /// Spawn a job into this scope.
     ///
     /// The job may borrow values that outlive the scope call. Scoped jobs are

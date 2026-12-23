@@ -61,6 +61,61 @@ fn scheduler_scope_runs_borrowing_jobs_before_return() {
 }
 
 #[test]
+fn reserved_scope_jobs_keep_registration_capacity_and_run_once() {
+    let scheduler = ThreadScheduler::new(2, "test-reserved-scope").unwrap();
+    for jobs in [0, 1, 24, 128] {
+        let completed = AtomicUsize::new(0);
+        scheduler
+            .scope::<SyncTask, _>(Priority::Normal, None, |scope| {
+                assert_eq!(scope.jobs.borrow().capacity(), 0);
+                scope.reserve_jobs(jobs)?;
+                let capacity = scope.jobs.borrow().capacity();
+                assert!(capacity >= jobs);
+                if jobs == 0 {
+                    assert_eq!(capacity, 0);
+                }
+                assert!(scope.jobs.borrow().is_empty());
+                for _ in 0..jobs {
+                    scope.spawn(|_| {
+                        completed.fetch_add(1, Ordering::Relaxed);
+                    })?;
+                    assert_eq!(scope.jobs.borrow().capacity(), capacity);
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(completed.load(Ordering::Relaxed), jobs);
+    }
+    scheduler.shutdown();
+}
+
+#[test]
+fn failed_scope_reservation_preserves_already_registered_work() {
+    let scheduler = ThreadScheduler::new(2, "test-reserve-overflow").unwrap();
+    let completed = AtomicUsize::new(0);
+    let result = scheduler.scope::<SyncTask, _>(Priority::Normal, None, |scope| {
+        scope.spawn(|_| {
+            completed.fetch_add(1, Ordering::Relaxed);
+        })?;
+        let capacity = scope.jobs.borrow().capacity();
+        let failed = scope.reserve_jobs(usize::MAX);
+        assert_eq!(scope.jobs.borrow().len(), 1);
+        assert_eq!(scope.jobs.borrow().capacity(), capacity);
+        failed
+    });
+    assert_eq!(
+        result,
+        Err(ExecutorError::SpawnFailed(
+            moirai_core::error::TaskError::ResourceExhausted
+        ))
+    );
+    // The scope must still dispatch and join a job registered before the
+    // reservation failure; returning the error is not a cancellation API.
+    assert_eq!(completed.load(Ordering::Relaxed), 1);
+    scheduler.shutdown();
+}
+
+#[test]
 fn scheduler_scope_nested_saturation_completes() {
     // Regression guard for ISSUE-208: a scoped job that itself opens a nested
     // scope must complete. Before help-while-waiting, `scope().wait()` parked the
