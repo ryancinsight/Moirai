@@ -59,6 +59,8 @@ jobs:
     name: Native QUIC validation
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     uses: ./.github/workflows/quic-transport.yml
+    with:
+      repetitions: ${{ github.event_name == 'pull_request' && '1' || '3' }}
     permissions:
       contents: read
   # Atlas ATLAS-SEMVER-GATE-FLEETWIDE-2026-08-28. The fleet gate retired

@@ -265,10 +265,21 @@ def main():
     parser.add_argument("--network", choices=["loopback", "netem"], default="loopback")
     parser.add_argument("--tc", default="tc", help="Exact seeded-netem tool selected by the caller")
     parser.add_argument("--policy", choices=["cubic", "newreno", "bbr-experimental"], default="cubic")
+    parser.add_argument("--profile", choices=["", *(profile.name for profile in PROFILES)], default="",
+                        help="Verify only one named network profile from PROFILES")
+    parser.add_argument("--repetitions", type=int, default=REPETITIONS,
+                        help="Repetitions per case (default: 3)")
     parser.add_argument("--case", default="", help="Diagnostic PROFILE:STREAMS:FRAME_BYTES; default verifies the full matrix")
     arguments = parser.parse_args()
     cases = [(profile, streams, size) for profile in PROFILES if arguments.network == "netem" or profile == PROFILES[0]
              for streams in STREAMS for size in FRAME_BYTES]
+    if arguments.repetitions < 1:
+        parser.error("repetitions must be at least 1")
+    if arguments.case and arguments.profile:
+        parser.error("--case and --profile are mutually exclusive")
+    if arguments.profile:
+        cases = [(profile, streams, size) for profile, streams, size in cases
+                 if profile.name == arguments.profile]
     if arguments.case:
         cases = [(profile, streams, size) for profile, streams, size in cases
                  if arguments.case == f"{profile.name}:{streams}:{size}"]
@@ -279,7 +290,7 @@ def main():
               "revision": execute(["git", "rev-parse", "HEAD"]).strip(),
               "dirty": bool(execute(["git", "status", "--porcelain"])),
               "rustc": execute(["rustc", "-Vv"]), "seed": SEED, "selected_case": arguments.case,
-              "expected_pairs": len(cases) * REPETITIONS, "congestion_policy": arguments.policy, "runs": []}
+              "expected_pairs": len(cases) * arguments.repetitions, "congestion_policy": arguments.policy, "runs": []}
     if network.shaped:
         report["iproute2"] = execute([network.tc, "-V"])
     arguments.output.parent.mkdir(parents=True, exist_ok=True)
@@ -289,7 +300,7 @@ def main():
             cleanup.callback(network.close)
             network.setup()
             for profile, streams, size in cases:
-                for repetition in range(REPETITIONS):
+                for repetition in range(arguments.repetitions):
                     network.shape(profile)
                     record = {"profile": dataclasses.asdict(profile), "repetition": repetition,
                               "streams": streams, "bytes": size, "before": network.counters()}
