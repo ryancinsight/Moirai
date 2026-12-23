@@ -5,7 +5,7 @@
 ## Métis dependency release [minor]
 
 - [x] [patch] Package the public test fixtures, use the shared executor and compare named releases with locked archives (#974, #975). Check the timeout guard at the Rust floor (#977).
-- [ ] [minor] Verify the [six named releases](https://github.com/ryancinsight/Moirai/issues/976) in dependency order with CI receipts and independent consumers. Keep #744 on the development branch for separate qualification.
+- [x] [minor] Verify the [six named releases](https://github.com/ryancinsight/Moirai/issues/976) in dependency order with CI receipts and independent consumers. Keep #744 on the development branch for separate qualification.
 
 ## Win32 application icon [patch]
 

@@ -7,8 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.14.0] - Unreleased
 
-### Métis dependency release
+### Métis dependency release — 2026-12-23
 
+- [Verified registry receipts](gap_audit.md#métis-dependency-release-minor) cover all six packages.
 - The [named releases](https://github.com/ryancinsight/Moirai/issues/976) cover
   async-macros and crypto 0.13.0 plus transport, async, TLS and HTTP 0.14.0.
   The remaining workspace targets keep their separate release schedules.

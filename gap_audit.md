@@ -13,15 +13,34 @@ mutations passed before the fix. Dropping, duplicating, changing or leaking
 the Range field now fails the assertion on bytes received on the same socket.
 The provider README also reflects the dependency and signature tables (#980).
 
-The first six-archive rehearsal passed 363 tests and 131 doctests at the Rust
-floor. The source suite passed 367 tests with Rust 1.97. The locked API audit
-reported timer diagnostics and a duration constant now exported from PAL, and
-two I/O adapters now exported from async. Check those paths in external
-consumers. The macro comparison uses separate rustdoc JSON because the shared
-library selection omits proc macros. Check the changed input rules at compile
-time. [#976](https://github.com/ryancinsight/Moirai/issues/976) tracks public
-receipts and downstream verification. The [release provider](moirai-crypto/RELEASE.md)
-has a separate boundary from the development candidate in #744.
+[PR #978](https://github.com/ryancinsight/Moirai/pull/978) passed the
+[workspace gate](https://github.com/ryancinsight/Moirai/actions/runs/51404494450)
+and the separate package, Apple, Windows, Python and WASM workflows. Every
+download below matches the [landed revision](https://github.com/ryancinsight/Moirai/commit/c61c2f5eadc4c40d79949391af3e6c5bfec2c133)
+and its non-yanked index entry. The comparison covered 184 source files.
+On 2026-12-23 the downloaded packages passed 363 tests and 131 doctests on
+Rust 1.95. Crypto also passed six tests and one doctest without defaults.
+The source selection passed 367 tests in both profiles with Rust 1.97.
+
+| Package | CI upload | SHA-256 |
+| --- | --- | --- |
+| [moirai-async-macros 0.13.0](https://crates.io/crates/moirai-async-macros/0.13.0) | [51412832299](https://github.com/ryancinsight/Moirai/actions/runs/51412832299) | `d19ec285a27d6fc91c1a91531b29c1e16649f9b58e42ae79c81882a3297244da` |
+| [moirai-async 0.14.0](https://crates.io/crates/moirai-async/0.14.0) | [51413579628](https://github.com/ryancinsight/Moirai/actions/runs/51413579628) | `834efaed8fde826b6f6bb8cd90ac495fd57147a6b1bdb814bee56d7e0b2b9204` |
+| [moirai-crypto 0.13.0](https://crates.io/crates/moirai-crypto/0.13.0) | [51412835611](https://github.com/ryancinsight/Moirai/actions/runs/51412835611) | `4a3ce5de71d61cac5c7d2c608244f58376a3d4aaa5864590db41238fc6d8bd2c` |
+| [moirai-http 0.14.0](https://crates.io/crates/moirai-http/0.14.0) | [51415456742](https://github.com/ryancinsight/Moirai/actions/runs/51415456742) | `6dcd461d16637e622011469602c5e208c4a23f1aef91ba1bb41e5ca55164cae9` |
+| [moirai-tls 0.14.0](https://crates.io/crates/moirai-tls/0.14.0) | [51414708768](https://github.com/ryancinsight/Moirai/actions/runs/51414708768) | `1e65dca75f5929dcb4ba67963334db35326831d081c36d366100f35a1ea38800` |
+| [moirai-transport 0.14.0](https://crates.io/crates/moirai-transport/0.14.0) | [51412838482](https://github.com/ryancinsight/Moirai/actions/runs/51412838482) | `0732e1d5266c623d220d36ca2f48465c5de6166e38a723fc581d206f9a0227a4` |
+
+The locked comparisons passed each declared release boundary. The common
+workflow excludes proc macros, so a separate comparison of locked rustdoc
+JSON checked 229 rules. Four invalid macro declarations failed as expected.
+Fresh registry clients verified entry expansion, PAL timer re-exports,
+transport payloads, both TLS adapter paths, both peer roles against rustls
+with ring, binary HTTP and HTTPS. The combined rerun used a new Cargo home.
+The [release provider](moirai-crypto/RELEASE.md) retains the previous exchange
+adapter. The development provider in #744 still needs host qualification.
+[Métis #748](https://github.com/ryancinsight/metis/issues/748) owns the
+downstream package receipts.
 
 ## Win32 application icon [patch]
 
