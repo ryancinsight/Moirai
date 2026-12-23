@@ -7,6 +7,17 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
 **Target Version**: 0.12.0 workspace, including moirai-quic and moirai-webview
 
+### Maintenance target moirai-crypto 0.12.2
+
+- [x] [patch] Keep the [published provider boundary](../moirai-crypto/MAINTENANCE.md)
+  with updated Dalek dependencies. Compare both feature sets and run the
+  TLS, signature and RFC 7748 tests.
+- [ ] [patch] Verify the [named release](https://github.com/ryancinsight/Moirai/issues/969)
+  against 0.12.1, check the published archive tests, and resolve fresh
+  consumers at the Rust floor before releasing Métis core.
+
+### Workspace milestones
+
 - [x] [minor] Integrate current main's 0.9.2 WebView fixes; classify pending native QUIC additions and the documented pre-1.0 UDP migration under workspace 0.10.0.
 - [patch] The private allocator edge accepts Mnemosyne-memory 0.10; public
   mnemosyne-memory-core 0.3 budget types and all Rust implementations remain unchanged.

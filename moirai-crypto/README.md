@@ -33,7 +33,7 @@ SHA-256 and HMAC-SHA256 implementation without compiling the TLS dependency:
 
 ```toml
 [dependencies]
-moirai-crypto = { version = "0.6", default-features = false }
+moirai-crypto = { version = "0.12.2", default-features = false }
 ```
 
 ```rust
@@ -67,7 +67,7 @@ resistance primitive.
 
 | Group | Algorithm | Crate |
 |-------|-----------|-------|
-| `X25519` | Curve25519 ECDH (RFC 7748) | Moirai ladder and `fiat-crypto` field arithmetic |
+| `X25519` | Curve25519 ECDH (RFC 7748) | [`x25519-dalek` 3](MAINTENANCE.md) and `curve25519-dalek` 5.1 or later in 5.x |
 | `secp256r1` (P-256) | NIST P-256 ECDH | `p256` |
 
 ### Certificate signature verification
@@ -89,7 +89,7 @@ Add to `Cargo.toml`:
 
 ```toml
 [dependencies]
-moirai-crypto = "0.6"
+moirai-crypto = "0.12.2"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 ```
 
@@ -149,26 +149,27 @@ cargo build -p moirai-crypto 2>&1 | grep -i 'running.*build.rs\|cc\|cmake\|nasm'
 # (no output expected)
 ```
 
-## RustCrypto component versions
+## Provider dependencies
 
 | Component | Crate | Version |
 |-----------|-------|---------|
 | AES-GCM | `aes-gcm` | 0.10 |
 | ChaCha20-Poly1305 | `chacha20poly1305` | 0.10 |
-| X25519 field arithmetic | `crypto-bigint` | 0.7.11 |
-| P-256 | `p256` | 0.13 |
-| P-384 | `p384` | 0.13 |
-| RSA | `rsa` | 0.9 |
-| HMAC | `hmac` | 0.12 |
-| HKDF | `hkdf` | 0.12 |
-| SHA-2 | `sha2` | 0.10 |
+| X25519 | `x25519-dalek` | 3 |
+| X25519 field arithmetic | `curve25519-dalek` | 5.1 |
+| P-256 | `p256` | 0.14 |
+| P-384 | `p384` | 0.14 |
+| RSA | `rsa` | 0.10 |
+| HMAC | `hmac` | 0.13 |
+| HKDF | `hkdf` | 0.13 |
+| SHA-2 | `sha2` | 0.11 |
 | Entropy | `getrandom` | 0.2 |
 
 ## Security notes
 
-- Moirai implements the RFC 7748 X25519 ladder with fixed-width RustCrypto field operations.
+- The maintenance provider delegates RFC 7748 key exchange to Dalek.
 - `X25519` key exchange rejects low-order (non-contributory) points.
-- Private keys are zeroed on drop via `zeroize`.
+- Dalek zeroizes the single-use X25519 secret and the shared secret on drop.
 - The AEAD confidentiality limit for AES-GCM is set to 2^23 messages per key
   (NIST SP 800-38D recommendation for random IV construction).
 
