@@ -8,19 +8,17 @@ use std::sync::Arc;
 
 use moirai_async::io::{AsyncReadExt, AsyncWriteExt};
 use moirai_async::net::{TcpListener, TcpStream};
+use moirai_core::executor::{ExecutorControl, TaskSpawner};
+use moirai_executor::HybridExecutor;
 use moirai_tls::rustls::pki_types::PrivateKeyDer;
 use moirai_tls::{
     ServerName, TlsAcceptor, TlsCertificate, TlsClientConfig, TlsClientStream, TlsConnector,
     TlsErrorKind, TlsPrivateKey, TlsRootStore, TlsServerConfig, TlsServerName,
 };
 
-const CHAIN_PEM: &[u8] = include_bytes!("../../tests/fixtures/localhost-cert.pem");
-const KEY_PEM: &[u8] = include_bytes!("../../tests/fixtures/localhost-key.pem");
+const CHAIN_PEM: &[u8] = include_bytes!("fixtures/localhost-cert.pem");
+const KEY_PEM: &[u8] = include_bytes!("fixtures/localhost-key.pem");
 const HTTP_1_1: &[u8] = b"http/1.1";
-
-fn runtime() -> moirai::Moirai {
-    moirai::Moirai::new().expect("test runtime")
-}
 
 fn server_config() -> TlsServerConfig {
     let chain = TlsCertificate::chain_from_pem(CHAIN_PEM).expect("fixture chain");
@@ -166,7 +164,7 @@ fn server_config_rejects_an_empty_chain_and_an_unloadable_key() {
 /// carry an encrypted echo over Moirai sockets.
 #[test]
 fn moirai_typed_server_and_client_complete_a_handshake() {
-    let rt = runtime();
+    let rt = HybridExecutor::new(Default::default()).expect("test executor");
     let acceptor = TlsAcceptor::from(
         server_config()
             .with_alpn_protocols(&[HTTP_1_1])
@@ -181,20 +179,22 @@ fn moirai_typed_server_and_client_complete_a_handshake() {
     let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
     let addr = listener.local_addr().expect("addr");
 
-    let server = rt.spawn_async(async move {
-        let (socket, _peer) = listener.accept().await.expect("accept");
-        let mut tls = acceptor.accept(socket).await.expect("server handshake");
-        assert!(tls.peer_certificates().is_none(), "no client auth");
-        let negotiated = (
-            tls.alpn_protocol().map(<[u8]>::to_vec),
-            tls.server_name().map(str::to_owned),
-        );
-        let mut buf = [0u8; 5];
-        tls.read_exact(&mut buf).await.expect("server read");
-        tls.write_all(&buf).await.expect("server echo");
-        tls.flush().await.expect("server flush");
-        (buf, negotiated)
-    });
+    let server = rt
+        .spawn_async(async move {
+            let (socket, _peer) = listener.accept().await.expect("accept");
+            let mut tls = acceptor.accept(socket).await.expect("server handshake");
+            assert!(tls.peer_certificates().is_none(), "no client auth");
+            let negotiated = (
+                tls.alpn_protocol().map(<[u8]>::to_vec),
+                tls.server_name().map(str::to_owned),
+            );
+            let mut buf = [0u8; 5];
+            tls.read_exact(&mut buf).await.expect("server read");
+            tls.write_all(&buf).await.expect("server echo");
+            tls.flush().await.expect("server flush");
+            (buf, negotiated)
+        })
+        .expect("spawn server task");
 
     let (echo, client_alpn) = rt.block_on(async move {
         let socket = TcpStream::connect(&addr.to_string())
@@ -231,7 +231,7 @@ fn moirai_typed_server_and_client_complete_a_handshake() {
 /// A Moirai-typed client that does not trust the server's root fails closed.
 #[test]
 fn moirai_typed_client_rejects_an_untrusted_server() {
-    let rt = runtime();
+    let rt = HybridExecutor::new(Default::default()).expect("test executor");
     let acceptor = TlsAcceptor::new(server_config());
     let connector = TlsConnector::from_client_config(TlsClientConfig::with_roots(
         TlsRootStore::with_webpki_roots(),
@@ -239,10 +239,12 @@ fn moirai_typed_client_rejects_an_untrusted_server() {
 
     let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let server = rt.spawn_async(async move {
-        let (socket, _peer) = listener.accept().await?;
-        acceptor.accept(socket).await.map(|_| ())
-    });
+    let server = rt
+        .spawn_async(async move {
+            let (socket, _peer) = listener.accept().await?;
+            acceptor.accept(socket).await.map(|_| ())
+        })
+        .expect("spawn server task");
 
     let result = rt.block_on(async move {
         let socket = TcpStream::connect(&addr.to_string())

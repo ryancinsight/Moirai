@@ -387,7 +387,7 @@ mod tests {
         }
 
         let fixture =
-            PrivateKeyDer::from_pem_slice(include_bytes!("../../tests/fixtures/localhost-key.pem"))
+            PrivateKeyDer::from_pem_slice(include_bytes!("../tests/fixtures/localhost-key.pem"))
                 .expect("valid RSA 2048 fixture");
         let private = rsa::PrivateKey::from_pkcs8_der(fixture.secret_der()).expect("PKCS#8 RSA");
         let pub_der = private

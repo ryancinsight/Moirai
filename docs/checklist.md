@@ -7,6 +7,9 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
 **Target Version**: 0.14.0 workspace cohort (15 core/runtime/network crates; moirai-crypto 0.13.0, moirai-stream 0.12.0 and moirai-async-macros 0.13.0 keep their own versions, moirai-quic is released separately, and moirai-webview stays 0.12.0 pending native hardware sign-off)
 
+- [x] [patch] Test the six [Métis dependencies](https://github.com/ryancinsight/Moirai/issues/976) from normalized archives on Rust 1.95. Check the locked APIs, advisory database and empty automatic cohort.
+- [ ] [minor] Verify named CI uploads for async-macros and crypto 0.13.0, transport and async 0.14.0, then TLS and HTTP 0.14.0. Check source, checksum, public paths and consumer behavior before each dependent.
+
 - [x] [patch] Cross-check the PAL 0.12.2 Windows icon path and tests for x64 MSVC.
 - [ ] [patch] Run the unbranded HWND test and the Métis branded reopen scenario on Windows before releasing PAL 0.12.2.
 

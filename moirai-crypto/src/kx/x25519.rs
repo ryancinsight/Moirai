@@ -1,112 +1,78 @@
-//! RFC 7748 X25519 with Fiat Crypto's generated Curve25519 field operations.
+//! RFC 7748 known answers for the provider and its Dalek dependency.
+use super::{ActiveKeyExchange, PublicKey, StaticSecret, X25519KeyExchange};
+use x25519_dalek::{X25519_BASEPOINT_BYTES as BASEPOINT, x25519};
 
-use std::hint::black_box;
+const ALICE: &str = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
+const BOB: &str = "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb";
 
-use zeroize::Zeroizing;
-
-mod field;
-
-use field::{Field, Limb};
-
-pub(super) const BASEPOINT: [u8; 32] = {
-    let mut point = [0; 32];
-    point[0] = 9;
-    point
-};
-
-pub(super) fn scalar_mult(scalar: &[u8; 32], u: [u8; 32]) -> [u8; 32] {
-    let (x, z) = ladder(scalar, u);
-    x.mul(&invert(&z)).to_bytes()
+fn bytes(hex: &str) -> [u8; 32] {
+    assert_eq!(hex.len(), 64);
+    std::array::from_fn(|index| u8::from_str_radix(&hex[index * 2..][..2], 16).unwrap())
 }
 
-pub(super) fn public_and_shared(
-    scalar: &[u8; 32],
-    peer: [u8; 32],
-) -> ([u8; 32], Zeroizing<[u8; 32]>) {
-    let (public_x, public_z) = ladder(scalar, BASEPOINT);
-    let (shared_x, shared_z) = ladder(scalar, peer);
-    // Invert both projective denominators together. A zero peer
-    // denominator produces a zero shared result, which TLS rejects.
-    let inverse = Zeroizing::new(invert(&public_z.mul(&shared_z)));
-    let public = public_x.mul(&shared_z.mul(&inverse)).to_bytes();
-    let shared = Zeroizing::new(shared_x.mul(&public_z.mul(&inverse)).to_bytes());
-    (public, shared)
+#[test]
+fn rfc_7748_key_exchange() {
+    let alice = bytes(ALICE);
+    let bob = bytes(BOB);
+    let alice_public = x25519(alice, BASEPOINT);
+    let bob_public = x25519(bob, BASEPOINT);
+    assert_eq!(
+        alice_public,
+        bytes("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+    );
+    assert_eq!(
+        bob_public,
+        bytes("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+    );
+    let expected = bytes("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+    assert_eq!(x25519(alice, bob_public), expected);
+    assert_eq!(x25519(bob, alice_public), expected);
+    let exchange = X25519KeyExchange::new(StaticSecret::from(alice));
+    assert_eq!(exchange.pub_key(), alice_public);
+    let shared = exchange.finish(PublicKey::from(bob_public)).unwrap();
+    assert_eq!(shared.secret_bytes(), expected);
 }
 
-fn ladder(scalar: &[u8; 32], mut u: [u8; 32]) -> (Zeroizing<Field>, Zeroizing<Field>) {
-    // RFC 7748 accepts both high-bit and non-canonical aliases of u.
-    u[31] &= 127;
-    let u = Field::from_bytes(&u);
-    let u_loose = u.loose();
-
-    // The clamped leading one initializes the ladder to (P, 2P).
-    let mut x2 = Zeroizing::new(u);
-    let mut z2 = Zeroizing::new(Field::ONE);
-    let (x, z) = double(&u, &Field::ONE);
-    let mut x3 = Zeroizing::new(x);
-    let mut z3 = Zeroizing::new(z);
-    let mut previous_bit = 0;
-
-    for bit_index in (3..254).rev() {
-        let bit = (scalar[bit_index / 8] >> (bit_index % 8)) & 1;
-        let mask = swap_mask(previous_bit ^ bit);
-        Field::conditional_swap(&mut x2, &mut x3, mask);
-        Field::conditional_swap(&mut z2, &mut z3, mask);
-        previous_bit = bit;
-
-        // Differential addition and doubling keep the two ladder entries
-        // one input point apart.
-        let sum2 = x2.add(&z2);
-        let diff2 = x2.sub(&z2);
-        let diagonal = x3.sub(&z3).mul(&sum2);
-        let other_diagonal = x3.add(&z3).mul(&diff2);
-        *x3 = diagonal.add(&other_diagonal).square();
-        *z3 = u_loose.mul(&diagonal.sub(&other_diagonal).square().loose());
-        (*x2, *z2) = double_from_squares(sum2.square(), diff2.square());
+#[test]
+fn rfc_7748_repeated_multiplication() {
+    let (mut scalar, mut u) = (BASEPOINT, BASEPOINT);
+    for round in 0..1000 {
+        (scalar, u) = (x25519(scalar, u), scalar);
+        if round == 0 {
+            assert_eq!(
+                scalar,
+                bytes("422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079")
+            );
+        }
     }
+    assert_eq!(
+        scalar,
+        bytes("684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51")
+    );
+}
 
-    let mask = swap_mask(previous_bit);
-    Field::conditional_swap(&mut x2, &mut x3, mask);
-    Field::conditional_swap(&mut z2, &mut z3, mask);
-    // The three cleared low bits only double the selected point.
-    for _ in 0..3 {
-        (*x2, *z2) = double(&x2, &z2);
+#[test]
+fn accepts_high_bit_and_noncanonical_aliases() {
+    let alice = bytes(ALICE);
+    for offset in 0..19 {
+        let mut canonical = [0; 32];
+        canonical[0] = offset;
+        let expected = x25519(alice, canonical);
+
+        let mut alias = [255; 32];
+        alias[0] = 237 + offset; // p + offset
+        assert_eq!(x25519(alice, alias), expected);
+        alias[31] = 127;
+        assert_eq!(x25519(alice, alias), expected);
     }
-
-    (x2, z2)
 }
 
-fn swap_mask(bit: u8) -> Limb {
-    // Keep the optimizer from inferring a Boolean selection from the mask.
-    black_box(Limb::from(bit).wrapping_neg())
+#[test]
+fn ignores_the_scalar_bits_overwritten_by_clamping() {
+    let scalar = bytes(ALICE);
+    let peer = x25519(bytes(BOB), BASEPOINT);
+    let mut alias = scalar;
+    alias[0] ^= 0b0000_0111;
+    alias[31] ^= 0b1100_0000;
+    assert_eq!(x25519(alias, peer), x25519(scalar, peer));
 }
-
-fn double(x: &Field, z: &Field) -> (Field, Field) {
-    double_from_squares(x.add(z).square(), x.sub(z).square())
-}
-
-fn double_from_squares(sum_sq: Field, diff_sq: Field) -> (Field, Field) {
-    let difference = sum_sq.sub(&diff_sq);
-    // With E = AA - BB, AA + 121665*E equals BB + 121666*E.
-    let z = difference.mul(&diff_sq.add(&difference.mul_121666()));
-    (sum_sq.mul(&diff_sq), z)
-}
-
-fn invert(z: &Field) -> Field {
-    // Fixed addition chain for z^(2^255 - 21). Each ones_N is z^(2^N - 1).
-    let z2 = z.square();
-    let z9 = z2.square_n(2).mul(z);
-    let z11 = z9.mul(&z2);
-    let ones_5 = z11.square().mul(&z9);
-    let ones_10 = ones_5.square_n(5).mul(&ones_5);
-    let ones_20 = ones_10.square_n(10).mul(&ones_10);
-    let ones_40 = ones_20.square_n(20).mul(&ones_20);
-    let ones_50 = ones_40.square_n(10).mul(&ones_10);
-    let ones_100 = ones_50.square_n(50).mul(&ones_50);
-    let ones_200 = ones_100.square_n(100).mul(&ones_100);
-    let ones_250 = ones_200.square_n(50).mul(&ones_50);
-    ones_250.square_n(5).mul(&z11)
-}
-
-#[cfg(test)]
-mod tests;

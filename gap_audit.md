@@ -1,5 +1,28 @@
 # Moirai gap audit
 
+## Métis dependency release [minor]
+
+The original packaged tests lost workspace-relative PEM fixtures and the
+unversioned runtime dev-dependency. Archive builds alone missed both errors.
+Packages now carry matching fixtures and use the versioned executor.
+Rust 1.95 rejected the unfulfilled lint expectation in the timeout projection
+with warnings denied. An explicit type witness keeps the coherence check live.
+
+Review found that the HTTP test replied based on path alone (#979). All four
+mutations passed before the fix. Dropping, duplicating, changing or leaking
+the Range field now fails the assertion on bytes received on the same socket.
+The provider README also reflects the dependency and signature tables (#980).
+
+The first six-archive rehearsal passed 363 tests and 131 doctests at the Rust
+floor. The source suite passed 367 tests with Rust 1.97. The locked API audit
+reported timer diagnostics and a duration constant now exported from PAL, and
+two I/O adapters now exported from async. Check those paths in external
+consumers. The macro comparison uses separate rustdoc JSON because the shared
+library selection omits proc macros. Check the changed input rules at compile
+time. [#976](https://github.com/ryancinsight/Moirai/issues/976) tracks public
+receipts and downstream verification. The [release provider](moirai-crypto/RELEASE.md)
+has a separate boundary from the development candidate in #744.
+
 ## Win32 application icon [patch]
 
 At `c910832b`, creating an HWND never supplied a caption or Alt+Tab icon.

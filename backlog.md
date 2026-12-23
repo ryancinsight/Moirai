@@ -2,6 +2,11 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Métis dependency release [minor]
+
+- [x] [patch] Package the public test fixtures, use the shared executor and compare named releases with locked archives (#974, #975). Check the timeout guard at the Rust floor (#977).
+- [ ] [minor] Verify the [six named releases](https://github.com/ryancinsight/Moirai/issues/976) in dependency order with CI receipts and independent consumers. Keep #744 on the development branch for separate qualification.
+
 ## Win32 application icon [patch]
 
 - [x] [patch] Use executable artwork for both window sizes under [ADR 0049](docs/adr/0049-win32-window-provider.md).
@@ -25,7 +30,8 @@
 - Baseline: `moirai-runtime 0.12.0` is published under that Cargo package name and imports as `moirai`. The cached sparse index confirms 18 of the 19 exact publish-enabled manifest versions, including `moirai-crypto 0.12.1`. `moirai-webview 0.12.0` needs a fresh registry check and a distribution decision. The Python binding is a separate PyPI distribution.
 - [x] [patch] Release [moirai-crypto 0.12.1](https://crates.io/crates/moirai-crypto/0.12.1) and verify the unwaived dependency audit, archive provenance, six RSA signature schemes and independent TLS consumer at the supported Rust floor. Downstream adoption is tracked in [Metis #589](https://github.com/ryancinsight/metis/pull/589) and [RITK #1107](https://github.com/ryancinsight/ritk/pull/1107).
 - [ ] [patch] Qualify the Moirai-owned X25519 candidate in [#744](https://github.com/ryancinsight/Moirai/pull/744). The merged source uses Fiat Crypto's 32- and 64-bit field operations and shares the server's X25519 inversion. Review the optimized ladder and field operations for secret-dependent control flow and memory access on supported release targets. Reproduce the same-host X25519 and handshake benchmarks on the release hosts, then run the hosted dependency audit and transport gates at the candidate revision.
-- [ ] [patch] Release `moirai-crypto 0.12.2`, then `moirai-tls 0.12.1`, then `moirai-http 0.12.1`. The new HTTP WebSocket upgrade requires the fixed-array decoder and corrected streaming SHA-1 from the crypto patch. Verify the named versions in a clean registry consumer after publication.
+- [x] [patch] Release [moirai-crypto 0.12.2](https://crates.io/crates/moirai-crypto/0.12.2).
+- [ ] [patch] For the 0.12 line release `moirai-tls 0.12.1`, then `moirai-http 0.12.1`. The new HTTP WebSocket upgrade requires the fixed-array decoder and corrected streaming SHA-1 from the crypto patch. Verify the named versions in a clean registry consumer after publication.
 - [x] [patch] Publish [moirai-pal 0.12.1](https://crates.io/crates/moirai-pal/0.12.1) and [verify the registry checksum and native consumer](gap_audit.md#pal-0121-registry-verification).
 - [ ] [patch] Qualify vectored transport in [MOI-FUTURES-IO-COMPAT-001](#MOI-FUTURES-IO-COMPAT-001). Publish `moirai-async 0.12.1`, `moirai-tls 0.12.2`, and `moirai-http 0.12.2` in dependency order. Verify HTTP over plain TCP and TLS from a clean registry consumer.
 - [ ] [patch] Qualify `moirai-http 0.12.3` with the response-parser corpus and hosted transport checks. The bounded reader decodes payload into its final buffer and preserves exact wire-byte limits across all three body modes. On arm64 macOS, a 1 MiB chunked fixture reduced peak live requested heap from 3,149,965 to 1,056,899 bytes and allocation or reallocation calls from 794 to 15. Publish after the vectored I/O patch.

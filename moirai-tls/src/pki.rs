@@ -17,7 +17,7 @@ use crate::{TlsError, TlsErrorKind};
 /// ```
 /// use moirai_tls::TlsCertificate;
 ///
-/// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/localhost-cert.pem")).unwrap();
+/// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost-cert.pem")).unwrap();
 /// let leaf = TlsCertificate::from_pem(&pem).unwrap();
 /// let chain = TlsCertificate::chain_from_pem(&pem).unwrap();
 /// assert_eq!(chain.len(), 3);
@@ -51,7 +51,7 @@ impl TlsCertificate {
     /// ```
     /// use moirai_tls::TlsCertificate;
     ///
-    /// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/localhost-cert.pem")).unwrap();
+    /// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost-cert.pem")).unwrap();
     /// assert!(!TlsCertificate::from_pem(&pem).unwrap().as_der().is_empty());
     /// ```
     pub fn from_pem(pem: &[u8]) -> Result<Self, TlsError> {
@@ -70,7 +70,7 @@ impl TlsCertificate {
     /// ```
     /// use moirai_tls::TlsCertificate;
     ///
-    /// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/localhost-cert.pem")).unwrap();
+    /// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost-cert.pem")).unwrap();
     /// assert_eq!(TlsCertificate::chain_from_pem(&pem).unwrap().len(), 3);
     /// assert!(TlsCertificate::chain_from_pem(b"").is_err());
     /// ```
@@ -170,7 +170,7 @@ impl From<TlsCertificate> for CertificateDer<'static> {
 /// ```
 /// use moirai_tls::TlsPrivateKey;
 ///
-/// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/localhost-key.pem")).unwrap();
+/// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost-key.pem")).unwrap();
 /// let key = TlsPrivateKey::from_pem(&pem).unwrap();
 /// assert_eq!(format!("{key:?}"), "TlsPrivateKey { .. }");
 /// ```
@@ -187,7 +187,7 @@ impl TlsPrivateKey {
     /// ```
     /// use moirai_tls::{TlsErrorKind, TlsPrivateKey};
     ///
-    /// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/localhost-key.pem")).unwrap();
+    /// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost-key.pem")).unwrap();
     /// assert!(TlsPrivateKey::from_pem(&pem).is_ok());
     /// assert_eq!(
     ///     TlsPrivateKey::from_pem(b"").unwrap_err().kind(),
@@ -260,7 +260,7 @@ impl TlsPrivateKey {
     /// ```
     /// use moirai_tls::TlsPrivateKey;
     ///
-    /// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/localhost-key.pem")).unwrap();
+    /// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost-key.pem")).unwrap();
     /// let key = TlsPrivateKey::from_pem(&pem).unwrap();
     /// assert!(TlsPrivateKey::from_der(key.secret_der().to_vec()).is_ok());
     /// ```
@@ -275,7 +275,7 @@ impl TlsPrivateKey {
     /// use moirai_tls::TlsPrivateKey;
     /// use rustls_pki_types::{PrivateKeyDer, pem::PemObject};
     ///
-    /// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/localhost-key.pem")).unwrap();
+    /// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost-key.pem")).unwrap();
     /// let raw = PrivateKeyDer::from_pem_slice(&pem).unwrap();
     /// let key = TlsPrivateKey::from_rustls(raw.clone_key());
     /// assert_eq!(key.into_rustls().secret_der(), raw.secret_der());
@@ -292,7 +292,7 @@ impl TlsPrivateKey {
     /// ```
     /// use moirai_tls::TlsPrivateKey;
     ///
-    /// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/localhost-key.pem")).unwrap();
+    /// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost-key.pem")).unwrap();
     /// let key = TlsPrivateKey::from_pem(&pem).unwrap();
     /// let der = key.secret_der().to_vec();
     /// assert_eq!(key.into_rustls().secret_der(), der.as_slice());
@@ -337,7 +337,7 @@ impl fmt::Debug for TlsPrivateKey {
 /// use moirai_tls::TlsPrivateKey;
 /// use rustls_pki_types::{PrivateKeyDer, pem::PemObject};
 ///
-/// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/localhost-key.pem")).unwrap();
+/// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost-key.pem")).unwrap();
 /// let key = TlsPrivateKey::from(PrivateKeyDer::from_pem_slice(&pem).unwrap());
 /// assert!(!key.secret_der().is_empty());
 /// ```
@@ -353,7 +353,7 @@ impl From<PrivateKeyDer<'static>> for TlsPrivateKey {
 /// use moirai_tls::TlsPrivateKey;
 /// use rustls_pki_types::PrivateKeyDer;
 ///
-/// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/localhost-key.pem")).unwrap();
+/// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost-key.pem")).unwrap();
 /// let raw = PrivateKeyDer::from(TlsPrivateKey::from_pem(&pem).unwrap());
 /// assert!(!raw.secret_der().is_empty());
 /// ```
@@ -372,7 +372,7 @@ impl From<TlsPrivateKey> for PrivateKeyDer<'static> {
 /// ```
 /// use moirai_tls::{TlsCertificate, TlsRootStore};
 ///
-/// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/localhost-cert.pem")).unwrap();
+/// let pem = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost-cert.pem")).unwrap();
 /// let root = TlsCertificate::chain_from_pem(&pem).unwrap().pop().unwrap();
 /// let mut roots = TlsRootStore::empty();
 /// roots.add(root).unwrap();

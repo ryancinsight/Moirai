@@ -67,7 +67,7 @@ resistance primitive.
 
 | Group | Algorithm | Crate |
 |-------|-----------|-------|
-| `X25519` | Curve25519 ECDH (RFC 7748) | Moirai ladder and `fiat-crypto` field arithmetic |
+| `X25519` | Curve25519 ECDH (RFC 7748) | `x25519-dalek` |
 | `secp256r1` (P-256) | NIST P-256 ECDH | `p256` |
 
 ### Certificate signature verification
@@ -78,10 +78,14 @@ resistance primitive.
 | `ecdsa_secp384r1_sha384` | ECDSA + P-384 + SHA-384 | `p384` |
 | `rsa_pkcs1_sha256` | RSA-PKCS1 + SHA-256 | `rsa` |
 | `rsa_pkcs1_sha384` | RSA-PKCS1 + SHA-384 | `rsa` |
+| `rsa_pkcs1_sha512` | RSA-PKCS1 + SHA-512 | `rsa` |
 | `rsa_pss_rsae_sha256` | RSA-PSS + SHA-256 | `rsa` |
 | `rsa_pss_rsae_sha384` | RSA-PSS + SHA-384 | `rsa` |
+| `rsa_pss_rsae_sha512` | RSA-PSS + SHA-512 | `rsa` |
 
-RSA signing also supports SHA-512 for PKCS#1 v1.5 and RSA-PSS.
+Certificate chains also accept ECDSA with P-256 and SHA-384 or P-384 and
+SHA-256. These combinations are limited to chain verification. RSA signing
+supports SHA-512 for PKCS#1 v1.5 and RSA-PSS.
 
 ## Usage
 
@@ -155,18 +159,18 @@ cargo build -p moirai-crypto 2>&1 | grep -i 'running.*build.rs\|cc\|cmake\|nasm'
 |-----------|-------|---------|
 | AES-GCM | `aes-gcm` | 0.10 |
 | ChaCha20-Poly1305 | `chacha20poly1305` | 0.10 |
-| X25519 field arithmetic | `crypto-bigint` | 0.7.11 |
-| P-256 | `p256` | 0.13 |
-| P-384 | `p384` | 0.13 |
-| RSA | `rsa` | 0.9 |
-| HMAC | `hmac` | 0.12 |
-| HKDF | `hkdf` | 0.12 |
-| SHA-2 | `sha2` | 0.10 |
+| X25519 | `x25519-dalek` / `curve25519-dalek` | 3 / 5.1 |
+| P-256 | `p256` | 0.14 |
+| P-384 | `p384` | 0.14 |
+| RSA | `rsa` | 0.10 |
+| HMAC | `hmac` | 0.13 |
+| HKDF | `hkdf` | 0.13 |
+| SHA-2 | `sha2` | 0.11 |
 | Entropy | `getrandom` | 0.2 |
 
 ## Security notes
 
-- Moirai implements the RFC 7748 X25519 ladder with fixed-width RustCrypto field operations.
+- [The 0.13 release](RELEASE.md) uses the Dalek implementation of RFC 7748.
 - `X25519` key exchange rejects low-order (non-contributory) points.
 - Private keys are zeroed on drop via `zeroize`.
 - The AEAD confidentiality limit for AES-GCM is set to 2^23 messages per key

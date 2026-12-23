@@ -176,7 +176,7 @@ impl From<TlsClientConfig> for Arc<ClientConfig> {
 /// ```
 /// use moirai_tls::{TlsAcceptor, TlsCertificate, TlsPrivateKey, TlsServerConfig};
 ///
-/// let fixture = |name: &str| std::fs::read(format!("{}/../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+/// let fixture = |name: &str| std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
 /// let chain = TlsCertificate::chain_from_pem(&fixture("localhost-cert.pem")).unwrap();
 /// let key = TlsPrivateKey::from_pem(&fixture("localhost-key.pem")).unwrap();
 /// let config = TlsServerConfig::new(chain, key).unwrap();
@@ -199,7 +199,7 @@ impl TlsServerConfig {
     /// ```
     /// use moirai_tls::{TlsErrorKind, TlsPrivateKey, TlsServerConfig};
     ///
-    /// let key = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/localhost-key.pem")).unwrap();
+    /// let key = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost-key.pem")).unwrap();
     /// let key = TlsPrivateKey::from_pem(&key).unwrap();
     /// let error = TlsServerConfig::new(Vec::new(), key).unwrap_err();
     /// assert_eq!(error.kind(), TlsErrorKind::InvalidCertificate);
@@ -233,7 +233,7 @@ impl TlsServerConfig {
     /// ```
     /// use moirai_tls::{TlsCertificate, TlsErrorKind, TlsPrivateKey, TlsServerConfig};
     ///
-    /// let fixture = |name: &str| std::fs::read(format!("{}/../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    /// let fixture = |name: &str| std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     /// let chain = TlsCertificate::chain_from_pem(&fixture("localhost-cert.pem")).unwrap();
     /// let key = TlsPrivateKey::from_pem(&fixture("localhost-key.pem")).unwrap();
     /// let config = TlsServerConfig::new(chain, key)
@@ -255,7 +255,7 @@ impl TlsServerConfig {
     /// ```
     /// use moirai_tls::{TlsCertificate, TlsPrivateKey, TlsServerConfig};
     ///
-    /// let fixture = |name: &str| std::fs::read(format!("{}/../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    /// let fixture = |name: &str| std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     /// let chain = TlsCertificate::chain_from_pem(&fixture("localhost-cert.pem")).unwrap();
     /// let key = TlsPrivateKey::from_pem(&fixture("localhost-key.pem")).unwrap();
     /// assert_eq!(TlsServerConfig::new(chain, key).unwrap().alpn_protocols().len(), 0);
@@ -270,7 +270,7 @@ impl TlsServerConfig {
     /// use std::sync::Arc;
     /// use moirai_tls::{TlsCertificate, TlsPrivateKey, TlsServerConfig};
     ///
-    /// let fixture = |name: &str| std::fs::read(format!("{}/../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    /// let fixture = |name: &str| std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     /// let chain = TlsCertificate::chain_from_pem(&fixture("localhost-cert.pem")).unwrap();
     /// let key = TlsPrivateKey::from_pem(&fixture("localhost-key.pem")).unwrap();
     /// let raw = TlsServerConfig::new(chain, key).unwrap().into_rustls();
@@ -287,7 +287,7 @@ impl TlsServerConfig {
     /// ```
     /// use moirai_tls::{TlsCertificate, TlsPrivateKey, TlsServerConfig};
     ///
-    /// let fixture = |name: &str| std::fs::read(format!("{}/../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    /// let fixture = |name: &str| std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
     /// let chain = TlsCertificate::chain_from_pem(&fixture("localhost-cert.pem")).unwrap();
     /// let key = TlsPrivateKey::from_pem(&fixture("localhost-key.pem")).unwrap();
     /// let raw = TlsServerConfig::new(chain, key).unwrap().with_alpn_protocols(&[b"h2"]).unwrap().into_rustls();
@@ -304,7 +304,7 @@ impl TlsServerConfig {
 /// ```
 /// use moirai_tls::{TlsCertificate, TlsPrivateKey, TlsServerConfig};
 ///
-/// let fixture = |name: &str| std::fs::read(format!("{}/../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+/// let fixture = |name: &str| std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
 /// let chain = TlsCertificate::chain_from_pem(&fixture("localhost-cert.pem")).unwrap();
 /// let key = TlsPrivateKey::from_pem(&fixture("localhost-key.pem")).unwrap();
 /// let raw = TlsServerConfig::new(chain, key).unwrap().into_rustls();
@@ -322,7 +322,7 @@ impl From<Arc<ServerConfig>> for TlsServerConfig {
 /// use std::sync::Arc;
 /// use moirai_tls::{TlsCertificate, TlsPrivateKey, TlsServerConfig};
 ///
-/// let fixture = |name: &str| std::fs::read(format!("{}/../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+/// let fixture = |name: &str| std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
 /// let chain = TlsCertificate::chain_from_pem(&fixture("localhost-cert.pem")).unwrap();
 /// let key = TlsPrivateKey::from_pem(&fixture("localhost-key.pem")).unwrap();
 /// let raw = TlsServerConfig::new(chain, key).unwrap().into_rustls();
@@ -340,7 +340,7 @@ impl From<ServerConfig> for TlsServerConfig {
 /// use std::sync::Arc;
 /// use moirai_tls::{TlsCertificate, TlsPrivateKey, TlsServerConfig, rustls::ServerConfig};
 ///
-/// let fixture = |name: &str| std::fs::read(format!("{}/../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+/// let fixture = |name: &str| std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
 /// let chain = TlsCertificate::chain_from_pem(&fixture("localhost-cert.pem")).unwrap();
 /// let key = TlsPrivateKey::from_pem(&fixture("localhost-key.pem")).unwrap();
 /// let _raw: Arc<ServerConfig> = TlsServerConfig::new(chain, key).unwrap().into();

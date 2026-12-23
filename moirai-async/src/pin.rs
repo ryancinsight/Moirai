@@ -49,13 +49,17 @@ macro_rules! pin_future {
                     ::core::iter::IntoIterator>::Item: ::core::marker::Unpin,
             {}
 
-            #[expect(dead_code, reason = "the overlapping impls enforce the Drop restriction")]
             trait NoCustomDrop {}
 
             #[expect(drop_bounds, reason = "the bound exists to make a custom Drop impl overlap and fail coherence")]
             impl<T: ::core::ops::Drop> NoCustomDrop for T {}
 
             impl<$parameter> NoCustomDrop for $adapter<$parameter> {}
+
+            // Check that the adapter participates in the overlap guard even
+            // for a future with no destructor of its own.
+            const fn require_guard<T: NoCustomDrop>() {}
+            require_guard::<$adapter<::core::future::Ready<()>>>();
         };
     };
 }

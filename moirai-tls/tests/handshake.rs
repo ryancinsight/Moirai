@@ -10,15 +10,13 @@ use std::time::Duration;
 use moirai_async::io::{AsyncReadExt, AsyncWriteExt};
 use moirai_async::net::{TcpListener, TcpStream};
 use moirai_async::timer::timeout;
+use moirai_core::executor::{ExecutorControl, TaskSpawner};
+use moirai_executor::HybridExecutor;
 use moirai_tls::rustls::{CertificateError, Error as RustlsError, ServerConfig};
 use moirai_tls::{ServerName, TlsConnector, ToFuturesIo, ToMoiraiIo, client_config_with_roots};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 
 const REJECTED_HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
-
-fn runtime() -> moirai::Moirai {
-    moirai::Moirai::new().expect("test runtime")
-}
 
 fn certificate_error(error: &io::Error) -> &CertificateError {
     let rustls_error = error
@@ -31,7 +29,7 @@ fn certificate_error(error: &io::Error) -> &CertificateError {
     certificate_error
 }
 
-fn assert_rejected_server_terminated(server: moirai::TaskHandle<io::Result<()>>) {
+fn assert_rejected_server_terminated(server: moirai_core::TaskHandle<io::Result<()>>) {
     let result = server
         .join()
         .expect("server task remains attached")
@@ -90,8 +88,8 @@ fn fixture_acceptor<const CHAIN_LEN: usize>(
 /// Deterministic localhost certificate + key and a matching `rustls` server acceptor.
 fn server_acceptor() -> (CertificateDer<'static>, futures_rustls::TlsAcceptor) {
     fixture_acceptor::<3>(
-        include_bytes!("../../tests/fixtures/localhost-cert.pem"),
-        include_bytes!("../../tests/fixtures/localhost-key.pem"),
+        include_bytes!("fixtures/localhost-cert.pem"),
+        include_bytes!("fixtures/localhost-key.pem"),
     )
 }
 
@@ -99,33 +97,35 @@ fn server_acceptor() -> (CertificateDer<'static>, futures_rustls::TlsAcceptor) {
 /// to 2024-12-31) under a valid root, so only the lifetime check can fail.
 fn expired_server_acceptor() -> (CertificateDer<'static>, futures_rustls::TlsAcceptor) {
     fixture_acceptor::<2>(
-        include_bytes!("../../tests/fixtures/expired-cert.pem"),
-        include_bytes!("../../tests/fixtures/expired-key.pem"),
+        include_bytes!("fixtures/expired-cert.pem"),
+        include_bytes!("fixtures/expired-key.pem"),
     )
 }
 
 #[test]
 fn tls_round_trip_trusted_cert() {
-    let rt = runtime();
+    let rt = HybridExecutor::new(Default::default()).expect("test executor");
     let (cert_der, acceptor) = server_acceptor();
 
     let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
     let addr = listener.local_addr().expect("addr");
 
     // Server: accept, TLS-accept, echo a 5-byte plaintext frame.
-    let server = rt.spawn_async(async move {
-        let (sock, _peer) = listener.accept().await.expect("accept");
-        let tls = acceptor
-            .accept(ToFuturesIo(sock))
-            .await
-            .expect("server handshake");
-        let mut stream = ToMoiraiIo(tls);
-        let mut buf = [0u8; 5];
-        stream.read_exact(&mut buf).await.expect("server read");
-        stream.write_all(&buf).await.expect("server echo");
-        stream.flush().await.expect("server flush");
-        buf
-    });
+    let server = rt
+        .spawn_async(async move {
+            let (sock, _peer) = listener.accept().await.expect("accept");
+            let tls = acceptor
+                .accept(ToFuturesIo(sock))
+                .await
+                .expect("server handshake");
+            let mut stream = ToMoiraiIo(tls);
+            let mut buf = [0u8; 5];
+            stream.read_exact(&mut buf).await.expect("server read");
+            stream.write_all(&buf).await.expect("server echo");
+            stream.flush().await.expect("server flush");
+            buf
+        })
+        .expect("spawn server task");
 
     // Client trusts the fixture root CA.
     let mut roots = moirai_tls::rustls::RootCertStore::empty();
@@ -156,13 +156,15 @@ fn tls_round_trip_trusted_cert() {
 
 #[test]
 fn tls_handshake_fails_closed_for_untrusted_cert() {
-    let rt = runtime();
+    let rt = HybridExecutor::new(Default::default()).expect("test executor");
     let (_server_cert, acceptor) = server_acceptor();
 
     let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
     let addr = listener.local_addr().expect("addr");
 
-    let server = rt.spawn_async(accept_rejected_handshake(listener, acceptor));
+    let server = rt
+        .spawn_async(accept_rejected_handshake(listener, acceptor))
+        .expect("spawn server task");
 
     // Client trusts only the unrelated Mozilla roots, NOT the fixture root.
     let connector = TlsConnector::with_webpki_roots();
@@ -189,13 +191,15 @@ fn tls_handshake_fails_closed_for_untrusted_cert() {
 /// socket-level client, not just the pure-Rust provider.
 #[test]
 fn tls_handshake_fails_closed_for_wrong_hostname() {
-    let rt = runtime();
+    let rt = HybridExecutor::new(Default::default()).expect("test executor");
     let (cert_der, acceptor) = server_acceptor();
 
     let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
     let addr = listener.local_addr().expect("addr");
 
-    let server = rt.spawn_async(accept_rejected_handshake(listener, acceptor));
+    let server = rt
+        .spawn_async(accept_rejected_handshake(listener, acceptor))
+        .expect("spawn server task");
 
     // Client trusts the fixture root CA but connects for a name the
     // certificate does not cover.
@@ -229,13 +233,15 @@ fn tls_handshake_fails_closed_for_wrong_hostname() {
 /// not just present in the pure-Rust provider.
 #[test]
 fn tls_handshake_fails_closed_for_expired_cert() {
-    let rt = runtime();
+    let rt = HybridExecutor::new(Default::default()).expect("test executor");
     let (root_der, acceptor) = expired_server_acceptor();
 
     let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
     let addr = listener.local_addr().expect("addr");
 
-    let server = rt.spawn_async(accept_rejected_handshake(listener, acceptor));
+    let server = rt
+        .spawn_async(accept_rejected_handshake(listener, acceptor))
+        .expect("spawn server task");
 
     // Client trusts the fixture root CA; only the leaf's lifetime is invalid.
     let mut roots = moirai_tls::rustls::RootCertStore::empty();
