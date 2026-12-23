@@ -304,3 +304,21 @@ fn lifo_slot_budget_prevents_starvation_of_external_job() {
     assert_eq!(link.load(Ordering::Relaxed), LINKS);
     scheduler.shutdown();
 }
+
+#[test]
+fn worker_slots_are_contiguous_and_sector_isolated() {
+    use super::super::types::WorkerState;
+    use moirai_utils::DESTRUCTIVE_INTERFERENCE_SIZE as SECTOR;
+    let scheduler = ThreadScheduler::new(3, "worker-layout").unwrap();
+    let slots: &[WorkerState] = &scheduler.inner.workers;
+    assert_eq!(slots.len(), 3);
+    let stride = core::mem::size_of::<WorkerState>();
+    assert!(stride >= SECTOR && stride.is_multiple_of(SECTOR));
+    for pair in slots.windows(2) {
+        let left = core::ptr::from_ref(&pair[0]).addr();
+        let right = core::ptr::from_ref(&pair[1]).addr();
+        assert_eq!(left % SECTOR, 0);
+        assert_eq!(right - left, stride);
+    }
+    scheduler.shutdown();
+}

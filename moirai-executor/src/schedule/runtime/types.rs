@@ -214,7 +214,7 @@ pub struct SchedulerScope<
 }
 
 pub(super) struct SchedulerInner<const BLOCKING_QUEUE_CAPACITY: usize> {
-    pub(super) workers: Box<[Arc<WorkerState>]>,
+    pub(super) workers: Box<[WorkerState]>,
     pub(super) handles: Mutex<Vec<JoinHandle<()>>>,
     /// Counts only public scheduler handles, excluding worker-owned `Arc`s.
     ///
@@ -412,7 +412,9 @@ impl Drop for IndexedRegionGuard {
     }
 }
 
-/// Per-worker mutable state, individually heap-allocated (`Arc<WorkerState>`).
+/// Worker states live in one fixed slice owned by the shared scheduler.
+/// Workers borrow their slots through the scheduler's Arc. No slot escapes
+/// its owner or moves once the threads start.
 ///
 /// `_sector` is a zero-sized marker that raises the allocation's alignment to
 /// `moirai_utils::DESTRUCTIVE_INTERFERENCE_SIZE`, so two workers' states cannot

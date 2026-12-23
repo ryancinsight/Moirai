@@ -231,7 +231,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
                     local_queue_capacity,
                 );
                 queue_owners.push(owner);
-                Arc::new(super::super::types::WorkerState::new(queues))
+                super::super::types::WorkerState::new(queues)
             })
             .collect::<Vec<_>>()
             .into_boxed_slice();

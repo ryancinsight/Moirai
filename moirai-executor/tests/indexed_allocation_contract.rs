@@ -107,11 +107,20 @@ fn probe_scheduler_capacity(
         workers * LOCAL_QUEUE_PLANES,
         "construction must retain four direct local-queue buffers per worker"
     );
-    assert_eq!(
-        construction.direct.block_count(local_buffer_bytes),
-        workers * LOCAL_QUEUE_PLANES,
-        "each direct local-queue buffer must match the candidate capacity"
-    );
+    // Only the default priority starts at the requested capacity.
+    // At the minimum all four planes fall into the same size bucket.
+    let minimum = DequeCapacity::<LocalQueueProbe>::minimum().get();
+    let minimum_bytes = minimum * core::mem::size_of::<LocalQueueProbe>();
+    let secondary = workers * (LOCAL_QUEUE_PLANES - 1);
+    if capacity == minimum {
+        assert_eq!(
+            construction.direct.block_count(minimum_bytes),
+            workers + secondary
+        );
+    } else {
+        assert_eq!(construction.direct.block_count(local_buffer_bytes), workers);
+        assert_eq!(construction.direct.block_count(minimum_bytes), secondary);
+    }
 
     let first_label = format!("first fan-out capacity {capacity}");
     let ((), first) = allocation_ledger::footprint_window(&first_label, || {
