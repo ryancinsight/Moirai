@@ -96,12 +96,21 @@ pub(super) fn encode_response_head(
 ) -> io::Result<Vec<u8>> {
     let status = response.status;
     let reason = reason_phrase(status);
+    // RFC 9110 §8.6 forbids Content-Length on 204 (and 304 must not advertise a
+    // zero-length replacement representation). Keep 205 (which carries
+    // Content-Length: 0) and HEAD unchanged.
+    let send_content_length = !matches!(status, 204 | 304);
+    let content_length_len = if send_content_length {
+        content_length_line_len(response.body.len())
+    } else {
+        0
+    };
     let fixed_len = STATUS_PREFIX
         .len()
         .saturating_add(4) // Three status digits and the following space.
         .saturating_add(reason.len())
         .saturating_add(CRLF.len())
-        .saturating_add(content_length_line_len(response.body.len()))
+        .saturating_add(content_length_len)
         .saturating_add(field_line_len("Connection", CONNECTION_CLOSE.len()).expect("fixed header"))
         .saturating_add(CRLF.len());
     let head_len = response
@@ -127,7 +136,9 @@ pub(super) fn encode_response_head(
     for (name, value) in &response.headers {
         append_field(&mut head, name, value);
     }
-    append_content_length(&mut head, response.body.len())?;
+    if send_content_length {
+        append_content_length(&mut head, response.body.len())?;
+    }
     append_field(&mut head, "Connection", CONNECTION_CLOSE);
     head.extend_from_slice(CRLF);
     debug_assert_eq!(head.len(), head_len);
@@ -209,18 +220,25 @@ mod tests {
 
     #[test]
     fn encodes_exact_wire_size_and_rejects_one_byte_less() {
-        for (status, reason, length) in [
-            (200, "OK", 0),
-            (200, "OK", 9),
-            (204, "No Content", 0),
-            (299, "Unknown", 10),
-            (503, "Service Unavailable", 1_000),
+        for (status, reason, length, expects_cl) in [
+            (200, "OK", 0, true),
+            (200, "OK", 9, true),
+            (204, "No Content", 0, false),
+            (205, "Unknown", 0, true),
+            (299, "Unknown", 10, true),
+            (304, "Not Modified", 0, false),
+            (503, "Service Unavailable", 1_000, true),
         ] {
             let mut response = HttpResponse::new(status, vec![b'x'; length]).expect("valid status");
             response.set_header("X-Name", "café").expect("valid UTF-8");
             response.set_header("X-Next", "\t1").expect("valid tab");
+            let cl = if expects_cl {
+                format!("Content-Length: {length}\r\n")
+            } else {
+                String::new()
+            };
             let expected = format!(
-                "HTTP/1.1 {status} {reason}\r\nX-Name: café\r\nX-Next: \t1\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 {status} {reason}\r\nX-Name: café\r\nX-Next: \t1\r\n{cl}Connection: close\r\n\r\n"
             );
             let wire_len = expected.len().saturating_add(length);
             let head = encode_response_head(&response, wire_len).expect("inclusive byte limit");
