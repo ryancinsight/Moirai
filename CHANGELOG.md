@@ -71,7 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   separately, eliminating the body-sized request buffer and intermediate
   header string allocations.
 
-## moirai-crypto 0.12.2 — Unreleased
+## moirai-crypto 0.12.2 — 2026-12-23
+
+[Published package](https://crates.io/crates/moirai-crypto/0.12.2) ·
+[Archive and consumer verification](gap_audit.md#crypto-maintenance-0122-patch)
 
 ### Fixed
 
