@@ -2,6 +2,11 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Native accessibility transport [minor]
+
+- [x] [minor] Share the [validated projection](moirai-pal/src/window_accessibility/design.md) between Win32 and opt-in desktop hosts.
+- [ ] [minor] Qualify installed input engines and screen readers with the consuming host before release.
+
 ## Win32 application icon [patch]
 
 - [x] [patch] Use executable artwork for both window sizes under [ADR 0049](docs/adr/0049-win32-window-provider.md).

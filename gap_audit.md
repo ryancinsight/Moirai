@@ -1,5 +1,12 @@
 # Moirai gap audit
 
+## Native accessibility transport [minor]
+
+At `a1aaf7d1`, macOS and Linux cannot enable `desktop-accessibility`.
+Port the [shared bridge](moirai-pal/src/window_accessibility/design.md)
+from `aa960634` onto the 0.14 cohort. The PAL contract covers conversion and
+bounded action decoding. OS clients and speech require a live host in Métis.
+
 ## Win32 application icon [patch]
 
 At `c910832b`, creating an HWND never supplied a caption or Alt+Tab icon.

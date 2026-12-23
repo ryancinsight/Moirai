@@ -23,6 +23,9 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 # the blocking `TcpStream::connect`.
 socket2.workspace = true
 
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+accesskit = { version = "0.25", optional = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -168,6 +171,7 @@ name = "webview_bridge_fixture"
 crate-type = ["cdylib"]
 
 [features]
+desktop-accessibility = ["dep:accesskit"]
 default = []
 metrics = ["moirai-core/metrics"]
 webview2 = ["dep:png", "dep:serde", "dep:serde_json", "dep:webview2-com", "dep:windows-core"]

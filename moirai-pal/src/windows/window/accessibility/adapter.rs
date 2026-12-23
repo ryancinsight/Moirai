@@ -1,6 +1,6 @@
 //! Windows UI Automation adapter and bounded action delivery.
 
-use accesskit::{Action, ActionData, ActionHandler, ActivationHandler, TreeUpdate};
+use accesskit::{ActionHandler, ActivationHandler, TreeUpdate};
 use accesskit_windows::{HWND, SubclassingAdapter};
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -10,7 +10,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use super::{
-    ACCESSIBILITY_WAKE_MESSAGE, AccessibilityAction, AccessibilityActionRequest, AccessibilityTree,
+    ACCESSIBILITY_WAKE_MESSAGE, AccessibilityActionRequest, AccessibilityTree,
     MAX_ACCESSIBILITY_ACTIONS,
 };
 
@@ -114,7 +114,7 @@ struct ActionSink {
 
 impl ActionHandler for ActionSink {
     fn do_action(&mut self, request: accesskit::ActionRequest) {
-        let Some(request) = action_request(request) else {
+        let Some(request) = AccessibilityActionRequest::from_accesskit(request) else {
             return;
         };
         let mut queue = match self.queue.lock() {
@@ -144,28 +144,4 @@ impl ActionHandler for ActionSink {
             queue.wake_failed = true;
         }
     }
-}
-
-pub(crate) fn action_request(
-    request: accesskit::ActionRequest,
-) -> Option<AccessibilityActionRequest> {
-    let (action, delta) = match request.action {
-        Action::Click => (AccessibilityAction::Activate, None),
-        Action::Focus => (AccessibilityAction::Focus, None),
-        Action::ReplaceSelectedText | Action::SetValue => (AccessibilityAction::SetValue, None),
-        Action::Increment => (AccessibilityAction::AdjustValue, Some(1)),
-        Action::Decrement => (AccessibilityAction::AdjustValue, Some(-1)),
-        Action::Expand | Action::Collapse => (AccessibilityAction::Open, None),
-        _ => return None,
-    };
-    let value = match request.data {
-        Some(ActionData::Value(value)) => Some(value.into()),
-        _ => None,
-    };
-    Some(AccessibilityActionRequest {
-        target_node: request.target_node.0,
-        action,
-        value,
-        delta,
-    })
 }

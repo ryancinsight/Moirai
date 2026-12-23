@@ -3,7 +3,6 @@
 use accesskit::{Action, ActionData, NodeId, TreeId};
 use std::io;
 
-use super::contract::accesskit_action;
 use super::*;
 
 fn node(id: u64, role: AccessibilityRole, name: &str) -> AccessibilityNode {
@@ -38,10 +37,7 @@ fn validates_connected_tree_and_preserves_accesskit_semantics() {
     assert_eq!(button.keyboard_shortcut(), Some("Control+Enter"));
     assert_eq!(button.is_expanded(), Some(false));
     assert_eq!(button.is_selected(), Some(false));
-    assert_eq!(
-        accesskit_action(AccessibilityAction::Activate),
-        Action::Click
-    );
+    assert!(button.supports_action(Action::Click));
 }
 
 #[test]
@@ -139,7 +135,7 @@ fn rejects_unbounded_text_and_invalid_focus() {
 
 #[test]
 fn maps_platform_actions_to_bounded_requests() {
-    let request = action_request(accesskit::ActionRequest {
+    let request = AccessibilityActionRequest::from_accesskit(accesskit::ActionRequest {
         action: Action::ReplaceSelectedText,
         target_tree: TreeId::ROOT,
         target_node: NodeId::from(9),
@@ -155,7 +151,7 @@ fn maps_platform_actions_to_bounded_requests() {
             delta: None,
         }
     );
-    let set_value = action_request(accesskit::ActionRequest {
+    let set_value = AccessibilityActionRequest::from_accesskit(accesskit::ActionRequest {
         action: Action::SetValue,
         target_tree: TreeId::ROOT,
         target_node: NodeId::from(9),
@@ -164,7 +160,7 @@ fn maps_platform_actions_to_bounded_requests() {
     .expect("set value is supported");
     assert_eq!(set_value.action, AccessibilityAction::SetValue);
     assert_eq!(set_value.value.as_deref(), Some("replacement"));
-    let increment = action_request(accesskit::ActionRequest {
+    let increment = AccessibilityActionRequest::from_accesskit(accesskit::ActionRequest {
         action: Action::Increment,
         target_tree: TreeId::ROOT,
         target_node: NodeId::from(9),
@@ -173,7 +169,7 @@ fn maps_platform_actions_to_bounded_requests() {
     .expect("increment is supported");
     assert_eq!(increment.delta, Some(1));
     assert!(
-        action_request(accesskit::ActionRequest {
+        AccessibilityActionRequest::from_accesskit(accesskit::ActionRequest {
             action: Action::ScrollDown,
             target_tree: TreeId::ROOT,
             target_node: NodeId::from(9),
