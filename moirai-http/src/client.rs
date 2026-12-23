@@ -210,7 +210,7 @@ impl HttpClient {
                 ));
             }
 
-            let next_url = current_url.resolve(location)?;
+            let next_url = resolve_redirect_target(&current_url, location)?;
             let body_dropped = redirects_to_get(response.status, current_method);
             current_headers.follow(!next_url.same_origin(&current_url), body_dropped);
             if body_dropped {
@@ -290,6 +290,17 @@ fn with_retry_context(error: io::Error, pooled_error: &io::Error) -> io::Error {
         error.kind(),
         format!("{error} (retry after stale pooled connection failed with: {pooled_error})"),
     )
+}
+
+fn resolve_redirect_target(current_url: &RequestUrl, location: &str) -> io::Result<RequestUrl> {
+    let next_url = current_url.resolve(location)?;
+    if current_url.is_secure() && !next_url.is_secure() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("refusing HTTPS redirect downgrade to HTTP target: {location:?}"),
+        ));
+    }
+    Ok(next_url)
 }
 
 #[cfg(test)]

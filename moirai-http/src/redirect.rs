@@ -177,6 +177,10 @@ impl RequestUrl {
             .map_or("/", http::uri::PathAndQuery::as_str)
     }
 
+    pub(super) fn is_secure(&self) -> bool {
+        self.secure
+    }
+
     pub(super) fn same_origin(&self, other: &Self) -> bool {
         self.secure == other.secure
             && self.port == other.port

@@ -98,3 +98,25 @@ fn zero_timeout_bounds_the_entire_request_without_waiting() {
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert_eq!(error.to_string(), "logical HTTP request timed out");
 }
+
+#[test]
+fn redirect_target_rejects_https_downgrade() {
+    let https = RequestUrl::parse("https://example.com/start").expect("valid https URL");
+    let err = resolve_redirect_target(&https, "http://example.com/plain")
+        .expect_err("https -> http redirect must be rejected");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert!(err.to_string().contains("downgrade"));
+
+    let same_scheme = resolve_redirect_target(&https, "https://other.example/next")
+        .expect("https -> https redirect allowed");
+    assert!(same_scheme.is_secure());
+
+    let relative =
+        resolve_redirect_target(&https, "//other.example/rel").expect("inherits https scheme");
+    assert!(relative.is_secure());
+
+    let http = RequestUrl::parse("http://example.com/start").expect("valid http URL");
+    let upgraded = resolve_redirect_target(&http, "https://example.com/secure")
+        .expect("http -> https upgrade allowed");
+    assert!(upgraded.is_secure());
+}
