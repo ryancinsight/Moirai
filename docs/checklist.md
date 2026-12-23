@@ -12,7 +12,7 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 - [x] [patch] Keep the [published provider boundary](../moirai-crypto/MAINTENANCE.md)
   with updated Dalek dependencies. Compare both feature sets and run the
   TLS, signature and RFC 7748 tests.
-- [ ] [patch] Verify the [named release](https://github.com/ryancinsight/Moirai/issues/969)
+- [x] [patch] Verify the [named release](https://github.com/ryancinsight/Moirai/issues/969#issuecomment-7999018684)
   against 0.12.1, check the published archive tests, and resolve fresh
   consumers at the Rust floor before releasing Métis core.
 

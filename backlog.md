@@ -12,7 +12,9 @@
 - [x] [patch] Preserve the [Dalek maintenance provider](moirai-crypto/MAINTENANCE.md)
   for [#969](https://github.com/ryancinsight/Moirai/issues/969). Package the
   localhost fixtures and check them against the original test inputs.
-- [ ] [patch] Release `moirai-crypto 0.12.2`, then `moirai-tls 0.12.1`, then `moirai-http 0.12.1`. The new HTTP WebSocket upgrade requires the fixed-array decoder and corrected streaming SHA-1 from the crypto patch. Verify the named versions in a clean registry consumer after publication.
+- [x] [patch] Publish [moirai-crypto 0.12.2](https://crates.io/crates/moirai-crypto/0.12.2)
+  and [verify the archive and registry consumers](gap_audit.md#crypto-maintenance-0122-patch).
+- [ ] [patch] Release `moirai-tls 0.12.1`, then `moirai-http 0.12.1`. The new HTTP WebSocket upgrade requires the fixed-array decoder and corrected streaming SHA-1 from the crypto patch. Verify the named versions in a clean registry consumer after publication.
 - [ ] [patch] Qualify vectored transport in [MOI-FUTURES-IO-COMPAT-001](#MOI-FUTURES-IO-COMPAT-001). Publish `moirai-pal 0.12.1`, `moirai-async 0.12.1`, `moirai-tls 0.12.2`, and `moirai-http 0.12.2` in dependency order. Verify HTTP over plain TCP and TLS from a clean registry consumer.
 - [ ] [patch] Qualify `moirai-http 0.12.3` with the response-parser corpus and hosted transport checks. The bounded reader decodes payload into its final buffer and preserves exact wire-byte limits across all three body modes. On arm64 macOS, a 1 MiB chunked fixture reduced peak live requested heap from 3,149,965 to 1,056,899 bytes and allocation or reallocation calls from 794 to 15. Publish after the vectored I/O patch.
 - [ ] [patch] Qualify the shared `moirai-http 0.12.3` writer with WebSocket length-boundary, partial-write, and control-frame tests. In the in-memory vectored-write benchmark, a 1 MiB WebSocket send eliminated one 1,048,586-byte allocation. Processing 32 maximum-size pings followed by a binary message reduced allocation calls from 65 to 1.

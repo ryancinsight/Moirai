@@ -6,9 +6,19 @@ The published 0.12.1 graph fails the [Métis dependency audit](https://github.co
 The [maintenance provider](moirai-crypto/MAINTENANCE.md) keeps Dalek behind
 the provider feature. The 0.12.2 dry run initially passed while compiling
 the extracted tests failed at three references outside the package.
-Check the actual archive in both feature modes with matching public
-fixtures. Require the [registry receipt](https://github.com/ryancinsight/Moirai/issues/969)
-before downstream publication. The development provider remains separate.
+The [CI publisher](https://github.com/ryancinsight/Moirai/actions/runs/51372935313)
+released [moirai-crypto 0.12.2](https://crates.io/crates/moirai-crypto/0.12.2)
+from [aa24a8a](https://github.com/ryancinsight/Moirai/commit/aa24a8a75fa3fa2bab18e90f6905a5df4da7d5b9).
+The sparse index and downloaded archive agree on SHA-256
+`0484c5c6c5d1326ec717c59f7859ccc70c278bcc9364850b77045a5a8a4f503a`.
+The embedded revision and all ten source entries match the tag.
+
+Rust 1.95 passes all 19 provider tests, six primitives-only tests and
+one doctest in the extracted archive. [Three fresh registry clients](https://github.com/ryancinsight/Moirai/issues/969#issuecomment-7999018684)
+passed debug and release on macOS arm64 with no dependency overrides.
+They exercise primitives alone, the default key exchange groups, and
+both TLS roles against an independent Ring peer across three suites.
+The development provider still needs separate qualification.
 
 ## Incremental release baseline
 
