@@ -5,9 +5,13 @@
 
 mod confined;
 mod file;
+#[cfg(windows)]
+mod windows_metadata;
 
 pub use confined::open_file_within_root;
 pub use file::{File, FileOpenOptions};
+#[cfg(windows)]
+pub use windows_metadata::{WindowsFileStreamProfile, windows_file_stream_profile};
 
 #[cfg(all(test, any(unix, windows)))]
 mod tests;
