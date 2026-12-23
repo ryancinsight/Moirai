@@ -2,6 +2,7 @@
 
 mod capture_reentry;
 mod destruction;
+mod dispatch;
 mod global_hotkey;
 mod icons;
 mod key_message_encoding;

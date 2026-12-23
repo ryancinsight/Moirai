@@ -118,6 +118,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [minor] Standalone Win32 hosts can enable bounded owner-thread dispatch
+  to service hidden input windows. Embedded windows keep HWND filtering.
+
 - [minor] Expose the PAL accessibility tree and bounded actions through
   AccessKit on opt-in macOS and Linux desktops. Win32 shares the projection.
   Preserve explicit values, static text, application focus and selected tabs.

@@ -7,6 +7,10 @@ Port the [shared bridge](moirai-pal/src/window_accessibility/design.md)
 from `aa960634` onto the 0.14 cohort. The PAL contract covers conversion and
 bounded action decoding. OS clients and speech require a live host in Métis.
 
+At `d8254b23` the standalone Win32 pump excludes messages for helper
+windows. Verify the optional [owner-thread pump](docs/adr/0049-win32-window-provider.md)
+with two live HWNDs and test installed Japanese input in the consuming app.
+
 ## Win32 application icon [patch]
 
 At `c910832b`, creating an HWND never supplied a caption or Alt+Tab icon.

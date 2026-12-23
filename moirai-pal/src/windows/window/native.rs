@@ -11,9 +11,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DestroyWindow,
-    DispatchMessageW, GetClientRect, HMENU, IDC_ARROW, LoadCursorW, PM_REMOVE, PeekMessageW,
-    RegisterClassW, SW_SHOW, SW_SHOWMAXIMIZED, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
-    WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    GetClientRect, HMENU, IDC_ARROW, LoadCursorW, RegisterClassW, SW_SHOW, SW_SHOWMAXIMIZED,
+    ShowWindow, WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::PCWSTR;
 
@@ -31,6 +30,7 @@ use super::state::{SharedWindowState, WindowState};
 
 mod callback;
 mod capture;
+mod dispatch;
 use callback::window_proc;
 
 const WINDOW_CLASS_NAME: &[u16] = &[
@@ -64,6 +64,7 @@ pub struct NativeWindow {
     pub(super) menu_bar: Option<HMENU>,
     pub(super) menu_shape: Vec<usize>,
     destroyed: bool,
+    thread_dispatch: bool,
     /// The message-queue wait, created by the first [`Self::wait_events`].
     event_wait: Option<EventWait>,
 }
@@ -157,6 +158,7 @@ impl NativeWindow {
             menu_bar: None,
             menu_shape: Vec::new(),
             destroyed: false,
+            thread_dispatch: false,
             event_wait: None,
         };
         if let Some(placement) = config.placement() {
@@ -257,7 +259,8 @@ impl NativeWindow {
         self.destroyed
     }
 
-    /// Pumps at most [`MAX_PUMP_MESSAGES`] messages addressed to this HWND.
+    /// Pumps at most [`MAX_PUMP_MESSAGES`] messages for this HWND, or the
+    /// owner thread after [`Self::enable_thread_dispatch`].
     ///
     /// A later call continues a larger native burst, so this method never spins
     /// indefinitely when another producer keeps posting messages. After close,
@@ -270,30 +273,7 @@ impl NativeWindow {
     /// the mouse capture; the button event itself is still queued and returned by
     /// the next call.
     pub fn poll_events(&mut self) -> io::Result<Vec<WindowEvent>> {
-        let mut message = windows::Win32::UI::WindowsAndMessaging::MSG::default();
-        if !self.destroyed && self.state.with(|s| s.natively_destroyed) {
-            self.destroyed = true;
-        }
-        for _ in 0..MAX_PUMP_MESSAGES {
-            if self.destroyed {
-                break;
-            }
-            // SAFETY: `message` is writable storage owned by this call; the HWND
-            // filter prevents consuming another window's queue entries.
-            let present = unsafe { PeekMessageW(&mut message, Some(self.hwnd), 0, 0, PM_REMOVE) };
-            if !present.as_bool() {
-                break;
-            }
-            // SAFETY: `message` was populated by PeekMessageW and remains valid
-            // for both synchronous message-dispatch calls.
-            unsafe {
-                let _ = TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
-            if self.state.with(|s| s.natively_destroyed) {
-                self.destroyed = true;
-            }
-        }
+        self.dispatch_pending();
         let mut events = self.state.with(|state| {
             if let Some(error) = state.error.take() {
                 return Err(error);

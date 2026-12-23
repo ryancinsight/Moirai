@@ -2,6 +2,17 @@
 
 Status: Accepted (event wait superseded by [ADR 0096](0096-gui-event-wait-seam.md))
 
+An embedded HWND must leave its sibling's messages for the outer loop.
+A standalone form instead owns the creating thread. Filtering every
+[PeekMessageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagew)
+by form HWND excludes hidden input service windows, even though the queue
+wait wakes for their messages. Provide explicit thread dispatch for the
+sole loop owner. The message budget applies across all recipients. Dispatch
+without a state borrow and drain only the form's own events. Preserve a
+quit code for the enclosing caller. A [two-window test](../../moirai-pal/src/windows/window/tests/dispatch.rs)
+checks isolation, delivery and quit. The installed input method requires
+an independent application-level composition test.
+
 Date: 2026-09-08
 
 Revision 2026-09-08: add a bounded message-queue wait so native consumers can

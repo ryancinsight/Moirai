@@ -76,7 +76,7 @@ jobs:
           --no-default-features --features webview2
           --config-file .config/nextest.toml --test-threads 1 --retries 0
           --no-tests fail --no-fail-fast
-          -E 'test(windows::webview::) | test(windows::window::tests::destruction::) | test(windows::window::tests::window_placement::)'
+          -E 'test(windows::webview::) | test(windows::window::tests::destruction::) | test(windows::window::tests::dispatch::) | test(windows::window::tests::window_placement::)'
       # Each nextest process owns its COM apartment and native message pump.
       # The two stress tests retain their real 100-host concurrent scenarios;
       # nextest runs those scenarios sequentially with a 60-second test limit.

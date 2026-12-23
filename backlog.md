@@ -4,6 +4,8 @@
 
 ## Native accessibility transport [minor]
 
+- [x] [minor] Service input helper windows from the [standalone Win32 loop](docs/adr/0049-win32-window-provider.md) while preserving embedded window ownership.
+
 - [x] [minor] Share the [validated projection](moirai-pal/src/window_accessibility/design.md) between Win32 and opt-in desktop hosts.
 - [ ] [minor] Qualify installed input engines and screen readers with the consuming host before release.
 
