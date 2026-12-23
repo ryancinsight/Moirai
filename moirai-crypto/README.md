@@ -67,7 +67,7 @@ resistance primitive.
 
 | Group | Algorithm | Crate |
 |-------|-----------|-------|
-| `X25519` | Curve25519 ECDH (RFC 7748) | Moirai ladder and `fiat-crypto` field arithmetic |
+| `X25519` | Curve25519 ECDH (RFC 7748) | `x25519-dalek` |
 | `secp256r1` (P-256) | NIST P-256 ECDH | `p256` |
 
 ### Certificate signature verification
@@ -155,7 +155,7 @@ cargo build -p moirai-crypto 2>&1 | grep -i 'running.*build.rs\|cc\|cmake\|nasm'
 |-----------|-------|---------|
 | AES-GCM | `aes-gcm` | 0.10 |
 | ChaCha20-Poly1305 | `chacha20poly1305` | 0.10 |
-| X25519 field arithmetic | `crypto-bigint` | 0.7.11 |
+| X25519 | `x25519-dalek` / `curve25519-dalek` | 3 / 5.1 |
 | P-256 | `p256` | 0.13 |
 | P-384 | `p384` | 0.13 |
 | RSA | `rsa` | 0.9 |
@@ -166,7 +166,7 @@ cargo build -p moirai-crypto 2>&1 | grep -i 'running.*build.rs\|cc\|cmake\|nasm'
 
 ## Security notes
 
-- Moirai implements the RFC 7748 X25519 ladder with fixed-width RustCrypto field operations.
+- [The 0.13 release](RELEASE.md) uses the Dalek implementation of RFC 7748.
 - `X25519` key exchange rejects low-order (non-contributory) points.
 - Private keys are zeroed on drop via `zeroize`.
 - The AEAD confidentiality limit for AES-GCM is set to 2^23 messages per key

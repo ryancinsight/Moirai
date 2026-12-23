@@ -1,4 +1,5 @@
 use super::*;
+use moirai_executor::block_on;
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 
@@ -14,8 +15,8 @@ fn read_request_head(stream: &mut std::net::TcpStream) {
 }
 
 fn seed_stale_pooled_connection(client: &HttpClient, origin: &Origin, listener: &TcpListener) {
-    let connection = moirai::block_on(Conn::connect(origin, &client.tls))
-        .expect("pooled connection must establish");
+    let connection =
+        block_on(Conn::connect(origin, &client.tls)).expect("pooled connection must establish");
     let (stale, _) = listener
         .accept()
         .expect("server must accept pooled connection");
@@ -44,8 +45,8 @@ fn idempotent_get_retries_stale_pooled_connection_and_succeeds() {
             .expect("response write");
     });
 
-    let response = moirai::block_on(client.get(&url, &[]))
-        .expect("GET must retry the stale pooled connection");
+    let response =
+        block_on(client.get(&url, &[])).expect("GET must retry the stale pooled connection");
     assert_eq!(response.status, 200);
     assert_eq!(response.body, b"ok");
     server.join().expect("server thread");
@@ -67,7 +68,7 @@ fn non_idempotent_post_does_not_open_a_retry_connection() {
         .set_nonblocking(true)
         .expect("nonblocking listener");
 
-    let error = moirai::block_on(client.request("POST", &url, &[], Some(b"payload")))
+    let error = block_on(client.request("POST", &url, &[], Some(b"payload")))
         .expect_err("POST over a stale connection must not be retried");
     assert!(
         matches!(
@@ -93,7 +94,7 @@ fn zero_timeout_bounds_the_entire_request_without_waiting() {
     let mut client = HttpClient::new();
     client.set_timeout(Duration::ZERO);
 
-    let error = moirai::block_on(client.get(&format!("http://127.0.0.1:{port}/pending"), &[]))
+    let error = block_on(client.get(&format!("http://127.0.0.1:{port}/pending"), &[]))
         .expect_err("a pending exchange must observe the zero deadline");
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert_eq!(error.to_string(), "logical HTTP request timed out");

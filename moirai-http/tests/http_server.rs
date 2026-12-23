@@ -2,6 +2,7 @@
 
 use moirai_async::io::AsyncWriteExt;
 use moirai_async::net::TcpStream;
+use moirai_core::executor::{ExecutorControl, TaskSpawner};
 use moirai_http::{HttpResponse, HttpServer, ServerConfig};
 use std::io;
 
@@ -31,22 +32,24 @@ async fn read_to_close(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
 
 #[test]
 fn server_round_trip_is_bounded_and_connection_scoped() {
-    let runtime = moirai::global();
+    let runtime = moirai_executor::shared();
     let server = runtime
         .block_on(HttpServer::bind("127.0.0.1:0", test_config()))
         .expect("server bind");
     let address = server.local_addr().expect("server address");
-    let task = runtime.spawn_async(async move {
-        let connection = server.accept().await?;
-        let (request, connection) = connection.read_request().await?;
-        assert_eq!(request.method(), "POST");
-        assert_eq!(request.target(), "/fragment");
-        assert_eq!(request.header("origin"), Some("http://127.0.0.1:8080"));
-        assert_eq!(request.body(), b"payload");
-        let mut response = HttpResponse::new(200, b"ok".to_vec())?;
-        response.set_header("Content-Type", "text/plain")?;
-        connection.write_response(response).await
-    });
+    let task = runtime
+        .spawn_async(async move {
+            let connection = server.accept().await?;
+            let (request, connection) = connection.read_request().await?;
+            assert_eq!(request.method(), "POST");
+            assert_eq!(request.target(), "/fragment");
+            assert_eq!(request.header("origin"), Some("http://127.0.0.1:8080"));
+            assert_eq!(request.body(), b"payload");
+            let mut response = HttpResponse::new(200, b"ok".to_vec())?;
+            response.set_header("Content-Type", "text/plain")?;
+            connection.write_response(response).await
+        })
+        .expect("spawn server task");
 
     let response = runtime.block_on(async move {
         let mut client = TcpStream::connect(&address.to_string()).await?;
@@ -71,18 +74,20 @@ fn server_round_trip_is_bounded_and_connection_scoped() {
 
 #[test]
 fn head_response_preserves_length_and_suppresses_body() {
-    let runtime = moirai::global();
+    let runtime = moirai_executor::shared();
     let server = runtime
         .block_on(HttpServer::bind("127.0.0.1:0", test_config()))
         .expect("server bind");
     let address = server.local_addr().expect("server address");
-    let task = runtime.spawn_async(async move {
-        let connection = server.accept().await?;
-        let (request, connection) = connection.read_request().await?;
-        assert_eq!(request.method(), "HEAD");
-        let response = HttpResponse::new(200, b"hidden".to_vec())?;
-        connection.write_response(response).await
-    });
+    let task = runtime
+        .spawn_async(async move {
+            let connection = server.accept().await?;
+            let (request, connection) = connection.read_request().await?;
+            assert_eq!(request.method(), "HEAD");
+            let response = HttpResponse::new(200, b"hidden".to_vec())?;
+            connection.write_response(response).await
+        })
+        .expect("spawn server task");
 
     let response = runtime.block_on(async move {
         let mut client = TcpStream::connect(&address.to_string()).await?;
@@ -105,15 +110,17 @@ fn head_response_preserves_length_and_suppresses_body() {
 
 #[test]
 fn server_rejects_transfer_encoding_and_oversized_body() {
-    let runtime = moirai::global();
+    let runtime = moirai_executor::shared();
     let server = runtime
         .block_on(HttpServer::bind("127.0.0.1:0", test_config()))
         .expect("server bind");
     let address = server.local_addr().expect("server address");
-    let task = runtime.spawn_async(async move {
-        let connection = server.accept().await?;
-        connection.read_request().await.map(|_| ())
-    });
+    let task = runtime
+        .spawn_async(async move {
+            let connection = server.accept().await?;
+            connection.read_request().await.map(|_| ())
+        })
+        .expect("spawn server task");
     runtime
         .block_on(async move {
             let mut client = TcpStream::connect(&address.to_string()).await?;
@@ -139,10 +146,12 @@ fn server_rejects_transfer_encoding_and_oversized_body() {
         ))
         .expect("second server bind");
     let address = server.local_addr().expect("second server address");
-    let task = runtime.spawn_async(async move {
-        let connection = server.accept().await?;
-        connection.read_request().await.map(|_| ())
-    });
+    let task = runtime
+        .spawn_async(async move {
+            let connection = server.accept().await?;
+            connection.read_request().await.map(|_| ())
+        })
+        .expect("spawn server task");
     runtime
         .block_on(async move {
             let mut client = TcpStream::connect(&address.to_string()).await?;
@@ -163,15 +172,17 @@ fn server_rejects_transfer_encoding_and_oversized_body() {
 
 #[test]
 fn server_rejects_absolute_form_targets() {
-    let runtime = moirai::global();
+    let runtime = moirai_executor::shared();
     let server = runtime
         .block_on(HttpServer::bind("127.0.0.1:0", test_config()))
         .expect("server bind");
     let address = server.local_addr().expect("server address");
-    let task = runtime.spawn_async(async move {
-        let connection = server.accept().await?;
-        connection.read_request().await.map(|_| ())
-    });
+    let task = runtime
+        .spawn_async(async move {
+            let connection = server.accept().await?;
+            connection.read_request().await.map(|_| ())
+        })
+        .expect("spawn server task");
     runtime
         .block_on(async move {
             let mut client = TcpStream::connect(&address.to_string()).await?;
@@ -192,15 +203,17 @@ fn server_rejects_absolute_form_targets() {
 
 #[test]
 fn server_rejects_non_http_one_one_requests() {
-    let runtime = moirai::global();
+    let runtime = moirai_executor::shared();
     let server = runtime
         .block_on(HttpServer::bind("127.0.0.1:0", test_config()))
         .expect("server bind");
     let address = server.local_addr().expect("server address");
-    let task = runtime.spawn_async(async move {
-        let connection = server.accept().await?;
-        connection.read_request().await.map(|_| ())
-    });
+    let task = runtime
+        .spawn_async(async move {
+            let connection = server.accept().await?;
+            connection.read_request().await.map(|_| ())
+        })
+        .expect("spawn server task");
     runtime
         .block_on(async move {
             let mut client = TcpStream::connect(&address.to_string()).await?;
@@ -219,17 +232,19 @@ fn server_rejects_non_http_one_one_requests() {
 
 #[test]
 fn server_request_deadline_terminalizes_an_idle_peer() {
-    let runtime = moirai::global();
+    let runtime = moirai_executor::shared();
     let config = ServerConfig::new(8, 4096, 16, 64, 256, std::time::Duration::from_millis(50))
         .expect("deadline");
     let server = runtime
         .block_on(HttpServer::bind("127.0.0.1:0", config))
         .expect("server bind");
     let address = server.local_addr().expect("server address");
-    let task = runtime.spawn_async(async move {
-        let connection = server.accept().await?;
-        connection.read_request().await.map(|_| ())
-    });
+    let task = runtime
+        .spawn_async(async move {
+            let connection = server.accept().await?;
+            connection.read_request().await.map(|_| ())
+        })
+        .expect("spawn server task");
     let client = runtime
         .block_on(TcpStream::connect(&address.to_string()))
         .expect("idle peer connect");
@@ -244,19 +259,21 @@ fn server_request_deadline_terminalizes_an_idle_peer() {
 
 #[test]
 fn server_rejects_an_oversized_response_before_writing() {
-    let runtime = moirai::global();
+    let runtime = moirai_executor::shared();
     let config = ServerConfig::new(8, 4096, 16, 64, 32, std::time::Duration::from_secs(2))
         .expect("response limit");
     let server = runtime
         .block_on(HttpServer::bind("127.0.0.1:0", config))
         .expect("server bind");
     let address = server.local_addr().expect("server address");
-    let task = runtime.spawn_async(async move {
-        let connection = server.accept().await?;
-        let (_, connection) = connection.read_request().await?;
-        let response = HttpResponse::new(200, vec![b'x'; 64])?;
-        connection.write_response(response).await
-    });
+    let task = runtime
+        .spawn_async(async move {
+            let connection = server.accept().await?;
+            let (_, connection) = connection.read_request().await?;
+            let response = HttpResponse::new(200, vec![b'x'; 64])?;
+            connection.write_response(response).await
+        })
+        .expect("spawn server task");
     runtime
         .block_on(async move {
             let mut client = TcpStream::connect(&address.to_string()).await?;
@@ -275,17 +292,19 @@ fn server_rejects_an_oversized_response_before_writing() {
 
 #[test]
 fn server_rejects_body_on_no_content_status() {
-    let runtime = moirai::global();
+    let runtime = moirai_executor::shared();
     let server = runtime
         .block_on(HttpServer::bind("127.0.0.1:0", test_config()))
         .expect("server bind");
     let address = server.local_addr().expect("server address");
-    let task = runtime.spawn_async(async move {
-        let connection = server.accept().await?;
-        let (_, connection) = connection.read_request().await?;
-        let response = HttpResponse::new(204, b"unexpected".to_vec())?;
-        connection.write_response(response).await
-    });
+    let task = runtime
+        .spawn_async(async move {
+            let connection = server.accept().await?;
+            let (_, connection) = connection.read_request().await?;
+            let response = HttpResponse::new(204, b"unexpected".to_vec())?;
+            connection.write_response(response).await
+        })
+        .expect("spawn server task");
     runtime
         .block_on(async move {
             let mut client = TcpStream::connect(&address.to_string()).await?;

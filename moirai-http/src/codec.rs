@@ -270,6 +270,7 @@ pub async fn read_response<S: AsyncReadExt + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moirai_executor::block_on;
     use std::io::IoSlice;
     use std::pin::Pin;
     use std::task::{Context, Poll};
@@ -369,7 +370,7 @@ mod tests {
         }
 
         let mut writer = Writer::default();
-        moirai::block_on(write_request(
+        block_on(write_request(
             &mut writer,
             "POST",
             "example.com",
@@ -422,7 +423,7 @@ mod tests {
     }
 
     pub(super) fn read(data: Vec<u8>, max: usize) -> io::Result<Response> {
-        moirai::block_on(read_response(&mut MockReader::new(data), false, max))
+        block_on(read_response(&mut MockReader::new(data), false, max))
     }
 
     #[test]
@@ -430,14 +431,14 @@ mod tests {
         use moirai_core::bytes::byte_size;
 
         let wire = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec();
-        let response = moirai::block_on(read_response_within(
+        let response = block_on(read_response_within(
             &mut MockReader::new(wire.clone()),
             false,
             byte_size(wire.len()),
         ))
         .expect("a response within its typed limit");
         assert_eq!(response.body, b"ok");
-        let err = moirai::block_on(read_response_within(
+        let err = block_on(read_response_within(
             &mut MockReader::new(wire.clone()),
             false,
             byte_size(wire.len() - 1),
@@ -533,7 +534,7 @@ mod tests {
                 max_read: 1,
                 ..MockReader::new(wire.to_vec())
             };
-            let response = moirai::block_on(read_response(&mut reader, false, wire.len()))
+            let response = block_on(read_response(&mut reader, false, wire.len()))
                 .expect("parse response at the inclusive limit");
             assert_eq!(response.body, b"hello");
             assert_eq!(response.keep_alive, keep_alive);
@@ -560,7 +561,7 @@ mod tests {
             max_read: 137,
             ..MockReader::new(wire)
         };
-        let response = moirai::block_on(read_response(&mut reader, false, len))
+        let response = block_on(read_response(&mut reader, false, len))
             .expect("parse data split across framing reads and body windows");
         assert_eq!(response.body, expected);
         assert_eq!(reader.pos, len);
@@ -576,7 +577,7 @@ mod tests {
                 max_read: 1,
                 ..MockReader::new(wire.to_vec())
             };
-            let err = moirai::block_on(read_response(&mut reader, false, 4096))
+            let err = block_on(read_response(&mut reader, false, 4096))
                 .expect_err("partial body framing must fail");
             assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
         }

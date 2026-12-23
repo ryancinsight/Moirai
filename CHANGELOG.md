@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.14.0] - Unreleased
 
+### Métis dependency release
+
+- The [named releases](https://github.com/ryancinsight/Moirai/issues/976) cover
+  async-macros and crypto 0.13.0 plus transport, async, TLS and HTTP 0.14.0.
+  The remaining workspace targets keep their separate release schedules.
+- Crypto retains the [published exchange adapter](moirai-crypto/RELEASE.md)
+  for this branch. TLS and HTTP archive tests use the public executor directly.
+  All three packages include their test certificates.
+- The async timeout guard checks its adapter at compile time on Rust 1.95
+  and 1.97. Named releases compare APIs against locked registry archives.
+
 ### Migration from 0.13
 
 - Dependencies: move every cohort crate to `0.14` (`moirai-runtime`,
@@ -320,7 +331,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `moirai-tls` and `moirai-http`). `moirai-async-macros` moves to `0.13.0`
   (breaking, above). `moirai-crypto` moves to `0.13.0` (breaking, above;
   also adds `base64_decode_array`, SHA-512 RSA verifiers, provider-owned ECDSA
-  verification, SEC1 key parsing and a Moirai-owned X25519; its public rustls
+  verification, SEC1 key parsing and the Dalek X25519 adapter; its public rustls
   `0.23` dependency is unchanged). `moirai-stream` stays `0.12.0`: its
   sources are unchanged since that release. `moirai-quic` is released
   separately (see its section below).

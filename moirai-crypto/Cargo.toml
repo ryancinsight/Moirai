@@ -22,7 +22,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 default = ["provider"]
 provider = [
     "dep:rustls",
-    "dep:fiat-crypto",
+    "dep:curve25519-dalek",
+    "dep:x25519-dalek",
     "dep:p256",
     "dep:p384",
     "dep:aes-gcm",
@@ -40,7 +41,10 @@ provider = [
 rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging"], optional = true }
 
 # Key exchange
-fiat-crypto     = { version = "0.3", default-features = false, optional = true }
+# x25519-dalek 3 permits 5.0. Require the corrected curve library even
+# when a downstream lock already contains an earlier 5.x version.
+curve25519-dalek = { version = "5.1", default-features = false, optional = true }
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"], optional = true }
 p256            = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "pkcs8", "alloc", "getrandom"], optional = true }
 p384            = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "pkcs8", "alloc", "getrandom"], optional = true }
 

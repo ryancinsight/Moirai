@@ -3,6 +3,7 @@
 
 use moirai_async::io::{AsyncReadExt, AsyncWriteExt};
 use moirai_async::net::TcpListener;
+use moirai_core::executor::{ExecutorControl, TaskSpawner};
 use moirai_http::conn::Conn;
 use moirai_http::{HttpClient, Origin};
 use moirai_tls::{
@@ -10,8 +11,8 @@ use moirai_tls::{
     TlsServerConfig,
 };
 
-const CHAIN_PEM: &[u8] = include_bytes!("../../tests/fixtures/localhost-cert.pem");
-const KEY_PEM: &[u8] = include_bytes!("../../tests/fixtures/localhost-key.pem");
+const CHAIN_PEM: &[u8] = include_bytes!("fixtures/localhost-cert.pem");
+const KEY_PEM: &[u8] = include_bytes!("fixtures/localhost-key.pem");
 const RESPONSE: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world";
 
@@ -51,10 +52,12 @@ async fn serve_once(listener: TcpListener, acceptor: TlsAcceptor) -> std::io::Re
 
 #[test]
 fn https_get_through_moirai_typed_tls_configs() {
-    let rt = moirai::global();
+    let rt = moirai_executor::shared();
     let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
     let port = listener.local_addr().expect("addr").port();
-    let server = rt.spawn_async(serve_once(listener, acceptor()));
+    let server = rt
+        .spawn_async(serve_once(listener, acceptor()))
+        .expect("spawn server task");
 
     let client = HttpClient::with_tls(connector());
     let response = rt
@@ -72,10 +75,12 @@ fn https_get_through_moirai_typed_tls_configs() {
 
 #[test]
 fn tls_connections_convert_to_and_from_the_moirai_stream() {
-    let rt = moirai::global();
+    let rt = moirai_executor::shared();
     let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
     let port = listener.local_addr().expect("addr").port();
-    let server = rt.spawn_async(serve_once(listener, acceptor()));
+    let server = rt
+        .spawn_async(serve_once(listener, acceptor()))
+        .expect("spawn server task");
 
     let origin = Origin {
         secure: true,

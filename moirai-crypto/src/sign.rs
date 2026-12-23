@@ -393,7 +393,7 @@ mod tests {
         use rsa::pkcs1::{EncodeRsaPrivateKey as _, EncodeRsaPublicKey as _};
 
         let fixture =
-            PrivateKeyDer::from_pem_slice(include_bytes!("../../tests/fixtures/localhost-key.pem"))
+            PrivateKeyDer::from_pem_slice(include_bytes!("../tests/fixtures/localhost-key.pem"))
                 .expect("fixture key");
         let private = rsa::PrivateKey::from_pkcs8_der(fixture.secret_der()).expect("RSA fixture");
         let public = private

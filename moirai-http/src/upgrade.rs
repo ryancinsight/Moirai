@@ -327,6 +327,7 @@ mod tests {
     use super::*;
     use crate::websocket::WebSocketStream;
     use moirai_async::io::{AsyncRead, AsyncWrite};
+    use moirai_executor::block_on;
     use std::collections::VecDeque;
     use std::future::Future;
     use std::pin::Pin;
@@ -458,7 +459,7 @@ mod tests {
         bytes.extend_from_slice(b"first-frame");
         let stream = MemoryStream::new(&bytes);
         let (stream, upgrade): (WebSocketStream<MemoryStream>, WebSocketUpgrade) =
-            moirai::block_on(accept_websocket(stream, WebSocketConfig::default()))
+            block_on(accept_websocket(stream, WebSocketConfig::default()))
                 .expect("upgrade must succeed");
         assert_eq!(upgrade.origin(), Some("http://127.0.0.1:8765"));
         assert_eq!(stream.initial_bytes(), b"first-frame");
@@ -472,7 +473,7 @@ mod tests {
     fn validator_rejects_before_switching_protocols_response() {
         let called = Arc::new(AtomicBool::new(false));
         let marker = Arc::clone(&called);
-        let result = moirai::block_on(accept_websocket_with_validator(
+        let result = block_on(accept_websocket_with_validator(
             MemoryStream::new(&request("")),
             WebSocketConfig::default(),
             move |request| {
@@ -502,8 +503,7 @@ mod tests {
         ] {
             let input = request(replacement);
             let stream = MemoryStream::new(&input);
-            let error = match moirai::block_on(accept_websocket(stream, WebSocketConfig::default()))
-            {
+            let error = match block_on(accept_websocket(stream, WebSocketConfig::default())) {
                 Ok(_) => panic!("invalid upgrade must fail"),
                 Err(error) => error,
             };
@@ -523,7 +523,7 @@ mod tests {
             .checked_add(host.len())
             .expect("test Host range fits request");
         input.drain(start..end);
-        let error = match moirai::block_on(accept_websocket(
+        let error = match block_on(accept_websocket(
             MemoryStream::new(&input),
             WebSocketConfig::default(),
         )) {
@@ -542,11 +542,10 @@ mod tests {
             Duration::from_millis(10),
             Duration::from_millis(10),
         );
-        let error =
-            match moirai::block_on(accept_websocket(PendingStream { dropped: None }, config)) {
-                Ok(_) => panic!("pending handshake must time out"),
-                Err(error) => error,
-            };
+        let error = match block_on(accept_websocket(PendingStream { dropped: None }, config)) {
+            Ok(_) => panic!("pending handshake must time out"),
+            Err(error) => error,
+        };
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 

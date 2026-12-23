@@ -219,6 +219,7 @@ fn header_end(bytes: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moirai_executor::block_on;
     use std::collections::VecDeque;
     use std::pin::Pin;
     use std::task::{Context, Poll};
@@ -257,8 +258,8 @@ mod tests {
     #[test]
     fn parser_preserves_buffered_bytes_after_request_head() {
         let mut input = Input::new(b"GET /socket HTTP/1.1\r\nUpgrade: websocket\r\n\r\nframe");
-        let (head, remainder) = moirai::block_on(read_request_head(&mut input, 512, 8))
-            .expect("request head must parse");
+        let (head, remainder) =
+            block_on(read_request_head(&mut input, 512, 8)).expect("request head must parse");
         assert_eq!(head.method(), "GET");
         assert_eq!(head.target(), "/socket");
         assert_eq!(head.version(), "HTTP/1.1");
@@ -275,8 +276,8 @@ mod tests {
             max_read: 1024,
             ..Input::new(&wire)
         };
-        let (head, remainder) = moirai::block_on(read_request_head(&mut input, 4096, 8))
-            .expect("request head and body prefix");
+        let (head, remainder) =
+            block_on(read_request_head(&mut input, 4096, 8)).expect("request head and body prefix");
         assert_eq!(head.version(), "HTTP/1.0");
         assert_eq!(remainder, body);
         assert!(input.bytes.is_empty());
@@ -289,7 +290,7 @@ mod tests {
             b"GET / HTTP/1.1\r\nX-Test: one".as_slice(),
         ] {
             let mut reader = Input::new(input);
-            let error = moirai::block_on(read_request_head(&mut reader, 32, 8))
+            let error = block_on(read_request_head(&mut reader, 32, 8))
                 .expect_err("invalid head must fail");
             assert!(matches!(
                 error.kind(),
@@ -313,8 +314,8 @@ mod tests {
         input.extend_from_slice(b"next");
 
         let mut reader = Input::new(&input);
-        let (head, remainder) = moirai::block_on(read_request_head(&mut reader, 1024, 8))
-            .expect("near-limit head must parse");
+        let (head, remainder) =
+            block_on(read_request_head(&mut reader, 1024, 8)).expect("near-limit head must parse");
         assert_eq!(head.target(), "/");
         assert!(remainder.is_empty());
     }

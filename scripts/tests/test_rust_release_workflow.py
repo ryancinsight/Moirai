@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -59,6 +60,53 @@ def run(
 
 
 class RustReleaseWorkflowTests(unittest.TestCase):
+    def test_named_comparison_uses_the_shipped_lock(self) -> None:
+        job = yaml_block(WORKFLOW.read_text(encoding="utf-8"), "semver:", 2)
+        self.assertIn("baseline-source: locked-registry", job)
+        self.assertIn("release-gate: true", job)
+        self.assertIn("package: ${{ needs.release-package.outputs.package }}", job)
+        self.assertRegex(job, r"semver-gate\.yml@([0-9a-f]{40})[\s\S]*atlas-ref: \1")
+
+    def test_packaged_fixtures_match_the_workspace(self) -> None:
+        common = ("localhost-cert.pem", "localhost-key.pem", "README.md")
+        for crate in ("moirai-crypto", "moirai-tls", "moirai-http"):
+            files = common
+            if crate == "moirai-tls":
+                files += ("expired-cert.pem", "expired-key.pem")
+            for name in files:
+                with self.subTest(crate=crate, name=name):
+                    path = Path("tests/fixtures") / name
+                    self.assertEqual((ROOT / path).read_bytes(), (ROOT / crate / path).read_bytes())
+
+    def test_archives_preserve_executor_dependencies(self) -> None:
+        workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]
+        for crate in ("moirai-tls", "moirai-http"):
+            dependencies = tomllib.loads((ROOT / crate / "Cargo.toml").read_text())["dev-dependencies"]
+            self.assertTrue(dependencies["moirai-executor"]["workspace"])
+            for name, dep in dependencies.items():
+                if isinstance(dep, dict) and dep.get("workspace"):
+                    dep = workspace["dependencies"][name]
+                if isinstance(dep, dict) and "path" in dep:
+                    self.assertIn("version", dep, f"{crate} drops {name} during packaging")
+
+    def test_crypto_release_feature_closures(self) -> None:
+        manifest = tomllib.loads((ROOT / "moirai-crypto/Cargo.toml").read_text())
+        for provider in (True, False):
+            with self.subTest(provider=provider):
+                command = ["cargo", "tree", "--locked", "-p", "moirai-crypto",
+                           "-e", "normal", "--prefix", "none"]
+                if not provider:
+                    command.append("--no-default-features")
+                result = run(command, cwd=ROOT)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                packages = {line.split()[0] for line in result.stdout.splitlines() if line}
+                for name in ("x25519-dalek", "curve25519-dalek", "rustls"):
+                    self.assertEqual(name in packages, provider, name)
+                self.assertTrue({"hmac", "sha2"} <= packages)
+                self.assertFalse({"ring", "aws-lc-rs", "ed25519-dalek"} & packages)
+        # The transitive lower bound in x25519-dalek alone admits 5.0.
+        self.assertEqual(manifest["dependencies"]["curve25519-dalek"]["version"], "5.1")
+
     def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         pending = yaml_block(text, "publish-pending:", 2)
@@ -88,11 +136,14 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             initialized = run(["git", "init", "--bare", str(provider)], cwd=root)
             self.assertEqual(initialized.returncode, 0, initialized.stderr)
 
+            # This bare repository is deleted on return. No background
+            # maintenance may write into it during TemporaryDirectory cleanup.
+            fetch = [
+                "git", "-C", str(provider), "fetch", "--no-auto-maintenance",
+                "--depth=1", "--no-tags", ATLAS,
+            ]
             fetched = run(
-                [
-                    "git", "-C", str(provider), "fetch", "--depth=1",
-                    "--no-tags", ATLAS, caller_pin.group(1),
-                ],
+                [*fetch, caller_pin.group(1)],
                 cwd=root,
             )
             self.assertEqual(fetched.returncode, 0, fetched.stderr)
@@ -128,10 +179,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             self.assertIn("command: tag", publish)
 
             action_fetch = run(
-                [
-                    "git", "-C", str(provider), "fetch", "--depth=1",
-                    "--no-tags", ATLAS, action_pin.group(1),
-                ],
+                [*fetch, action_pin.group(1)],
                 cwd=root,
             )
             self.assertEqual(action_fetch.returncode, 0, action_fetch.stderr)

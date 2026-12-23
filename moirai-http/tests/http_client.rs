@@ -3,6 +3,7 @@
 
 use moirai_async::io::{AsyncReadExt, AsyncWriteExt};
 use moirai_async::net::{TcpListener, TcpStream};
+use moirai_core::executor::{ExecutorControl, TaskSpawner};
 use moirai_http::{HttpClient, WebSocketConfig, accept_websocket};
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream};
@@ -57,29 +58,32 @@ fn response_for(method: &str, path: &str) -> Vec<u8> {
 
 #[test]
 fn http_framing_header_passthrough_and_keepalive() {
-    let rt = moirai::global();
+    let rt = moirai_executor::shared();
     let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
     let addr = listener.local_addr().expect("addr");
 
-    // Server: accept connections; each handles requests until the client closes it
-    // (keep-alive). Runs until the client drops its pooled connections.
-    rt.spawn_async(async move {
-        loop {
-            let (mut stream, _peer) = match listener.accept().await {
-                Ok(c) => c,
-                Err(_) => break,
-            };
-            moirai::global().spawn_async(async move {
-                while let Ok(Some((method, path))) = read_request_head(&mut stream).await {
-                    let resp = response_for(&method, &path);
-                    if stream.write_all(&resp).await.is_err() {
-                        break;
-                    }
-                    let _ = stream.flush().await;
-                }
-            });
-        }
-    });
+    // Require every request to reuse the accepted socket. Closing the
+    // listener makes an unexpected second connection fail immediately.
+    let server = rt
+        .spawn_async(async move {
+            let (mut stream, _) = listener.accept().await?;
+            drop(listener);
+            for expected in [
+                ("GET", "/fixed"),
+                ("GET", "/chunked"),
+                ("GET", "/range"),
+                ("HEAD", "/fixed"),
+            ] {
+                let (method, path) = read_request_head(&mut stream)
+                    .await?
+                    .expect("persistent request");
+                assert_eq!((method.as_str(), path.as_str()), expected);
+                stream.write_all(&response_for(&method, &path)).await?;
+                stream.flush().await?;
+            }
+            Ok::<_, std::io::Error>(())
+        })
+        .expect("spawn server task");
 
     let base = format!("http://{addr}");
     rt.block_on(async move {
@@ -115,6 +119,11 @@ fn http_framing_header_passthrough_and_keepalive() {
         assert!(r.body.is_empty(), "HEAD must not read a body");
         assert_eq!(r.header("content-length"), Some("11"));
     });
+    server
+        .join()
+        .expect("server task")
+        .expect("no panic")
+        .expect("keep-alive exchange");
 }
 
 async fn read_http_response_head(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
@@ -176,29 +185,31 @@ fn masked_binary_frame(payload: &[u8], mask: [u8; 4]) -> Vec<u8> {
 
 #[test]
 fn websocket_loopback_round_trip_releases_tracked_connection() {
-    let runtime = moirai::global();
+    let runtime = moirai_executor::shared();
     let listener = runtime
         .block_on(TcpListener::bind("127.0.0.1:0"))
         .expect("WebSocket listener must bind");
     let address = listener.local_addr().expect("WebSocket listener address");
-    let server = runtime.spawn_async(async move {
-        let (stream, _peer) = listener.accept().await?;
-        let stats = {
-            let (mut socket, upgrade) =
-                accept_websocket(stream, WebSocketConfig::default()).await?;
-            if upgrade.origin() != Some("http://127.0.0.1") {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "loopback origin did not survive the upgrade",
-                ));
-            }
-            let message = socket.recv_message().await?;
-            socket.send_binary(&message).await?;
-            drop(socket);
-            listener.stats()
-        };
-        Ok::<_, std::io::Error>(stats)
-    });
+    let server = runtime
+        .spawn_async(async move {
+            let (stream, _peer) = listener.accept().await?;
+            let stats = {
+                let (mut socket, upgrade) =
+                    accept_websocket(stream, WebSocketConfig::default()).await?;
+                if upgrade.origin() != Some("http://127.0.0.1") {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "loopback origin did not survive the upgrade",
+                    ));
+                }
+                let message = socket.recv_message().await?;
+                socket.send_binary(&message).await?;
+                drop(socket);
+                listener.stats()
+            };
+            Ok::<_, std::io::Error>(stats)
+        })
+        .expect("spawn server task");
 
     let mut client = runtime
         .block_on(TcpStream::connect(&address.to_string()))
@@ -346,7 +357,7 @@ fn cross_origin_post_redirect_becomes_bodyless_get_without_credentials() {
     });
 
     let client = HttpClient::new();
-    let response = moirai::block_on(client.request(
+    let response = moirai_executor::block_on(client.request(
         "POST",
         &format!("http://{source_address}/submit"),
         &[
@@ -394,7 +405,7 @@ fn temporary_redirect_preserves_method_body_and_same_origin_credentials() {
         );
     });
 
-    let response = moirai::block_on(HttpClient::new().request(
+    let response = moirai_executor::block_on(HttpClient::new().request(
         "PUT",
         &format!("http://{address}/start"),
         &[
@@ -424,7 +435,7 @@ fn zero_redirect_budget_rejects_the_first_location() {
 
     let mut client = HttpClient::new();
     client.set_max_redirects(0);
-    let error = moirai::block_on(client.get(&format!("http://{address}/loop"), &[]))
+    let error = moirai_executor::block_on(client.get(&format!("http://{address}/loop"), &[]))
         .expect_err("redirect must exceed the zero budget");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     assert_eq!(error.to_string(), "redirect limit of 0 exceeded");
@@ -446,7 +457,7 @@ fn redirect_without_location_is_returned_unchanged() {
     });
 
     let response =
-        moirai::block_on(HttpClient::new().get(&format!("http://{address}/choice"), &[]))
+        moirai_executor::block_on(HttpClient::new().get(&format!("http://{address}/choice"), &[]))
             .expect("redirect response without Location");
     assert_eq!(response.status, 302);
     assert_eq!(response.body, b"stay");

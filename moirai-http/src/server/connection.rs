@@ -202,6 +202,7 @@ fn timed_out(operation: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moirai_executor::block_on;
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
@@ -235,7 +236,7 @@ mod tests {
         let config = ServerConfig::default()
             .with_max_body_size(moirai_core::bytes::byte_size(bytes.len()))
             .expect("a whole byte count");
-        let request = moirai::block_on(read_request_inner(&mut reader, &config))
+        let request = block_on(read_request_inner(&mut reader, &config))
             .expect("read a body that spans the header prefetch and multiple read windows");
         assert_eq!(request.body(), bytes);
         assert_eq!(request.header("CONTENT-LENGTH"), Some("32768"));
@@ -258,7 +259,7 @@ mod tests {
             let config = ServerConfig::default()
                 .with_max_body_size(moirai_core::bytes::byte_size(1_048_576))
                 .expect("a whole byte count");
-            let err = moirai::block_on(read_request_inner(&mut Reader(wire), &config))
+            let err = block_on(read_request_inner(&mut Reader(wire), &config))
                 .expect_err("body framing must fail");
             assert_eq!(err.kind(), expected);
         }
@@ -268,7 +269,7 @@ mod tests {
     fn strict_content_length_and_host_are_enforced() {
         let config = ServerConfig::default();
         let leading_zero = b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 05\r\n\r\nhello";
-        let ok = moirai::block_on(read_request_inner(&mut Reader(leading_zero), &config))
+        let ok = block_on(read_request_inner(&mut Reader(leading_zero), &config))
             .expect("leading zero digits are valid per RFC 9110 §8.6");
         assert_eq!(ok.body(), b"hello");
         for bad in [
@@ -280,7 +281,7 @@ mod tests {
             b"GET / HTTP/1.1\r\nHost: \r\n\r\n",
             b"GET / HTTP/1.1\r\nHost: bad host\r\n\r\n",
         ] {
-            let err = moirai::block_on(read_request_inner(&mut Reader(bad), &config))
+            let err = block_on(read_request_inner(&mut Reader(bad), &config))
                 .expect_err("invalid Content-Length or Host must be rejected");
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         }
