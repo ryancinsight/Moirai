@@ -388,7 +388,7 @@ mod tests {
             accumulator
         });
 
-        assert_eq!(reduced.sum, (0..LEN as u64).sum());
+        assert_eq!(reduced.sum, (0..LEN as u64).sum::<u64>());
         assert_eq!(clones.load(Ordering::Relaxed), LEN.div_ceil(CHUNK));
     }
 
