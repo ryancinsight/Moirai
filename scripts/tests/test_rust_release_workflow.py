@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -53,6 +54,38 @@ def run(
 
 
 class RustReleaseWorkflowTests(unittest.TestCase):
+    def test_named_comparison_uses_the_shipped_lock(self) -> None:
+        job = yaml_block(WORKFLOW.read_text(encoding="utf-8"), "semver:", 2)
+        self.assertIn("baseline-source: locked-registry", job)
+        self.assertIn("release-gate: true", job)
+        self.assertIn("package: ${{ needs.release-package.outputs.package }}", job)
+        self.assertRegex(job, r"semver-gate\.yml@([0-9a-f]{40})[\s\S]*atlas-ref: \1")
+
+    def test_crypto_fixtures_match_the_workspace(self) -> None:
+        for name in ("localhost-cert.pem", "localhost-key.pem", "README.md"):
+            with self.subTest(name=name):
+                path = Path("tests/fixtures") / name
+                self.assertEqual((ROOT / path).read_bytes(),
+                                 (ROOT / "moirai-crypto" / path).read_bytes())
+
+    def test_crypto_maintenance_feature_closures(self) -> None:
+        manifest = tomllib.loads((ROOT / "moirai-crypto/Cargo.toml").read_text())
+        for provider in (True, False):
+            with self.subTest(provider=provider):
+                command = ["cargo", "tree", "--locked", "-p", "moirai-crypto",
+                           "-e", "normal", "--prefix", "none"]
+                if not provider:
+                    command.append("--no-default-features")
+                result = run(command, cwd=ROOT)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                packages = {line.split()[0] for line in result.stdout.splitlines() if line}
+                for name in ("x25519-dalek", "curve25519-dalek", "rustls"):
+                    self.assertEqual(name in packages, provider, name)
+                self.assertTrue({"hmac", "sha2"} <= packages)
+                self.assertFalse({"ring", "aws-lc-rs", "ed25519-dalek"} & packages)
+        # The transitive lower bound in x25519-dalek alone admits 5.0.
+        self.assertEqual(manifest["dependencies"]["curve25519-dalek"]["version"], "5.1")
+
     def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         pending = yaml_block(text, "publish-pending:", 2)

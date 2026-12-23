@@ -44,19 +44,17 @@ fn transfer(
 }
 
 fn test_material() -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
-    let certs =
-        CertificateDer::pem_slice_iter(include_bytes!("../../tests/fixtures/localhost-cert.pem"))
-            .collect::<Result<Vec<_>, _>>()
-            .expect("certificate fixture parses");
+    let certs = CertificateDer::pem_slice_iter(include_bytes!("fixtures/localhost-cert.pem"))
+        .collect::<Result<Vec<_>, _>>()
+        .expect("certificate fixture parses");
     assert_eq!(
         certs.len(),
         3,
         "fixture contains leaf, intermediate, and root"
     );
 
-    let key_der =
-        PrivateKeyDer::from_pem_slice(include_bytes!("../../tests/fixtures/localhost-key.pem"))
-            .expect("private-key fixture parses");
+    let key_der = PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/localhost-key.pem"))
+        .expect("private-key fixture parses");
 
     (certs, key_der)
 }

@@ -6,7 +6,7 @@
 //! available without enabling the `provider` feature. The default feature
 //! enables the complete provider used by the Moirai TLS stack (`moirai-tls`).
 //! The provider combines Moirai protocol code with [RustCrypto](https://github.com/RustCrypto)
-//! and [Fiat Crypto](https://github.com/mit-plv/fiat-crypto), with **zero C dependencies**.
+//! and [Dalek](https://github.com/dalek-cryptography/curve25519-dalek), with **zero C dependencies**.
 //!
 //! With `provider` enabled, the crate supports the three TLS 1.3 cipher suites,
 //! X25519 and P-256 key exchange, and the ECDSA/RSA signature verification

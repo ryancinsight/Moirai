@@ -1,5 +1,15 @@
 # Moirai gap audit
 
+## Crypto maintenance 0.12.2 [patch]
+
+The published 0.12.1 graph fails the [Métis dependency audit](https://github.com/ryancinsight/metis/issues/700).
+The [maintenance provider](moirai-crypto/MAINTENANCE.md) keeps Dalek behind
+the provider feature. The 0.12.2 dry run initially passed while compiling
+the extracted tests failed at three references outside the package.
+Check the actual archive in both feature modes with matching public
+fixtures. Require the [registry receipt](https://github.com/ryancinsight/Moirai/issues/969)
+before downstream publication. The development provider remains separate.
+
 ## Incremental release baseline
 
 Reviewed [moirai-runtime 0.12.0](moirai/Cargo.toml) at [c24b7ad3e2c1](https://github.com/ryancinsight/moirai/tree/c24b7ad3e2c1a91918e7fb620c87be1947f67530). The exact version appears in the [registry](https://crates.io/crates/moirai-runtime/0.12.0).

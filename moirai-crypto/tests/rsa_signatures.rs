@@ -19,10 +19,9 @@ fn provider_signatures_bind_message_and_scheme_for_both_key_formats() {
     let _trace = tracing::subscriber::set_default(subscriber);
     let (provider, fixture, legacy, public, public_der) =
         tracing::info_span!("arrange").in_scope(|| {
-            let fixture = PrivateKeyDer::from_pem_slice(include_bytes!(
-                "../../tests/fixtures/localhost-key.pem"
-            ))
-            .unwrap();
+            let fixture =
+                PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/localhost-key.pem"))
+                    .unwrap();
             let private = rsa::PrivateKey::from_pkcs8_der(fixture.secret_der()).unwrap();
             let public = private.to_public_key();
             let public_der = public.to_pkcs1_der().unwrap();

@@ -71,39 +71,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   separately, eliminating the body-sized request buffer and intermediate
   header string allocations.
 
-## moirai-crypto 0.12.2, moirai-tls 0.12.1, and moirai-http 0.12.1 — Unreleased
+## moirai-crypto 0.12.2 — Unreleased
 
 ### Fixed
 
-- [patch] Clear RUSTSEC-2026-0620 from the workspace dependency graph by
-  implementing TLS X25519 in `moirai-crypto` using Fiat Crypto field arithmetic
-  and removing the unused Ed25519 dependency. The provider still negotiates
-  X25519 with existing TLS peers.
-- [patch] Refresh the workspace and fuzz lockfiles to use `pin-project-lite`
-  0.2.19 after 0.2.17 and 0.2.18 were yanked.
-- [patch] Retain partial blocks across short and empty updates to streaming
-  SHA-1.
+- [patch] Keep the published Dalek integration on 0.12. Require
+  `x25519-dalek` 3 and `curve25519-dalek` 5.1 to resolve the dependency
+  audit finding. Remove unused Ed25519. Preserve X25519 and P-256
+  negotiation ([#969](https://github.com/ryancinsight/Moirai/issues/969)).
+- [patch] Package the public localhost test chain, test key and provenance
+  for standalone handshake and signing tests ([#970](https://github.com/ryancinsight/Moirai/issues/970)).
+- [patch] Retain partial blocks across short and empty updates to streaming SHA-1.
 
 ### Changed
 
-- [patch] Reduce X25519 ladder work at the fixed scalar bits and reuse swap
-  storage. Keep P-256 public points inline and borrow the RSA key during signing.
-- [patch] Use a 16-word SHA-1 schedule, reserve the exact Base64 output length,
-  and stream the WebSocket upgrade digest without a concatenation buffer.
-- [patch] Use the generated Curve25519 field operations directly and share
-  the public and peer point inversion on the server. Verify borrowed RSA
-  signatures and drop the temporary server-side key exchange box.
-- [patch] Share the SHA-2, HMAC, and HKDF versions used by the signature stack,
-  with runtime SHA-2 hardware dispatch. Reuse the zero-input TLS key schedule
-  and compute Finished HMAC on the stack.
-- [patch] Build a default TLS configuration on first connection and share the
-  verifier, trust roots and crypto provider. Independent connectors own separate
-  session caches.
+- [patch] Keep P-256 public points inline, borrow RSA keys and signatures
+  and avoid boxing the server exchange. Share the signature stack's SHA-2,
+  HMAC and HKDF dependencies and compute Finished HMAC on the stack.
+- [patch] Use a 16-word SHA-1 schedule and reserve the exact Base64 output length.
 
 ### Added
 
 - Decode canonical Base64 into a fixed-size array without allocating.
-  WebSocket upgrade validation uses the exact 16-byte decoder.
+
+## moirai-tls 0.12.1 and moirai-http 0.12.1 — Unreleased
+
+### Changed
+
+- [patch] Refresh the workspace and fuzz locks to use `pin-project-lite`
+  0.2.19 after 0.2.17 and 0.2.18 were yanked.
+- [patch] Check the WebSocket upgrade with the fixed 16-byte decoder and
+  stream its digest without a concatenation buffer.
+- [patch] Build a default TLS configuration on first connection and share the
+  verifier, trust roots and crypto provider. Independent connectors own separate
+  session caches.
 
 ## moirai-crypto 0.12.1 — 2026-11-22
 
