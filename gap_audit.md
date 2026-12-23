@@ -20,6 +20,15 @@ They exercise primitives alone, the default key exchange groups, and
 both TLS roles against an independent Ring peer across three suites.
 The development provider still needs separate qualification.
 
+### Pinned planner check [patch]
+
+The [receipt job](https://github.com/ryancinsight/Moirai/actions/runs/51374021136/job/158726078231)
+reported a nonempty bare repository during cleanup. A local Git trace
+recorded two automatic maintenance invocations for two pinned fetches.
+Suppress maintenance on those disposable fetches. Both SHA assertions,
+archive extraction, the real empty-cohort plan and strict cleanup remain
+part of the [test](scripts/tests/test_rust_release_workflow.py).
+
 ## Incremental release baseline
 
 Reviewed [moirai-runtime 0.12.0](moirai/Cargo.toml) at [c24b7ad3e2c1](https://github.com/ryancinsight/moirai/tree/c24b7ad3e2c1a91918e7fb620c87be1947f67530). The exact version appears in the [registry](https://crates.io/crates/moirai-runtime/0.12.0).

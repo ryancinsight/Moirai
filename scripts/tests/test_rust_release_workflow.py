@@ -115,11 +115,14 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             initialized = run(["git", "init", "--bare", str(provider)], cwd=root)
             self.assertEqual(initialized.returncode, 0, initialized.stderr)
 
+            # This bare repository is deleted on return. No background
+            # maintenance may write into it during TemporaryDirectory cleanup.
+            fetch = [
+                "git", "-C", str(provider), "fetch", "--no-auto-maintenance",
+                "--depth=1", "--no-tags", ATLAS,
+            ]
             fetched = run(
-                [
-                    "git", "-C", str(provider), "fetch", "--depth=1",
-                    "--no-tags", ATLAS, caller_pin.group(1),
-                ],
+                [*fetch, caller_pin.group(1)],
                 cwd=root,
             )
             self.assertEqual(fetched.returncode, 0, fetched.stderr)
@@ -155,10 +158,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             self.assertIn("command: tag", publish)
 
             action_fetch = run(
-                [
-                    "git", "-C", str(provider), "fetch", "--depth=1",
-                    "--no-tags", ATLAS, action_pin.group(1),
-                ],
+                [*fetch, action_pin.group(1)],
                 cwd=root,
             )
             self.assertEqual(action_fetch.returncode, 0, action_fetch.stderr)
