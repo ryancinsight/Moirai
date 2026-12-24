@@ -5,6 +5,16 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-executor 0.14.2 — Unreleased
+
+### Changed
+
+- The final completion of a scope or indexed region signals the
+  shared condition variable only when the scope's owner has parked on it. Std's
+  Linux `notify_all` is a system call even with no waiter, and it ran while the
+  scheduler's wait lock was held; with two workers it was made about 1.8 times
+  per region.
+
 ## [0.14.0] - Unreleased
 
 ### Migration from 0.13
@@ -315,11 +325,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `moirai-executor`: the final completion of a scope or indexed region signals the
-  shared condition variable only when the scope's owner has parked on it. Std's
-  Linux `notify_all` is a system call even with no waiter, and it ran while the
-  scheduler's wait lock was held; with two workers it was made about 1.8 times
-  per region.
 - Versions: the cohort publishes as `0.14.0` (crates.io had `0.13.0`, or
   `0.12.1` for `moirai-runtime` and `moirai-utils` and `0.12.0` for
   `moirai-tls` and `moirai-http`). `moirai-async-macros` moves to `0.13.0`
