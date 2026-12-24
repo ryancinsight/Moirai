@@ -5,9 +5,9 @@
 //! accepted. Construction waits for every worker's outcome and refuses to
 //! return a scheduler that holds a failed binding.
 
+use std::thread;
 #[cfg(test)]
-use std::cell::Cell;
-use std::{sync::Arc, thread};
+use std::{cell::Cell, sync::Arc};
 
 use moirai_core::error::{ExecutorError, ExecutorResult, PlacementFailure};
 use themis::BindError;
@@ -128,7 +128,7 @@ impl Pinning {
     ///
     /// Returns [`ExecutorError::WorkerPlacementFailed`] for the
     /// lowest-numbered worker whose binding failed, after all outcomes are in.
-    pub(super) fn await_outcomes(&self, workers: &[Arc<WorkerState>]) -> ExecutorResult<()> {
+    pub(super) fn await_outcomes(&self, workers: &[WorkerState]) -> ExecutorResult<()> {
         for worker in workers {
             while worker.placement.get().is_none() {
                 thread::yield_now();
