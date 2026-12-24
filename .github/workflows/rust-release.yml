@@ -110,8 +110,9 @@ jobs:
       dispatch-package: ${{ inputs.package }}
       dispatch-version: ${{ inputs.version }}
 
-  # ADR 0068. Only the reviewed executor patch is armed. Restore the
-  # empty cohort once the registry confirms publication.
+  # Release-safety default (ADR 0068): keep cohort-json empty at rest so
+  # incremental 0.x PRs merging to main never trigger unintended crates.io
+  # publications. Arm an explicit cohort in a reviewed release PR when ready.
   publish-pending:
     if: github.event_name == 'push' || github.event_name == 'schedule'
     uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@8a47e50309b770b7e7a89c81fafc1d13039df568
@@ -121,4 +122,4 @@ jobs:
     with:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
-      cohort-json: '{"moirai-executor":"0.14.1"}'
+      cohort-json: '{}'
