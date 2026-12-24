@@ -21,11 +21,23 @@ use crate::{Event, Interest, RawFd};
 const WAIT: Duration = Duration::from_secs(5);
 
 fn pair() -> (TcpStream, TcpStream) {
+    pairs(1).pop().expect("one connected pair")
+}
+
+/// `count` connected pairs accepted through one listener, so a test that needs
+/// many sockets binds once instead of once per pair. A runner already short of
+/// socket buffers can refuse a bind (`WSAENOBUFS`), and each extra listener is
+/// one more chance of that.
+fn pairs(count: usize) -> Vec<(TcpStream, TcpStream)> {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener bind");
-    let client = TcpStream::connect(listener.local_addr().expect("listener address"))
-        .expect("client connect");
-    let (server, _) = listener.accept().expect("server accept");
-    (server, client)
+    let address = listener.local_addr().expect("listener address");
+    (0..count)
+        .map(|_| {
+            let client = TcpStream::connect(address).expect("client connect");
+            let (server, _) = listener.accept().expect("server accept");
+            (server, client)
+        })
+        .collect()
 }
 
 fn socket_id(socket: &impl AsRawSocket) -> RawSocket {
@@ -329,7 +341,7 @@ fn a_failure_status_reaches_the_sink_as_its_win32_error() {
 #[test]
 fn slots_beyond_the_first_device_group_report_through_their_own_device() {
     const COUNT: usize = 40;
-    let pairs: Vec<_> = (0..COUNT).map(|_| pair()).collect();
+    let pairs = pairs(COUNT);
     let port = AfdPort::new(COUNT).expect("port");
     let armed: Vec<(Token, RawSocket)> = pairs
         .iter()
@@ -377,7 +389,7 @@ fn closing_the_socket_locally_reports_error_and_hangup_with_no_direction() {
 fn concurrent_pollers_deliver_each_completion_exactly_once() {
     const COUNT: usize = 16;
     const POLLERS: usize = 4;
-    let mut pairs: Vec<_> = (0..COUNT).map(|_| pair()).collect();
+    let mut pairs = pairs(COUNT);
     let port = AfdPort::new(COUNT).expect("port");
     let armed: HashSet<Token> = pairs
         .iter()
