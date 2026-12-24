@@ -490,6 +490,27 @@ fn the_waiter_may_destroy_the_state_while_the_last_release_returns() {
         .expect("the releasing thread must not panic");
 }
 
+/// The completion signals only a waiter that parked, so a waiter past its spin
+/// budget must have marked itself: this hangs if the mark is ever missed.
+#[test]
+fn a_parked_waiter_is_signalled_by_the_final_release() {
+    static WAIT_LOCK: Mutex<()> = Mutex::new(());
+    static WAIT_SIGNAL: Condvar = Condvar::new();
+    let state = SchedulerScopeState::new(&WAIT_LOCK, &WAIT_SIGNAL);
+    state.register_task();
+    std::thread::scope(|scope| {
+        let completion = ScopedTaskCompletion::new(&state);
+        scope.spawn(move || {
+            // Long past the waiter's spin, so it parks first.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            completion.finish(true);
+        });
+        state.wait();
+    });
+    assert!(!state.has_panicked());
+    assert_eq!(state.unrun_job_result(), Ok(()));
+}
+
 #[test]
 fn scoped_job_that_ran_leaves_its_scope_whole() {
     let wait_lock = std::sync::Mutex::new(());

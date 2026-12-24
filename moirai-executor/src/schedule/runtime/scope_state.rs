@@ -5,7 +5,7 @@ use std::{
     marker::PhantomData,
     ptr::NonNull,
     sync::{
-        Condvar, Mutex,
+        Condvar, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
@@ -22,6 +22,9 @@ pub(super) struct SchedulerScopeState<'scheduler> {
     pub(super) failed_tasks: AtomicBool,
     /// Scoped jobs whose completion token was dropped before the job ran.
     unrun_jobs: AtomicUsize,
+    /// Set once a waiter is about to block on `wait_signal`. Written and read
+    /// only while `wait_lock` is held.
+    waiter_parked: AtomicBool,
     pub(super) wait_lock: &'scheduler Mutex<()>,
     pub(super) wait_signal: &'scheduler Condvar,
 }
@@ -32,6 +35,7 @@ impl<'scheduler> SchedulerScopeState<'scheduler> {
             pending_tasks: AtomicUsize::new(0),
             failed_tasks: AtomicBool::new(false),
             unrun_jobs: AtomicUsize::new(0),
+            waiter_parked: AtomicBool::new(false),
             wait_lock,
             wait_signal,
         }
@@ -72,13 +76,23 @@ impl<'scheduler> SchedulerScopeState<'scheduler> {
                 //
                 // SAFETY: the count is still nonzero, so the state is live.
                 let _guard = lock_mutex(unsafe { (*state).wait_lock });
+                // `Condvar::notify_all` is a system call even with nobody
+                // waiting, and the waiter normally sees zero while it spins,
+                // so it is made only for a waiter that parked. That waiter set
+                // the flag under this lock before it released the lock to
+                // wait, and one that locks later sees zero and does not wait.
+                //
+                // SAFETY: the count is still nonzero, so the state is live.
+                let waiter_parked = unsafe { &(*state).waiter_parked }.load(Ordering::Relaxed);
                 if pending_tasks
                     .compare_exchange(1, 0, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
                 {
-                    // SAFETY: the wait lock is held, so the waiter cannot
-                    // destroy the state before the guard drops.
-                    unsafe { (*state).wait_signal }.notify_all();
+                    if waiter_parked {
+                        // SAFETY: the wait lock is held, so the waiter cannot
+                        // destroy the state before the guard drops.
+                        unsafe { (*state).wait_signal }.notify_all();
+                    }
                     return;
                 }
                 continue;
@@ -91,6 +105,17 @@ impl<'scheduler> SchedulerScopeState<'scheduler> {
                 return;
             }
         }
+    }
+
+    /// Records that the owner is about to block on `wait_signal`, so the final
+    /// completion signals it.
+    ///
+    /// `_guard` must hold this scope's `wait_lock`, and the caller must block
+    /// with that same guard after seeing a nonzero pending count under it.
+    /// `Relaxed` is enough: the lock orders this store with the completion's
+    /// load.
+    pub(super) fn mark_waiter_parked(&self, _guard: &MutexGuard<'_, ()>) {
+        self.waiter_parked.store(true, Ordering::Relaxed);
     }
 
     pub(super) fn wait(&self) {
@@ -107,6 +132,7 @@ impl<'scheduler> SchedulerScopeState<'scheduler> {
         // the completion token no longer accesses this stack-owned state.
         let mut guard = lock_mutex(self.wait_lock);
         while self.pending_tasks.load(Ordering::Acquire) != 0 {
+            self.mark_waiter_parked(&guard);
             guard = self
                 .wait_signal
                 .wait(guard)
