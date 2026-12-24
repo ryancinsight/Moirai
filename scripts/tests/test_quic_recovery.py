@@ -9,10 +9,23 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from quic_profiles import FRAME_BYTES, MESSAGES, PROFILES, REPETITIONS, STREAMS, verify
-from quic_recovery import POLICIES, matrix_cases
-from quic_recovery_audit import audit, fraction, progress, queue_evidence, sampled_fairness
+from quic_profiles import (FRAME_BYTES, LOSS_LIMITED_CASE, LOSS_LIMITED_DEADLINE_SECONDS, MESSAGES,
+                           PROFILES, REPETITIONS, STREAMS, verify)
+from quic_recovery import COMPETITORS, POLICIES, competitors, flow_summary, matrix_cases
+from quic_recovery_audit import (ARCHIVED_POLICIES, audit, audit_default, check_flow,
+                                 derive_loss_limited_deadlines, fraction, progress,
+                                 projected_completion_seconds, queue_evidence, sampled_fairness)
 from fractions import Fraction
+
+RECOVERY = Path(__file__).resolve().parents[2] / 'moirai-quic/measurements/recovery'
+
+
+def archived_comparisons():
+    """Every archived Linux comparison shard (matrix and fairness, all sources)."""
+    paths = sorted(p for day in ('2026-10-13', '2026-10-14')
+                   for suite in ('matrix', 'fairness')
+                   for p in (RECOVERY / day).glob(f'*-{suite}-*.json.gz'))
+    return [json.loads(gzip.decompress(p.read_bytes())) for p in paths]
 
 
 class RecoveryContract(unittest.TestCase):
@@ -87,6 +100,82 @@ class RecoveryContract(unittest.TestCase):
                 self.assertEqual(set(cases), expected)
                 self.assertEqual(sum(s * MESSAGES * b for _, s, b, _ in cases), 2_247_598_080)
 
+    def test_loss_limited_deadlines_rederive_from_every_archived_comparison(self):
+        derived = derive_loss_limited_deadlines(archived_comparisons())
+        self.assertEqual({policy: {setting: row['deadline_seconds'] for setting, row in settings.items()}
+                          for policy, settings in derived.items()}, LOSS_LIMITED_DEADLINE_SECONDS)
+        # The table in quic_profiles.py and ADR 0095 quotes these rounded values.
+        summary = {(policy, setting): (row['flows'], round(float(row['slowest_seconds']), 1),
+                                       round(float(row['mean_seconds']), 1))
+                   for policy, settings in derived.items() for setting, row in settings.items()}
+        self.assertEqual(summary, {('cubic', 'solo'): (15, 95.1, 89.3),
+                                   ('cubic', 'competing'): (61, 121.3, 96.9),
+                                   ('newreno', 'solo'): (15, 148.5, 138.5),
+                                   ('newreno', 'competing'): (41, 160.7, 137.8)})
+
+    def test_projection_uses_the_slower_of_average_and_steady_rates(self):
+        def flow(points):
+            return {'policy': 'cubic', 'error': 'deadline', 'stderr': '\n'.join(
+                f'observed_unix_ns={t * 10**9} exchange_elapsed_ns={t * 10**9} '
+                f'completed_messages={m} lost_packets=0 congestion_events=0 '
+                'congestion_window_bytes=1 round_trip_ns=1 path_mtu=1452 '
+                'verified progress and recovery snapshot' for t, m in points)}
+        # Fast start, then 10 echoes/s: the steady rate is the slower projection.
+        slowing = flow([(0, 0), (10, 400), (30, 700), (60, 1000)])
+        self.assertEqual(projected_completion_seconds(slowing, 2048), 60 + Fraction(1048, 10))
+        # Slow start, then 20 echoes/s: the average rate is the slower projection.
+        quickening = flow([(0, 0), (30, 0), (60, 600)])
+        self.assertEqual(projected_completion_seconds(quickening, 2048), Fraction(60 * 2048, 600))
+        self.assertIsNone(projected_completion_seconds(flow([(4, 0)]), 2048))
+        self.assertIsNone(projected_completion_seconds({'policy': 'cubic', 'error': 'x'}, 2048))
+        complete = {'reports': {'client': {'exchange_ns': 14_250_000_000}}}
+        self.assertEqual(projected_completion_seconds(complete, 2048), Fraction(57, 4))
+
+    def test_flow_deadlines_bind_current_shards_and_archived_shards_keep_sixty(self):
+        evidence = archived_comparisons()
+        limited = next(r for s in evidence for r in s['runs'] if 'flows' not in r
+                       and (r['profile']['name'], r['streams'], r['bytes']) == LOSS_LIMITED_CASE
+                       and r['policy'] == 'cubic')
+        bbr = next(r for s in evidence for r in s['runs'] if 'flows' not in r and 'error' not in r
+                   and (r['profile']['name'], r['streams'], r['bytes']) == LOSS_LIMITED_CASE
+                   and r['policy'] == 'bbr-experimental')
+        check_flow(limited, limited, ARCHIVED_POLICIES, current=False)
+        check_flow(bbr, bbr, ARCHIVED_POLICIES, current=False)
+        with self.assertRaisesRegex(ValueError, 'archived flow records a deadline'):
+            check_flow({**limited, 'pair_deadline_seconds': 110}, limited, ARCHIVED_POLICIES, current=False)
+        with self.assertRaisesRegex(ValueError, 'unknown policy'):
+            check_flow(bbr, bbr, POLICIES)
+        for setting, competing in (('solo', False), ('competing', True)):
+            seconds = LOSS_LIMITED_DEADLINE_SECONDS['cubic'][setting]
+            check_flow({**limited, 'pair_deadline_seconds': seconds}, limited, competing=competing)
+            for wrong in (60, seconds + 5, None):
+                with self.subTest(setting=setting, wrong=wrong), \
+                        self.assertRaisesRegex(ValueError, 'deadline differs'):
+                    check_flow({**limited, 'pair_deadline_seconds': wrong}, limited, competing=competing)
+        current = copy.deepcopy(bbr)
+        current['policy'] = 'bbr'
+        for role in ('client', 'server'):
+            current['reports'][role]['congestion_policy'] = 'bbr'
+        check_flow({**current, 'pair_deadline_seconds': 60}, current)
+        with self.assertRaisesRegex(ValueError, 'deadline differs'):
+            check_flow({**current, 'pair_deadline_seconds': 110}, current)
+
+    def test_competitors_and_archived_default_gates(self):
+        self.assertEqual(COMPETITORS, (('cubic', 'cubic'), ('newreno', 'cubic'), ('newreno', 'newreno'),
+                                       ('bbr', 'cubic'), ('bbr', 'bbr')))
+        self.assertEqual(competitors(ARCHIVED_POLICIES)[3:], (('bbr-experimental', 'cubic'),
+                                                              ('bbr-experimental', 'bbr-experimental')))
+        for source in ('140d60cf', '733afc9f'):
+            with self.subTest(source=source):
+                shard = json.loads(gzip.decompress(
+                    (RECOVERY / '2026-10-14' / f'{source}-default-matrix.json.gz').read_bytes()))
+                self.assertEqual(audit_default(shard), json.loads(gzip.decompress(
+                    (RECOVERY / '2026-10-14' / f'{source}-default-audit.json.gz').read_bytes())))
+                relabelled = copy.deepcopy(shard)
+                relabelled['congestion_policy'] = 'bbr'
+                with self.assertRaisesRegex(ValueError, 'changed original default'):
+                    audit_default(relabelled)
+
     def test_real_archive_rates_percentiles_and_corruption_rejection(self):
         root = Path(__file__).resolve().parents[2]
         archive = root / 'moirai-quic/measurements/controlled/2026-10-13/8168e21f-matrix.json.gz'
@@ -106,6 +195,25 @@ class RecoveryContract(unittest.TestCase):
                     with self.subTest(role=role, field=field), self.assertRaises(AssertionError):
                         verify(corrupted, responder, run['streams'], run['bytes'])
 
+
+
+class ConsoleSummaries(unittest.TestCase):
+    def test_flow_summaries_name_policy_deadline_and_outcome(self):
+        ok = {"policy": "bbr", "pair_deadline_seconds": 60,
+              "reports": {"client": {"exchange_ns": 14_250_000_000}}}
+        self.assertEqual(flow_summary(ok), "bbr/60s ok in 14.2s")
+        trace = "\n".join([
+            "x verified progress and recovery snapshot exchange_elapsed_ns=30000000000 completed_messages=700",
+            "x verified progress and recovery snapshot exchange_elapsed_ns=104500000000 completed_messages=1900",
+            "unrelated line"])
+        late = {"policy": "cubic", "pair_deadline_seconds": 140,
+                "error": "TimeoutError: pair exceeded its deadline\ndetail", "stderr": trace}
+        self.assertEqual(flow_summary(late),
+                         "cubic/140s failed after 104.5s at 1900 messages: TimeoutError: pair exceeded its deadline")
+        early = {"policy": "newreno", "pair_deadline_seconds": 185,
+                 "error": "RuntimeError: handshake", "stderr": None}
+        self.assertEqual(flow_summary(early),
+                         "newreno/185s failed with no verified progress: RuntimeError: handshake")
 
 if __name__ == '__main__':
     unittest.main()

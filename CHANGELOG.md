@@ -834,6 +834,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## moirai-quic — Unreleased
 
+### Breaking
+
+- BBR is now the default congestion controller, and `CongestionPolicy::ExperimentalBbr`
+  is renamed `CongestionPolicy::Bbr` (ADR 0095). CUBIC and NewReno stay
+  selectable through `QuicConfig::with_congestion_policy`. Under 1% random loss
+  BBR is the only stock controller that completes the 16 x 128 x 65,560-byte
+  recovery workload within its 60 s deadline: it finishes in 13-16 s, while
+  CUBIC and NewReno are limited to about 0.85 MB/s per direction against the
+  2.238 MB/s needed. Quinn still labels its BBR experimental, and BBR can take
+  more than its share against loss-based flows on a shared bottleneck. To keep
+  the previous behaviour, select `CongestionPolicy::Cubic`.
+
+### Changed
+
+- The QUIC recovery comparison holds BBR to the 60 s pair deadline in every
+  case. In the 1% loss case it holds CUBIC to 110 s (140 s beside a competing
+  flow) and NewReno to 175 s (185 s), instead of to 60 s. These bounds are the
+  slowest archived projection plus 15%, rounded up to 5 s, and a test
+  re-derives them from the archives. Every other case stays at 60 s. The
+  controlled-profile gate no longer tolerates the known 1% loss timeouts: it
+  runs the default policy, and every failure blocks.
+- The `quic_load` probe takes an optional pair deadline after the policy
+  (`[bbr|cubic|newreno] [PAIR_DEADLINE_SECONDS]`, 60 s when absent) and
+  reports BBR as `bbr`. It still accepts `bbr-experimental` so archived
+  experiment scripts run unchanged.
+
 ### Added
 
 - `QuicStream::recv_message_into` reads one framed message into a caller-owned
