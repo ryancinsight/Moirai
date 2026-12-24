@@ -1,4 +1,4 @@
-"""Executable contract for Moirai's unarmed Rust release workflow."""
+"""Executable contract for Moirai's executor-only patch release."""
 
 from __future__ import annotations
 
@@ -59,15 +59,16 @@ def run(
 
 
 class RustReleaseWorkflowTests(unittest.TestCase):
-    def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
+    def test_pending_publisher_receives_only_the_executor_patch(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         pending = yaml_block(text, "publish-pending:", 2)
         self.assertIn(
             "uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@",
             pending,
         )
-        self.assertRegex(pending, r"(?m)^      cohort-json: '\{\}'$")
-        self.assertEqual(text.count("cohort-json: '{}'"), 1)
+        cohort = """cohort-json: '{"moirai-executor":"0.14.1"}'"""
+        self.assertIn(cohort, pending)
+        self.assertEqual(text.count("cohort-json:"), 1)
 
         manual = yaml_block(text, "publish:", 2)
         self.assertIn("github.event_name == 'workflow_dispatch'", manual)
