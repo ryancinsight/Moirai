@@ -4,6 +4,7 @@
 //! that one unwraps this result.
 
 use super::*;
+use crate::policy::Decide;
 #[cfg(doc)]
 use moirai_core::error::ExecutorError;
 use moirai_core::error::ExecutorResult;
@@ -90,7 +91,7 @@ where
         return Ok(());
     }
     let num_chunks = n.div_ceil(chunk_size);
-    if !P::parallelize_chunks(n, num_chunks) || num_chunks <= 1 {
+    if !Decide::<P>::chunks(n, num_chunks) || num_chunks <= 1 {
         let mut state = init();
         for (chunk_index, chunk) in data.chunks_mut(chunk_size).enumerate() {
             f(&mut state, chunk_index, chunk);

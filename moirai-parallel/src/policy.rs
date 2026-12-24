@@ -165,3 +165,76 @@ impl<const N: usize> ExecutionPolicy for WorkBytes<N> {
         bytes >= N
     }
 }
+
+/// Whether this target can start worker threads.
+///
+/// `std` cannot spawn on `wasm32-unknown-unknown`, with or without the atomics
+/// feature, and other WebAssembly targets need atomics. Creating the shared pool
+/// there fails, so no policy may choose it.
+const HAS_WORKERS: bool = cfg!(not(target_family = "wasm"))
+    || cfg!(all(target_feature = "atomics", not(target_os = "unknown")));
+
+/// The question an operation asks its policy, with the target's limit applied.
+///
+/// Operators decide through these functions, not through the trait, so that a
+/// policy that always answers yes, a caller's own included, still runs in line
+/// where there is no worker to run on. `WORKERS` is a constant: the branch and
+/// everything behind it are compiled out on a target without threads.
+pub(crate) struct Decide<P, const WORKERS: bool = HAS_WORKERS>(core::marker::PhantomData<P>);
+
+impl<P: ExecutionPolicy, const WORKERS: bool> Decide<P, WORKERS> {
+    /// [`ExecutionPolicy::parallelize`].
+    #[inline(always)]
+    pub(crate) fn elements(len: usize) -> bool {
+        WORKERS && P::parallelize(len)
+    }
+
+    /// [`ExecutionPolicy::parallelize_chunks`].
+    #[inline(always)]
+    pub(crate) fn chunks(len: usize, chunks: usize) -> bool {
+        WORKERS && P::parallelize_chunks(len, chunks)
+    }
+
+    /// [`ExecutionPolicy::parallelize_work`].
+    #[inline(always)]
+    pub(crate) fn work(len: usize, chunks: usize, bytes: usize) -> bool {
+        WORKERS && P::parallelize_work(len, chunks, bytes)
+    }
+
+    /// [`ExecutionPolicy::parallelize_pair`].
+    #[inline(always)]
+    pub(crate) fn pair() -> bool {
+        WORKERS && P::parallelize_pair()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Adaptive, Decide, ExecutionPolicy, HAS_WORKERS, Parallel, Sequential};
+
+    fn answers<P: ExecutionPolicy, const WORKERS: bool>() -> [bool; 4] {
+        [
+            Decide::<P, WORKERS>::elements(1 << 20),
+            Decide::<P, WORKERS>::chunks(1 << 20, 8),
+            Decide::<P, WORKERS>::work(1 << 20, 8, 1 << 23),
+            Decide::<P, WORKERS>::pair(),
+        ]
+    }
+
+    #[test]
+    fn no_policy_reaches_for_workers_that_cannot_exist() {
+        assert_eq!(answers::<Parallel, false>(), [false; 4]);
+        assert_eq!(answers::<Adaptive, false>(), [false; 4]);
+        assert_eq!(answers::<Parallel, true>(), [true; 4]);
+        assert_eq!(answers::<Adaptive, true>(), [true, true, true, false]);
+        assert_eq!(answers::<Sequential, true>(), [false; 4]);
+    }
+
+    #[test]
+    fn this_target_runs_what_its_policy_asks_for() {
+        assert_eq!(
+            HAS_WORKERS,
+            std::thread::Builder::new().spawn(|| ()).is_ok()
+        );
+    }
+}

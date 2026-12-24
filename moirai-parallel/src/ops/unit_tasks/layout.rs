@@ -3,7 +3,7 @@
 
 use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count, byte_size};
 
-use crate::policy::ExecutionPolicy;
+use crate::policy::{Decide, ExecutionPolicy};
 
 /// Bytes of work one scheduled task carries.
 ///
@@ -80,6 +80,6 @@ pub(super) fn plan_unit_tasks<P: ExecutionPolicy>(
         per_task,
         task_len: per_task * unit_len,
         tasks,
-        parallel: tasks > 1 && P::parallelize_work(len, tasks, units.saturating_mul(unit_bytes)),
+        parallel: tasks > 1 && Decide::<P>::work(len, tasks, units.saturating_mul(unit_bytes)),
     })
 }

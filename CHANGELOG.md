@@ -5,6 +5,16 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-parallel — Unreleased
+
+### Fixed
+
+- Policies choose parallel execution only on targets that can start threads. On
+  `wasm32-unknown-unknown` every operation that `Adaptive`, `Parallel` or a
+  caller's own policy sent to the pool panicked with `ThreadPoolCreationFailed`,
+  which for the default policy means any slice of 1,024 elements or more. Those
+  operations now run in line there. `scope` and `moirai-iter` still need threads.
+
 ## moirai-executor 0.14.2 — Unreleased
 
 ### Changed
