@@ -18,8 +18,10 @@ scheduler outlives every scope by the borrowing API and every job by scope
 drain. No new shared allocation or per-call reference count is introduced.
 
 The last completion holds the shared mutex before changing its counter 1 to 0
-and notifying all waiters. A waiter holds the same mutex when checking its own
-counter and releases it atomically with parking. Therefore it cannot miss its
+and notifying all waiters. Since 2026-12-24 it notifies only if this scope's owner
+marked itself parked; both sides touch that mark under the mutex. A waiter holds
+the same mutex when checking its own counter and releases it atomically with
+parking. Therefore it cannot miss its
 terminal notification. Wakes from another scope or scheduler join are spurious
 and cannot satisfy the waiter's independent pending predicate. Every waiter
 reacquires the mutex before destroying its stack state, so final completion

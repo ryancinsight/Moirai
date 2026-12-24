@@ -433,6 +433,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
 
             let guard = lock_mutex(state.wait_lock);
             if state.pending_tasks.load(Ordering::Acquire) != 0 {
+                state.mark_waiter_parked(&guard);
                 let _ = state
                     .wait_signal
                     .wait_timeout(guard, SCOPE_REPROBE)
