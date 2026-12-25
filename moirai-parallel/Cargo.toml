@@ -21,10 +21,16 @@ melinoe = { workspace = true }
 # No cargo features: prior phantom features (`parallel`, `mnemosyne-memory`)
 # gated zero cfg sites and were removed.
 
-[dev-dependencies]
+# None of these builds for WebAssembly, where only the example below is wanted.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 criterion = { workspace = true }
 proptest = { workspace = true }
 rayon = "1.8"
+
+# Built for wasm32-unknown-unknown and run by scripts/wasm/threadless.mjs.
+[[example]]
+name = "threadless_wasm"
+crate-type = ["cdylib"]
 
 [[bench]]
 name = "par_benchmarks"

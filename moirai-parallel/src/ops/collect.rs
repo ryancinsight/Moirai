@@ -5,7 +5,7 @@ use moirai_core::error::ExecutorResult;
 
 use super::dispatch::{completed, map_collect};
 use super::worker_chunk_size;
-use crate::policy::ExecutionPolicy;
+use crate::policy::{Decide, ExecutionPolicy};
 
 /// Map each element of `data` with `f`, collecting into a `Vec<R>` in order,
 /// scheduled by policy `P`.
@@ -77,7 +77,7 @@ where
     R: Send,
     Map: Fn(usize) -> R + Send + Sync,
 {
-    if !P::parallelize(len) || len == 0 {
+    if !Decide::<P>::elements(len) || len == 0 {
         return Ok((0..len).map(map).collect());
     }
     let chunk_size = NonZeroUsize::new(worker_chunk_size(len))
@@ -126,7 +126,7 @@ where
     if len == 0 {
         return Ok(Vec::new());
     }
-    if !P::parallelize(len) {
+    if !Decide::<P>::elements(len) {
         let mut state = init();
         return Ok((0..len).map(|i| map(&mut state, i)).collect());
     }
@@ -174,7 +174,7 @@ where
     F: Fn(usize, &mut T) -> R + Send + Sync,
 {
     let len = data.len();
-    if !P::parallelize(len) || len == 0 {
+    if !Decide::<P>::elements(len) || len == 0 {
         return Ok(data.iter_mut().enumerate().map(|(i, x)| f(i, x)).collect());
     }
     let chunk_size = NonZeroUsize::new(worker_chunk_size(len))

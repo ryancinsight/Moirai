@@ -25,7 +25,7 @@
 //!   The parent drops completed chunks after joining all jobs. Success takes
 //!   the same initialized allocation in index order.
 
-use crate::policy::ExecutionPolicy;
+use crate::policy::{Decide, ExecutionPolicy};
 use moirai_core::error::ExecutorError;
 use moirai_executor::{HybridExecutor, SyncTask, global};
 use std::sync::Mutex;
@@ -172,7 +172,7 @@ where
     B: FnOnce() -> RB,
     RA: Send,
 {
-    if !P::parallelize_pair() {
+    if !Decide::<P>::pair() {
         return (left(), right());
     }
 

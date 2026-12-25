@@ -23,7 +23,7 @@ use melinoe::MelinoeCell;
 use melinoe::region::{ParChunks, WriterShard};
 use moirai_core::error::ExecutorResult;
 
-use crate::policy::ExecutionPolicy;
+use crate::policy::{Decide, ExecutionPolicy};
 
 /// A fixed set of one or more distinct, equally long mutable buffers traversed
 /// in lockstep by a chunk or unit-task operator.
@@ -252,7 +252,7 @@ where
     let num_chunks = len.div_ceil(chunk_size);
     let tasks = buffers.task_count(chunk_size);
     let views = buffers.split(chunk_size);
-    if !P::parallelize_chunks(len, num_chunks) || num_chunks <= 1 {
+    if !Decide::<P>::chunks(len, num_chunks) || num_chunks <= 1 {
         for index in 0..tasks {
             // SAFETY: `index < tasks`, the minimum partition count over the
             // buffers, so it is in bounds for every view; each index is visited

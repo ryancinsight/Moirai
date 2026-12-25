@@ -4,6 +4,7 @@
 //! that one unwraps this result.
 
 use super::*;
+use crate::policy::Decide;
 #[cfg(doc)]
 use moirai_core::error::ExecutorError;
 use moirai_core::error::ExecutorResult;
@@ -58,7 +59,7 @@ where
     // weighing "is this worth a pool dispatch" is really asking about total
     // elements, which is what the policy sees. Running the shards inline
     // preserves the parallel path's shard boundaries.
-    if !P::parallelize(n) {
+    if !Decide::<P>::elements(n) {
         // `chunks_mut` yields the same disjoint `chunk_size` windows, safely.
         for (c, chunk) in cells.chunks_mut(chunk_size).enumerate() {
             f(c * chunk_size, WriterShard::new(chunk));
@@ -130,7 +131,7 @@ where
     let num_chunks = n.div_ceil(chunk_size);
 
     // Sequential path: build results in the same shard-slot order as the pool.
-    if !P::parallelize(n) {
+    if !Decide::<P>::elements(n) {
         let mut results = Vec::with_capacity(num_chunks);
         for (c, chunk) in cells.chunks_mut(chunk_size).enumerate() {
             results.push(f(c * chunk_size, WriterShard::new(chunk)));

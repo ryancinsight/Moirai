@@ -13,7 +13,7 @@
 
 use super::dispatch::{indexed, map_reduce};
 use super::worker_chunk_size;
-use crate::policy::ExecutionPolicy;
+use crate::policy::{Decide, ExecutionPolicy};
 use melinoe::MelinoeCell;
 use melinoe::region::WriterShard;
 #[cfg(doc)]
@@ -39,7 +39,7 @@ where
     if n == 0 {
         return Ok(());
     }
-    if !P::parallelize(n) {
+    if !Decide::<P>::elements(n) {
         data.iter().for_each(f);
         return Ok(());
     }
@@ -64,7 +64,7 @@ where
     if n == 0 {
         return Ok(());
     }
-    if !P::parallelize(n) {
+    if !Decide::<P>::elements(n) {
         data.iter_mut().for_each(f);
         return Ok(());
     }
@@ -102,7 +102,7 @@ where
     if n == 0 {
         return Ok(());
     }
-    if !P::parallelize(n) {
+    if !Decide::<P>::elements(n) {
         data.iter().enumerate().for_each(|(i, x)| f(i, x));
         return Ok(());
     }
@@ -128,7 +128,7 @@ where
     if n == 0 {
         return Ok(());
     }
-    if !P::parallelize(n) {
+    if !Decide::<P>::elements(n) {
         data.iter_mut().enumerate().for_each(|(i, x)| f(i, x));
         return Ok(());
     }
@@ -165,7 +165,7 @@ where
     if len == 0 {
         return Ok(());
     }
-    if !P::parallelize(len) {
+    if !Decide::<P>::elements(len) {
         (0..len).for_each(f);
         return Ok(());
     }
@@ -194,7 +194,7 @@ where
     if len == 0 {
         return Ok(());
     }
-    if !P::parallelize(len) {
+    if !Decide::<P>::elements(len) {
         let mut state = init();
         for i in 0..len {
             f(&mut state, i);
@@ -241,7 +241,7 @@ where
     Rd: Fn(R, R) -> R + Send + Sync,
 {
     let n = data.len();
-    if n == 0 || !P::parallelize(n) {
+    if n == 0 || !Decide::<P>::elements(n) {
         let mut acc = identity;
         for item in data {
             acc = reduce(acc, map(item));
@@ -280,7 +280,7 @@ where
     if len == 0 {
         return Ok(init());
     }
-    if !P::parallelize(len) {
+    if !Decide::<P>::elements(len) {
         let mut acc = init();
         for i in 0..len {
             acc = fold(acc, i);
@@ -342,7 +342,7 @@ where
     Map: Fn(usize) -> R + Send + Sync,
     Red: Fn(R, R) -> R + Send + Sync,
 {
-    if len == 0 || !P::parallelize(len) {
+    if len == 0 || !Decide::<P>::elements(len) {
         let mut acc = identity;
         for i in 0..len {
             acc = reduce(acc, map(i));
