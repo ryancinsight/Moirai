@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   caller's own policy sent to the pool panicked with `ThreadPoolCreationFailed`,
   which for the default policy means any slice of 1,024 elements or more. Those
   operations now run in line there. `scope` and `moirai-iter` still need threads.
+  `wasm32-wasip1-threads` also runs in line on a stable compiler, which cannot
+  tell it from `wasm32-wasip1`.
 
 ## moirai-executor 0.14.2 — Unreleased
 

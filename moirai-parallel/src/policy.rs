@@ -11,6 +11,9 @@
 //!   a cheap inlined runtime check that routes per workload size (and thus across
 //!   the worker threads only when worthwhile).
 //!
+//! On a target that cannot start threads, such as `wasm32-unknown-unknown`, every
+//! operation runs in line whatever its policy says, [`Parallel`] included.
+//!
 //! Select a policy by type via the [`ParallelSlice`](crate::ParallelSlice) /
 //! [`ParallelSliceMut`](crate::ParallelSliceMut) extension traits
 //! (`slice.par_with::<Parallel>()`) or the `*_with::<P>` functions; the `par_*`
@@ -99,7 +102,8 @@ pub trait ExecutionPolicy: Send + Sync + 'static {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Sequential;
 
-/// Always run in parallel on the shared work-stealing pool.
+/// Always run in parallel on the shared work-stealing pool, where the target can
+/// start threads at all; elsewhere operations run in line.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Parallel;
 
@@ -171,6 +175,11 @@ impl<const N: usize> ExecutionPolicy for WorkBytes<N> {
 /// `std` cannot spawn on `wasm32-unknown-unknown`, with or without the atomics
 /// feature, and other WebAssembly targets need atomics. Creating the shared pool
 /// there fails, so no policy may choose it.
+///
+/// Stable compilers hide the atomics feature from `cfg`, which leaves
+/// `wasm32-wasip1-threads` indistinguishable from `wasm32-wasip1`. Both run in
+/// line there: that wastes the threads of the first, and the other choice would
+/// panic on the second.
 const HAS_WORKERS: bool = cfg!(not(target_family = "wasm"))
     || cfg!(all(target_feature = "atomics", not(target_os = "unknown")));
 
@@ -231,6 +240,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_family = "wasm"))]
     fn this_target_runs_what_its_policy_asks_for() {
         assert_eq!(
             HAS_WORKERS,

@@ -41,6 +41,10 @@ jobs:
         run: >-
           cargo clippy --locked -p moirai-pal --lib --tests
           --no-default-features --target wasm32-unknown-unknown -- -D warnings
+      - name: Run every data-parallel operator family without threads
+        run: |
+          cargo build --locked --release -p moirai-parallel --example threadless_wasm --target wasm32-unknown-unknown
+          node scripts/wasm/threadless.mjs target/wasm32-unknown-unknown/release/examples/threadless_wasm.wasm
       - name: Execute every actual browser contract without skipped prerequisites
         run: >-
           python3 scripts/webview/verify_browser.py
