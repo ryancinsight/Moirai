@@ -1,7 +1,6 @@
 //! kqueue reactor for macOS and BSD targets.
 
 use std::{
-    cell::RefCell,
     io, ptr,
     sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -23,8 +22,14 @@ const WAKE_IDENT: usize = usize::MAX;
 thread_local! {
     /// Per-poller output storage keeps the hot poll path allocation-free while
     /// confining libc's pointer-bearing `kevent` representation to its thread.
-    static EVENT_BUFFER: RefCell<Vec<libc::kevent>> =
-        RefCell::new(vec![zeroed_event(); EVENT_CAPACITY]);
+    ///
+    /// Uses a `const`-initialized [`melinoe::GuardedCell`] (1-byte panic-safe
+    /// re-entrancy guard instead of `RefCell`'s `isize` borrow counter) over an
+    /// empty `Vec`, lazily reserving uninitialized slots on first poll to avoid
+    /// the 32 KiB zero-fill while keeping `Drop` cleanup inside
+    /// `std::thread_local!`.
+    static EVENT_BUFFER: melinoe::GuardedCell<Vec<libc::kevent>> =
+        const { melinoe::GuardedCell::new(Vec::new()) };
 }
 
 /// kqueue-backed reactor for BSD-style event notification.
@@ -182,68 +187,84 @@ impl KqueueReactor {
         mut make_event: impl FnMut(Event, RegistrationGeneration) -> T,
     ) -> io::Result<Vec<T>> {
         EVENT_BUFFER.with(|buffer| {
-            let mut events = buffer.try_borrow_mut().map_err(|_| {
-                io::Error::other("kqueue polling cannot re-enter on the same thread")
-            })?;
-            // A caught signal interrupts the wait with `EINTR` (see
-            // `super::wait::{remaining_wait, classify_wait_error}`): retry with the
-            // remaining budget so a signal never surfaces as a terminal
-            // driver failure.
-            let start = Instant::now();
-            let ready = loop {
-                let timeout_spec = remaining_wait(timeout, start).map(duration_to_timespec);
-                let timeout_ptr = timeout_spec
-                    .as_ref()
-                    .map_or(ptr::null(), |spec| spec as *const libc::timespec);
+            buffer
+                .enter(|events| {
+                    debug_assert!(events.is_empty(), "event buffer length must remain zero");
+                    if events.capacity() < EVENT_CAPACITY {
+                        events.reserve_exact(EVENT_CAPACITY);
+                    }
+                    let spare = events.spare_capacity_mut();
+                    // A caught signal interrupts the wait with `EINTR` (see
+                    // `super::wait::{remaining_wait, classify_wait_error}`): retry with the
+                    // remaining budget so a signal never surfaces as a terminal
+                    // driver failure.
+                    let start = Instant::now();
+                    let ready = loop {
+                        let timeout_spec = remaining_wait(timeout, start).map(duration_to_timespec);
+                        let timeout_ptr = timeout_spec
+                            .as_ref()
+                            .map_or(ptr::null(), |spec| spec as *const libc::timespec);
 
-                // SAFETY: `events` points to writable storage for `EVENT_CAPACITY`
-                // entries. `timeout_ptr` is null or points to a live timespec.
-                let ready = unsafe {
-                    libc::kevent(
-                        self.kqueue_fd,
-                        ptr::null(),
-                        0,
-                        events.as_mut_ptr(),
-                        EVENT_CAPACITY as i32,
-                        timeout_ptr,
-                    )
-                };
-                if ready >= 0 {
-                    break ready;
-                }
-                let error = io::Error::last_os_error();
-                match classify_wait_error(&error, timeout, start) {
-                    WaitOutcome::Retry => continue,
-                    WaitOutcome::TimedOut => break 0,
-                    WaitOutcome::Failed => return Err(error),
-                }
-            };
+                        // SAFETY: `spare` points to at least `EVENT_CAPACITY`
+                        // writable `kevent` slots (`MaybeUninit<kevent>` is
+                        // `#[repr(transparent)]`). `timeout_ptr` is null or points
+                        // to a live timespec.
+                        let ready = unsafe {
+                            libc::kevent(
+                                self.kqueue_fd,
+                                ptr::null(),
+                                0,
+                                spare.as_mut_ptr().cast::<libc::kevent>(),
+                                EVENT_CAPACITY as i32,
+                                timeout_ptr,
+                            )
+                        };
+                        if ready >= 0 {
+                            break ready;
+                        }
+                        let error = io::Error::last_os_error();
+                        match classify_wait_error(&error, timeout, start) {
+                            WaitOutcome::Retry => continue,
+                            WaitOutcome::TimedOut => break 0,
+                            WaitOutcome::Failed => return Err(error),
+                        }
+                    };
+                    let ready_count = (ready as usize).min(EVENT_CAPACITY);
+                    debug_assert_eq!(ready as usize, ready_count);
 
-            let mut output = Vec::with_capacity(ready as usize);
-            let registrations = lock_mutex(&self.registrations);
-            for event in events.iter().take(ready as usize) {
-                if event.ident == WAKE_IDENT {
-                    continue;
-                }
-                let Some(generation) = RegistrationGeneration::from_raw(event.udata.addr()) else {
-                    continue;
-                };
-                let fd = event.ident as RawFd;
-                if !registrations.is_current(fd, generation) {
-                    continue;
-                }
-                output.push(make_event(
-                    Event {
-                        fd,
-                        readable: event.filter == libc::EVFILT_READ,
-                        writable: event.filter == libc::EVFILT_WRITE,
-                        error: (event.flags & libc::EV_ERROR) != 0,
-                        hangup: (event.flags & libc::EV_EOF) != 0,
-                    },
-                    generation,
-                ));
-            }
-            Ok(output)
+                    let mut output = Vec::with_capacity(ready_count);
+                    let registrations = lock_mutex(&self.registrations);
+                    for slot in &spare[..ready_count] {
+                        // SAFETY: `kevent` initialized the first `ready_count`
+                        // entries of `spare` on success.
+                        let event = unsafe { slot.assume_init_ref() };
+                        if event.ident == WAKE_IDENT {
+                            continue;
+                        }
+                        let Some(generation) = RegistrationGeneration::from_raw(event.udata.addr())
+                        else {
+                            continue;
+                        };
+                        let fd = event.ident as RawFd;
+                        if !registrations.is_current(fd, generation) {
+                            continue;
+                        }
+                        output.push(make_event(
+                            Event {
+                                fd,
+                                readable: event.filter == libc::EVFILT_READ,
+                                writable: event.filter == libc::EVFILT_WRITE,
+                                error: (event.flags & libc::EV_ERROR) != 0,
+                                hangup: (event.flags & libc::EV_EOF) != 0,
+                            },
+                            generation,
+                        ));
+                    }
+                    Ok(output)
+                })
+                .map_err(|_| {
+                    io::Error::other("kqueue polling cannot re-enter on the same thread")
+                })?
         })
     }
 }
@@ -433,4 +454,134 @@ fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestPipe {
+        read_fd: RawFd,
+        write_fd: RawFd,
+    }
+
+    impl TestPipe {
+        fn new() -> Self {
+            let mut fds = [0 as RawFd; 2];
+            // SAFETY: `fds` is a valid 2-element array for `pipe`.
+            assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+            Self {
+                read_fd: fds[0],
+                write_fd: fds[1],
+            }
+        }
+
+        fn write_byte(&self) {
+            let byte = [1_u8];
+            // SAFETY: `write_fd` is valid and `byte` is 1 live byte.
+            assert_eq!(
+                unsafe { libc::write(self.write_fd, byte.as_ptr().cast(), 1) },
+                1
+            );
+        }
+    }
+
+    impl Drop for TestPipe {
+        fn drop(&mut self) {
+            // SAFETY: both pipe descriptors are uniquely owned by `TestPipe`.
+            unsafe {
+                libc::close(self.read_fd);
+                libc::close(self.write_fd);
+            }
+        }
+    }
+
+    #[test]
+    fn event_buffer_reuses_allocation_and_refuses_reentry() {
+        let reactor = KqueueReactor::new().expect("create kqueue reactor");
+        let empty = reactor
+            .poll_events_with(Some(Duration::ZERO), |e, g| (e, g))
+            .expect("initial empty poll");
+        assert!(empty.is_empty());
+
+        let (ptr_after_first, cap_after_first) = EVENT_BUFFER.with(|buffer| {
+            buffer
+                .enter(|events| (events.as_ptr(), events.capacity()))
+                .expect("buffer must be idle after poll")
+        });
+        assert!(cap_after_first >= EVENT_CAPACITY);
+
+        // Verify a second poll reuses the exact same backing allocation.
+        let empty_again = reactor
+            .poll_events_with(Some(Duration::ZERO), |e, g| (e, g))
+            .expect("second empty poll");
+        assert!(empty_again.is_empty());
+        let ptr_after_second = EVENT_BUFFER.with(|buffer| {
+            buffer
+                .enter(|events| events.as_ptr())
+                .expect("buffer must be idle after second poll")
+        });
+        assert_eq!(ptr_after_first, ptr_after_second);
+
+        // Register a readable pipe end so `make_event` runs while `EVENT_BUFFER`
+        // is guarded, and confirm re-entry is refused and recovered cleanly.
+        let pipe = TestPipe::new();
+        reactor
+            .register_fd(pipe.read_fd, Interest::READABLE)
+            .expect("register pipe read end");
+        pipe.write_byte();
+
+        let mut reentry_err = None;
+        let polled = reactor
+            .poll_events_with(Some(Duration::from_millis(50)), |event, _gen| {
+                reentry_err = Some(reactor.poll_events(Some(Duration::ZERO)));
+                event
+            })
+            .expect("outer poll succeeds");
+        assert_eq!(polled.len(), 1);
+        assert_eq!(polled[0].fd, pipe.read_fd);
+        assert!(polled[0].readable);
+        let err = reentry_err
+            .expect("make_event ran")
+            .expect_err("re-entrant poll must be refused");
+        assert!(
+            err.to_string().contains("cannot re-enter"),
+            "unexpected re-entry error: {err}"
+        );
+
+        // Confirm the guard cleared after the outer poll returned.
+        let post = reactor
+            .poll_events(Some(Duration::ZERO))
+            .expect("poll succeeds after re-entry refusal");
+        assert_eq!(post.len(), 1);
+        assert_eq!(post[0].fd, pipe.read_fd);
+
+        let _ = reactor.unregister_fd(pipe.read_fd);
+    }
+
+    #[test]
+    fn event_buffer_guard_clears_after_make_event_panic() {
+        let reactor = KqueueReactor::new().expect("create kqueue reactor");
+        let pipe = TestPipe::new();
+        reactor
+            .register_fd(pipe.read_fd, Interest::READABLE)
+            .expect("register pipe read end");
+        pipe.write_byte();
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = reactor.poll_events_with(Some(Duration::from_millis(50)), |_event, _gen| {
+                panic!("make_event unwind")
+            });
+        }));
+        assert!(res.is_err());
+
+        // Guard must be cleared despite the unwind inside `make_event`.
+        let post = reactor
+            .poll_events(Some(Duration::ZERO))
+            .expect("poll succeeds after panic inside make_event");
+        assert_eq!(post.len(), 1);
+        assert_eq!(post[0].fd, pipe.read_fd);
+
+        let _ = reactor.unregister_fd(pipe.read_fd);
+    }
 }
