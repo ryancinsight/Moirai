@@ -152,8 +152,13 @@ deadlines; cancellation invalidates partial framing. TLS 1.3 authenticates the
 server name and explicit trust roots; optional client roots require mutual TLS.
 Early data and unreliable datagrams are disabled.
 
-`QuicConfig::with_congestion_policy` selects stock CUBIC, NewReno or explicitly
-experimental BBR at endpoint construction. CUBIC remains the default. The
+`QuicConfig::with_congestion_policy` selects stock BBR, CUBIC or NewReno at
+endpoint construction. BBR is the default since
+[ADR 0095](docs/adr/0095-bbr-default-loss-limited-deadlines.md): under 1% random
+loss it is the only stock controller that meets the 60 s recovery deadline, and
+the recovery comparison holds CUBIC/NewReno to their measured limit in that one
+case ([bound study](moirai-quic/measurements/recovery/2026-12-19/README.md)).
+Earlier history: the
 [matched recovery study](moirai-quic/measurements/recovery/2026-10-13/README.md)
 retains 108 original cases per policy and competing-flow evidence: NewReno does
 not close the loss deadline, while BBR's mixed-policy fairness and queue tradeoff

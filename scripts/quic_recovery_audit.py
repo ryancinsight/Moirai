@@ -14,8 +14,18 @@ import json
 from pathlib import Path
 import re
 
-from quic_profiles import FRAME_BYTES, MESSAGES, PROFILES, REPETITIONS, SEED, STREAMS, verify
-from quic_recovery import COMPETITORS, POLICIES
+from quic_profiles import (DEADLINE_MARGIN, DEADLINE_STEP_SECONDS, DEFAULT_POLICY, FRAME_BYTES,
+                           LOSS_LIMITED_CASE, LOSS_LIMITED_DEADLINE_SECONDS, MESSAGES,
+                           PAIR_DEADLINE_SECONDS, PROFILES, REPETITIONS, SEED, STREAMS,
+                           deadline_inventory, pair_deadline, verify)
+from quic_recovery import POLICIES, competitors
+
+# Labels and default recorded before ADR 0095 made BBR the default. Archived
+# shards keep them verbatim and were all held to the original 60 s.
+ARCHIVED_POLICIES = ("cubic", "newreno", "bbr-experimental")
+ARCHIVED_DEFAULT_POLICY = "cubic"
+# Window of a flow's last verified progress used for its steady-state rate.
+STEADY_WINDOW_NS = 30 * 10**9
 
 UDP_ERRORS = ("InErrors", "RcvbufErrors", "SndbufErrors", "InCsumErrors", "MemErrors")
 FIELDS = ("observed_unix_ns", "exchange_elapsed_ns", "completed_messages", "lost_packets",
@@ -132,8 +142,20 @@ def sampled_fairness(flows, size):
             if square_sum else None}
 
 
-def check_flow(flow, record):
-    require(flow["policy"] in POLICIES, "unknown policy")
+def flow_deadline(flow, record, *, current, competing):
+    """The pair deadline a flow was held to; archived flows all had 60 s."""
+    if not current:
+        require("pair_deadline_seconds" not in flow, "archived flow records a deadline")
+        return PAIR_DEADLINE_SECONDS
+    expected = pair_deadline(record["profile"]["name"], record["streams"], record["bytes"],
+                             flow["policy"], competing=competing)
+    require(flow.get("pair_deadline_seconds") == expected, "flow deadline differs from ADR 0095")
+    return expected
+
+
+def check_flow(flow, record, policies=POLICIES, *, current=True, competing=False):
+    require(flow["policy"] in policies, "unknown policy")
+    deadline = flow_deadline(flow, record, current=current, competing=competing)
     if "error" in flow:
         require("reports" not in flow, "failure contains a successful partial report")
     else:
@@ -141,6 +163,7 @@ def check_flow(flow, record):
             report = flow["reports"][role]
             verify(report, responder, record["streams"], record["bytes"])
             require(report["congestion_policy"] == flow["policy"], "measured policy mismatch")
+            require(report["exchange_ns"] < deadline * 10**9, "exchange exceeds its pair deadline")
     result = {"policy": flow["policy"], "status": "failed" if "error" in flow else "passed"}
     if "error" not in flow:
         report = flow["reports"]["client"]
@@ -167,13 +190,18 @@ def audit(shards):
             set(itertools.product(("matrix", "fairness"), range(REPETITIONS))), "shard inventory mismatch")
     matrix, competing = [], []
     expected_profiles = {p.name: dataclasses.asdict(p) for p in PROFILES}
+    policies = tuple(shards[0]["policies"])
+    require(policies in (POLICIES, ARCHIVED_POLICIES), "changed controller inventory")
+    current = policies == POLICIES
     for shard in shards:
         require(shard["schema"] == 1 and shard["status"] in ("passed", "failed"), "unfinished/unknown shard")
         require(shard["seed"] == SEED and not shard["dirty"], "seed mismatch or dirty measured source")
-        require(shard["policies"] == list(POLICIES), "changed controller inventory")
+        require(tuple(shard["policies"]) == policies, "changed controller inventory")
         require(shard["messages_per_stream"] == MESSAGES, "changed message count")
-        require(shard["pair_deadline_seconds"] == 60 and shard["operation_deadline_seconds"] == 5,
-                "changed deadlines")
+        require(shard["pair_deadline_seconds"] == PAIR_DEADLINE_SECONDS and
+                shard["operation_deadline_seconds"] == 5, "changed deadlines")
+        require(shard.get("pair_deadlines") == (deadline_inventory() if current else None),
+                "changed loss-limited deadlines")
         failed_pairs = sum("error" in flow for record in shard["runs"]
                            for flow in record.get("flows", [record]))
         require(shard["failed_pairs"] == failed_pairs, "failure count mismatch")
@@ -185,16 +213,17 @@ def audit(shards):
             base = {key: record[key] for key in ("profile", "streams", "bytes", "repetition")}
             base["queues"] = queue_evidence(record)
             if shard["suite"] == "matrix":
-                base.update(check_flow(record, record))
+                base.update(check_flow(record, record, policies, current=current))
                 matrix.append(base)
             else:
                 require(record["streams"] == 16 and record["bytes"] == 65_560, "changed competing workload")
-                base["flows"] = [check_flow(flow, record) for flow in record["flows"]]
+                base["flows"] = [check_flow(flow, record, policies, current=current, competing=True)
+                                 for flow in record["flows"]]
                 base["sampled_fairness"] = sampled_fairness(record["flows"], record["bytes"])
                 competing.append(base)
     expected = set(itertools.product(expected_profiles, STREAMS, FRAME_BYTES, range(REPETITIONS)))
     counts = {}
-    for policy in POLICIES:
+    for policy in policies:
         cases = [r for r in matrix if r["policy"] == policy]
         require(len(cases) == len(expected), f"incomplete matrix for {policy}")
         require({(r["profile"]["name"], r["streams"], r["bytes"], r["repetition"])
@@ -204,7 +233,7 @@ def audit(shards):
                           "complete_payload_bytes_per_direction":
                           sum(r["streams"] * MESSAGES * r["bytes"] for r in successes)}
     expected_competitors = set(itertools.product((PROFILES[1].name, PROFILES[3].name),
-                                                COMPETITORS, range(REPETITIONS)))
+                                                competitors(policies), range(REPETITIONS)))
     require(len(competing) == len(expected_competitors), "incomplete competing-flow inventory")
     require({(r["profile"]["name"], tuple(f["policy"] for f in r["flows"]), r["repetition"])
              for r in competing} == expected_competitors, "missing/duplicate competing-flow cases")
@@ -219,7 +248,10 @@ def audit_default(shard):
     require(shard["schema"] == 1 and not shard["dirty"], "unknown/dirty original gate")
     require(shard["network"] == "netem" and shard["seed"] == SEED, "changed original network")
     require(shard["selected_case"] == "" and shard["expected_pairs"] == 108, "reduced original domain")
-    require(shard["congestion_policy"] == "cubic", "changed original default")
+    current = "pair_deadlines" in shard
+    policy = shard["congestion_policy"]
+    require(policy == (DEFAULT_POLICY if current else ARCHIVED_DEFAULT_POLICY), "changed original default")
+    require(not current or shard["pair_deadlines"] == deadline_inventory(), "changed pair deadlines")
     profiles = {p.name: dataclasses.asdict(p) for p in PROFILES}
     expected = set(itertools.product(profiles, STREAMS, FRAME_BYTES, range(REPETITIONS)))
     runs = shard["runs"]
@@ -233,6 +265,7 @@ def audit_default(shard):
             check_queues(snapshot, record["profile"])
         failed = "error" in record
         require(not failed or "reports" not in record, "failed original case has partial success")
+        deadline = flow_deadline({"policy": policy, **record}, record, current=current, competing=False)
         row = {k: record[k] for k in ("profile", "streams", "bytes", "repetition")}
         row["status"] = "failed" if failed else "passed"
         payload = record["streams"] * MESSAGES * record["bytes"]
@@ -241,7 +274,8 @@ def audit_default(shard):
             if not failed:
                 report = record["reports"][role]
                 verify(report, responder, record["streams"], record["bytes"])
-                require(report["congestion_policy"] == "cubic", "original measured policy differs")
+                require(report["congestion_policy"] == policy, "original measured policy differs")
+                require(report["exchange_ns"] < deadline * 10**9, "exchange exceeds its pair deadline")
             text = ((record.get("error_stderr") if role == "client" else record.get("server_stderr"))
                     if failed else record["reports"]["diagnostics"][f"{role}_stderr"])
             require("protocol recovery observation" not in (text or ""), "original gate enables tracing")
@@ -256,11 +290,70 @@ def audit_default(shard):
     require(shard["status"] == ("passed" if len(successes) == len(runs) else "failed"),
             "original gate status differs")
     return {"revision": shard["revision"], "runner": shard["runner"],
-            "counts": {"cubic": {"pairs": len(runs), "passed": len(successes),
+            "counts": {policy: {"pairs": len(runs), "passed": len(successes),
                                   "failed": len(runs) - len(successes),
                                   "complete_payload_bytes_per_direction":
                                   sum(r["streams"] * MESSAGES * r["bytes"] for r in successes)}},
             "matrix": matrix}
+
+
+def projected_completion_seconds(flow, messages):
+    """Exact seconds one flow needs for `messages` verified echoes, or None.
+
+    A complete flow took its measured exchange time. An incomplete one is
+    projected from its client's verified progress twice, by the average rate
+    over its whole exchange and by the rate over its last 30 s, keeping the
+    slower. A flow with no verified echo (for example a failed handshake)
+    carries no throughput evidence and returns None.
+    """
+    if "reports" in flow:
+        return Fraction(flow["reports"]["client"]["exchange_ns"], 10**9)
+    trace = progress(diagnostics(flow, "client"))
+    if not trace or trace[-1]["completed_messages"] == 0:
+        return None
+    last = trace[-1]
+    elapsed = Fraction(last["exchange_elapsed_ns"], 10**9)
+    projection = elapsed * messages / last["completed_messages"]
+    first = next(p for p in trace if p["exchange_elapsed_ns"] >= last["exchange_elapsed_ns"] - STEADY_WINDOW_NS)
+    gained = last["completed_messages"] - first["completed_messages"]
+    span = last["exchange_elapsed_ns"] - first["exchange_elapsed_ns"]
+    if gained > 0 and span > 0:
+        steady = elapsed + Fraction((messages - last["completed_messages"]) * span, gained * 10**9)
+        projection = max(projection, steady)
+    return projection
+
+
+def derive_loss_limited_deadlines(shards):
+    """Re-derive ADR 0095's loss-limited deadlines from comparison shards.
+
+    For every loss-based flow of the loss-limited case, project its completion;
+    the deadline is the slowest projection times DEADLINE_MARGIN, rounded up
+    to DEADLINE_STEP_SECONDS. Solo (matrix) and competing (fairness) flows are
+    derived separately.
+    """
+    profile, streams, size = LOSS_LIMITED_CASE
+    projections = {}
+    for shard in shards:
+        for record in shard["runs"]:
+            if (record["profile"]["name"], record["streams"], record["bytes"]) != LOSS_LIMITED_CASE:
+                continue
+            setting = "competing" if "flows" in record else "solo"
+            for flow in record.get("flows", [record]):
+                if flow["policy"] not in LOSS_LIMITED_DEADLINE_SECONDS:
+                    continue
+                seconds = projected_completion_seconds(flow, streams * MESSAGES)
+                if seconds is not None:
+                    projections.setdefault(flow["policy"], {}).setdefault(setting, []).append(seconds)
+    derived = {}
+    for policy, settings in projections.items():
+        for setting, values in settings.items():
+            slowest = max(values)
+            steps = -(-(slowest * DEADLINE_MARGIN) // DEADLINE_STEP_SECONDS)
+            derived.setdefault(policy, {})[setting] = {
+                "flows": len(values), "slowest_seconds": slowest,
+                "mean_seconds": sum(values) / len(values),
+                "deadline_seconds": int(steps) * DEADLINE_STEP_SECONDS}
+    return derived
 
 
 def main():

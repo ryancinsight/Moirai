@@ -116,8 +116,8 @@ impl QuicConfig {
 
     /// Select a stock congestion policy without altering transport contracts.
     ///
-    /// CUBIC remains the default. Alternatives need matched workload, latency,
-    /// fairness and queue-growth evidence; BBR remains upstream-experimental.
+    /// BBR is the default; CUBIC and NewReno remain selectable. See
+    /// [`CongestionPolicy`] for the measured reason and BBR's fairness caveat.
     pub const fn with_congestion_policy(mut self, policy: CongestionPolicy) -> Self {
         self.congestion_policy = policy;
         self

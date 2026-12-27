@@ -10,10 +10,10 @@ pub(super) mod recovery;
 
 pub(super) use material::endpoint;
 pub(super) use metrics::report;
-use moirai_quic::{QuicEndpoint, QuicStream};
+use moirai_quic::{CongestionPolicy, QuicEndpoint, QuicStream};
 use std::io;
 use std::net::SocketAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 // Condition 1: CLI diagnostics erase distinct TLS, transport and codec errors;
 // successful message processing has no error allocation or virtual dispatch.
@@ -25,8 +25,16 @@ pub(super) struct Plan {
     pub(super) messages: u32,
     pub(super) bytes: u32,
     pub(super) payload_bytes: u64,
-    pub(super) policy: moirai_quic::CongestionPolicy,
+    pub(super) policy: CongestionPolicy,
+    /// Whole-pair deadline (ADR 0095). The recovery driver passes the same
+    /// value it enforces from outside, so neither side cuts the other short.
+    pub(super) pair_deadline: Duration,
 }
+
+/// Pair deadline when the caller names none: ADR 0075's original 60 s.
+pub(super) const PAIR_DEADLINE: Duration = Duration::from_secs(60);
+/// Largest accepted pair deadline; far above any recorded bound (ADR 0095).
+const MAX_PAIR_DEADLINE_SECONDS: u64 = 3_600;
 
 impl Plan {
     pub(super) fn new(streams: u32, messages: u32, bytes: u32) -> ProbeResult<Self> {
@@ -42,8 +50,46 @@ impl Plan {
             messages,
             bytes,
             payload_bytes,
-            policy: moirai_quic::CongestionPolicy::default(),
+            policy: CongestionPolicy::default(),
+            pair_deadline: PAIR_DEADLINE,
         })
+    }
+
+    /// Apply the optional `[POLICY] [PAIR_DEADLINE_SECONDS]` arguments.
+    ///
+    /// An absent policy selects the crate default (BBR). `bbr-experimental`
+    /// is the label archived recovery experiments pass; it selects the same
+    /// controller and reports as `bbr`.
+    pub(super) fn with_options(
+        mut self,
+        policy: Option<&str>,
+        deadline_seconds: Option<&str>,
+    ) -> ProbeResult<Self> {
+        self.policy = match policy {
+            None => CongestionPolicy::default(),
+            Some("bbr" | "bbr-experimental") => CongestionPolicy::Bbr,
+            Some("cubic") => CongestionPolicy::Cubic,
+            Some("newreno") => CongestionPolicy::NewReno,
+            Some(_) => return Err(input("unknown congestion policy").into()),
+        };
+        if let Some(seconds) = deadline_seconds {
+            let seconds = seconds
+                .parse::<u64>()
+                .ok()
+                .filter(|seconds| (1..=MAX_PAIR_DEADLINE_SECONDS).contains(seconds))
+                .ok_or_else(|| input("pair deadline must be 1..=3600 whole seconds"))?;
+            self.pair_deadline = Duration::from_secs(seconds);
+        }
+        Ok(self)
+    }
+}
+
+/// Report label of a policy; the inverse of [`Plan::with_options`].
+pub(super) const fn policy_label(policy: CongestionPolicy) -> &'static str {
+    match policy {
+        CongestionPolicy::Bbr => "bbr",
+        CongestionPolicy::Cubic => "cubic",
+        CongestionPolicy::NewReno => "newreno",
     }
 }
 
@@ -192,4 +238,8 @@ fn nanos(started: Instant) -> ProbeResult<u64> {
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn input(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
 }

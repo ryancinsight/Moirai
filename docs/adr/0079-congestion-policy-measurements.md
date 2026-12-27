@@ -3,6 +3,10 @@
 Date: 2026-10-13
 Status: Accepted
 
+Superseded in part: the acceptance clause below is replaced by
+[ADR 0095](0095-bbr-default-loss-limited-deadlines.md). BBR is the default, and
+CUBIC/NewReno are held to their measured limit in the 1% loss case.
+
 Change class: [minor]. Target: unreleased workspace 0.10.0 / moirai-quic 0.1.0.
 This decision authorizes policy evaluation, not a production default change.
 

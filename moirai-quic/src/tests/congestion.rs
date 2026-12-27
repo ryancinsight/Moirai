@@ -5,11 +5,11 @@ fn selected_controllers_preserve_authenticated_bytes_and_acknowledged_fin() {
     let _trace = trace();
     let executor = executor();
     let original = config(65_560, 16, DEADLINE);
-    assert_eq!(original.congestion_policy(), CongestionPolicy::Cubic);
+    assert_eq!(original.congestion_policy(), CongestionPolicy::Bbr);
     for policy in [
+        CongestionPolicy::Bbr,
         CongestionPolicy::Cubic,
         CongestionPolicy::NewReno,
-        CongestionPolicy::ExperimentalBbr,
     ] {
         let _arrange = tracing::info_span!("arrange", ?policy).entered();
         let selected = original.clone().with_congestion_policy(policy);
@@ -98,7 +98,7 @@ fn stock_factories_preserve_controller_identity_and_compute_distinct_loss_respon
     let _arrange = tracing::info_span!("arrange").entered();
     let now = Instant::now();
     // Published Quinn defaults: CUBIC/NewReno start at 10*1200 bytes;
-    // experimental BBR starts at 200*1200 bytes. Stock loss multipliers
+    // BBR (the default) starts at 200*1200 bytes. Stock loss multipliers
     // are 7/10 and 1/2 respectively; BBR records loss for its ACK phase.
     let cases = [
         (
@@ -114,7 +114,7 @@ fn stock_factories_preserve_controller_identity_and_compute_distinct_loss_respon
             6_000,
         ),
         (
-            CongestionPolicy::ExperimentalBbr,
+            CongestionPolicy::Bbr,
             TypeId::of::<quinn::congestion::Bbr>(),
             240_000,
             240_000,
