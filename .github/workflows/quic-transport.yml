@@ -48,12 +48,11 @@ jobs:
         run: cargo nextest run --locked -p moirai-runtime --no-default-features --test quic
 
   profiles:
-    name: QUIC controlled network profiles (${{ inputs.case != '' && 'diagnostic' || matrix.profile }})
-    if: ${{ inputs.case == '' || matrix.profile == 'unshaped' }}
+    name: QUIC controlled network profiles (${{ matrix.profile }})
     strategy:
       fail-fast: false
       matrix:
-        profile: [unshaped, delay-10ms, delay-50ms, delay-10ms-loss-1pct]
+        profile: ${{ fromJSON(inputs.case != '' && '["diagnostic"]' || '["unshaped","delay-10ms","delay-50ms","delay-10ms-loss-1pct"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
