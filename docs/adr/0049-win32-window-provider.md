@@ -22,6 +22,15 @@ the callback, with no outstanding state borrow. Normal builds omit all
 counters. Test isolation with two HWNDs and confirm installed IME behavior
 separately using the consumer's foreground desktop.
 
+The [Server 2025 comparison](https://github.com/ryancinsight/metis/actions/runs/52440997699/job/162223744114)
+at `9d97a877` verified that the application can lose composition before
+Windows dispatches any IME message. With `SystemRoot` alone the native
+window received two starts, 27 preview flags, one result, two ends and
+no character messages. Without this path the window received eleven
+characters and no composition. The same desktop's EDIT control retained
+composition after the first Escape. Compare transaction boundaries and
+values across controls, since the EDIT's default procedure also delivers
+characters. Keep the event handling unchanged.
 
 Date: 2026-09-08
 

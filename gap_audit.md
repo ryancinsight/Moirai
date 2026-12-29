@@ -8,10 +8,10 @@ from `aa960634` onto the 0.14 cohort. The PAL contract covers conversion and
 bounded action decoding. OS clients and speech require a live host in Métis.
 
 At `d8254b23` the standalone Win32 pump excludes messages for helper
-windows. Verify the optional [owner-thread pump](docs/adr/0049-win32-window-provider.md)
-with two live HWNDs and test installed Japanese input in the consuming app.
+windows. The [owner-thread pump](docs/adr/0049-win32-window-provider.md)
+passed the two-window isolation and quit test at `9d97a877`.
 
-[patch] A native window can report an open IME but receive literal keyboard input. The optional [per-window counts](moirai-pal/src/windows/window/input_counts.rs) separate processed keys, characters and composition without recording input values.
+[patch] The [eight-profile test](https://github.com/ryancinsight/metis/actions/runs/52440997699/job/162223744114) distinguishes a missing Windows system root from dropped PAL events. The same binary receives eleven literal characters without `SystemRoot`. With that path alone the native form and system EDIT each report two composition starts, one result and two ends. Keep the fix in the supervising application. The optional [counters](moirai-pal/src/windows/window/input_counts.rs) retain no text.
 
 ## Win32 application icon [patch]
 

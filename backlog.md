@@ -4,7 +4,7 @@
 
 ## Native accessibility transport [minor]
 
-- [patch] Compare per-window [IME message counts](docs/adr/0049-win32-window-provider.md) with a system EDIT control on the same desktop.
+- [x] [patch] Compare per-window [IME message counts](docs/adr/0049-win32-window-provider.md) with a system EDIT control on the same desktop. The application launcher must preserve `SystemRoot`.
 
 - [x] [minor] Service input helper windows from the [standalone Win32 loop](docs/adr/0049-win32-window-provider.md) while preserving embedded window ownership.
 

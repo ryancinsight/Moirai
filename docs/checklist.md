@@ -8,8 +8,8 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 **Target Version**: 0.14.0 workspace cohort (15 core/runtime/network crates; moirai-crypto 0.13.0, moirai-stream 0.12.0 and moirai-async-macros 0.13.0 keep their own versions, moirai-quic is released separately, and moirai-webview stays 0.12.0 pending native hardware sign-off)
 
 - [x] [minor] Exercise label and field values, selected tabs and bounded requests through the [PAL desktop bridge](../moirai-pal/tests/desktop_accessibility.rs).
-- [minor] Check [owner-thread delivery](../moirai-pal/src/windows/window/tests/dispatch.rs), sibling event isolation and the original quit code in Windows CI.
-- [ ] [patch] Check [per-window counts](../moirai-pal/src/windows/window/tests/input_counts.rs) with metrics enabled and compare the native form against the independent system edit.
+- [x] [minor] Check owner-thread delivery, sibling event isolation and the original quit code in [Windows CI](https://github.com/ryancinsight/metis/actions/runs/52439860310/job/162219951029).
+- [x] [patch] Check [per-window counts](../moirai-pal/src/windows/window/tests/input_counts.rs) with metrics enabled and compare the native form against the [system EDIT](https://github.com/ryancinsight/metis/actions/runs/52440997699/job/162223744114).
 - [x] [patch] Cross-check the PAL 0.12.2 Windows icon path and tests for x64 MSVC.
 - [ ] [patch] Run the unbranded HWND test and the Métis branded reopen scenario on Windows before releasing PAL 0.12.2.
 
