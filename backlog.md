@@ -4,6 +4,8 @@
 
 ## Native accessibility transport [minor]
 
+- [patch] Compare per-window [IME message counts](docs/adr/0049-win32-window-provider.md) with a system EDIT control on the same desktop.
+
 - [x] [minor] Service input helper windows from the [standalone Win32 loop](docs/adr/0049-win32-window-provider.md) while preserving embedded window ownership.
 
 - [x] [minor] Share the [validated projection](moirai-pal/src/window_accessibility/design.md) between Win32 and opt-in desktop hosts.

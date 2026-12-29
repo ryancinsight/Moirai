@@ -9,6 +9,7 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
 - [x] [minor] Exercise label and field values, selected tabs and bounded requests through the [PAL desktop bridge](../moirai-pal/tests/desktop_accessibility.rs).
 - [minor] Check [owner-thread delivery](../moirai-pal/src/windows/window/tests/dispatch.rs), sibling event isolation and the original quit code in Windows CI.
+- [ ] [patch] Check [per-window counts](../moirai-pal/src/windows/window/tests/input_counts.rs) with metrics enabled and compare the native form against the independent system edit.
 - [x] [patch] Cross-check the PAL 0.12.2 Windows icon path and tests for x64 MSVC.
 - [ ] [patch] Run the unbranded HWND test and the Métis branded reopen scenario on Windows before releasing PAL 0.12.2.
 

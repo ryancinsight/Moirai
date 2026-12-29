@@ -387,6 +387,8 @@ impl Drop for NativeWindow {
             }
             self.destroyed = true;
         }
+        #[cfg(feature = "metrics")]
+        self.state.with(|state| state.input_counts).report();
     }
 }
 

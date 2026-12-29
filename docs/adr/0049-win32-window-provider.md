@@ -13,6 +13,16 @@ quit code for the enclosing caller. A [two-window test](../../moirai-pal/src/win
 checks isolation, delivery and quit. The installed input method requires
 an independent application-level composition test.
 
+With `metrics` enabled, count the [composition flags](https://learn.microsoft.com/en-us/windows/win32/intl/wm-ime-composition)
+and [processed keys](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immgetvirtualkey)
+at the window procedure. Count each flag independently. Message counts
+are per window and saturate at the counter limit. Do not retain key codes,
+text or window handles. Emit one debug event at owner drop after leaving
+the callback, with no outstanding state borrow. Normal builds omit all
+counters. Test isolation with two HWNDs and confirm installed IME behavior
+separately using the consumer's foreground desktop.
+
+
 Date: 2026-09-08
 
 Revision 2026-09-08: add a bounded message-queue wait so native consumers can

@@ -5,6 +5,8 @@ mod destruction;
 mod dispatch;
 mod global_hotkey;
 mod icons;
+#[cfg(feature = "metrics")]
+mod input_counts;
 mod key_message_encoding;
 mod menu_bar;
 mod native_window_input;

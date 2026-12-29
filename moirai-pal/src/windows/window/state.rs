@@ -26,6 +26,8 @@ pub(super) struct PresentedFrame {
 
 #[derive(Debug)]
 pub(super) struct WindowState {
+    #[cfg(feature = "metrics")]
+    pub(super) input_counts: super::input_counts::InputCounts,
     pub(super) events: VecDeque<WindowEvent>,
     pub(super) hotkey_presses: VecDeque<u16>,
     pub(super) menu_commands: VecDeque<u16>,
@@ -62,6 +64,8 @@ impl WindowState {
             .try_reserve(MAX_PENDING_TRAY_EVENTS)
             .map_err(|_| allocation_error())?;
         Ok(Self {
+            #[cfg(feature = "metrics")]
+            input_counts: super::input_counts::InputCounts::default(),
             events,
             hotkey_presses,
             menu_commands,

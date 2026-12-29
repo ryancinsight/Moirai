@@ -11,6 +11,8 @@ use crate::window_event as event;
 mod hotkey;
 mod icon;
 mod input;
+#[cfg(feature = "metrics")]
+mod input_counts;
 mod menu_bar;
 mod native;
 mod placement;

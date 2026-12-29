@@ -11,6 +11,8 @@ At `d8254b23` the standalone Win32 pump excludes messages for helper
 windows. Verify the optional [owner-thread pump](docs/adr/0049-win32-window-provider.md)
 with two live HWNDs and test installed Japanese input in the consuming app.
 
+[patch] A native window can report an open IME but receive literal keyboard input. The optional [per-window counts](moirai-pal/src/windows/window/input_counts.rs) separate processed keys, characters and composition without recording input values.
+
 ## Win32 application icon [patch]
 
 At `c910832b`, creating an HWND never supplied a caption or Alt+Tab icon.

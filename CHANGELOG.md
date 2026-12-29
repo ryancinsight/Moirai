@@ -118,6 +118,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [patch] Record aggregate Win32 input and composition message counts at window teardown when PAL metrics are enabled.
+
 - [minor] Standalone Win32 hosts can enable bounded owner-thread dispatch
   to service hidden input windows. Embedded windows keep HWND filtering.
 

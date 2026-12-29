@@ -71,6 +71,17 @@ pub(super) unsafe extern "system" fn window_proc(
         else {
             return DefWindowProcW(hwnd, message, wparam, lparam);
         };
+        #[cfg(feature = "metrics")]
+        if matches!(
+            message,
+            WM_KEYDOWN
+                | WM_CHAR
+                | WM_IME_STARTCOMPOSITION
+                | WM_IME_COMPOSITION
+                | WM_IME_ENDCOMPOSITION
+        ) {
+            state.with(|s| s.input_counts.observe(message, wparam, lparam));
+        }
         // Every access below lends the state to a closure that makes no
         // native call: a message a native call delivers re-entrantly to this
         // procedure therefore always finds the state unborrowed.
