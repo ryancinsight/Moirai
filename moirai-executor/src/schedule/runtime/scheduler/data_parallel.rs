@@ -67,6 +67,15 @@ fn refusal_runs_inline(error: &ExecutorError, chunk_index: usize, on_shutdown: O
     }
 }
 
+/// Returns `true` when an indexed fan-out has no second runnable CPU lane
+/// (a single-worker pool on a single-core process), so submitting a second
+/// chunk would only contend on the calling thread's core with wake/join
+/// overhead instead of running in parallel.
+#[inline]
+fn run_indexed_inline(worker_count: usize) -> bool {
+    worker_count <= 1 && moirai_core::executor::logical_parallelism() <= 1
+}
+
 fn execute_catching_panic<T>(operation: impl FnOnce() -> T) -> ExecutorResult<T> {
     catch_unwind(AssertUnwindSafe(operation))
         .map_err(|_| ExecutorError::SpawnFailed(moirai_core::error::TaskError::Panicked))
@@ -181,7 +190,14 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             return execute_catching_panic(|| run(0..count));
         }
 
-        let chunk_count = indexed_chunk_count(count, self.worker_count());
+        let worker_count = self.worker_count();
+        if run_indexed_inline(worker_count) {
+            return execute_catching_panic(|| {
+                let _region = IndexedRegionGuard::enter();
+                run(0..count);
+            });
+        }
+        let chunk_count = indexed_chunk_count(count, worker_count);
         let (_, caller_end) = indexed_chunk_bounds(count, chunk_count, 0);
         if chunk_count == 1 {
             return execute_catching_panic(|| {
@@ -386,7 +402,12 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             return execute_catching_panic(|| run(0..count, identity));
         }
 
-        let chunk_count = indexed_chunk_count(count, self.worker_count());
+        let worker_count = self.worker_count();
+        if run_indexed_inline(worker_count) {
+            let _region = IndexedRegionGuard::enter();
+            return execute_catching_panic(|| run(0..count, identity));
+        }
+        let chunk_count = indexed_chunk_count(count, worker_count);
         let (_, caller_end) = indexed_chunk_bounds(count, chunk_count, 0);
         if chunk_count == 1 {
             let _region = IndexedRegionGuard::enter();
