@@ -166,24 +166,56 @@ impl BoundedRemoteTaskServer {
         }
 
         let mut accepted = 0usize;
+        let mut first_error = None;
         for _ in 0..limit.get() {
-            let (mut stream, _) = listener.accept().map_err(|_| TransportError::Closed)?;
+            let (mut stream, _) = match listener.accept() {
+                Ok(conn) => conn,
+                Err(_) => {
+                    first_error = Some(TransportError::Closed);
+                    break;
+                }
+            };
             // Bound the per-connection frame read so a stalled peer cannot wedge
             // the single-threaded accept loop and starve all workers.
-            stream
-                .set_read_timeout(Some(NETWORK_IO_TIMEOUT))
-                .map_err(|_| TransportError::Closed)?;
-            let bytes = read_network_frame_from_stream(&mut stream)?;
-            sender.send(bytes).map_err(|_| TransportError::Closed)?;
+            if stream.set_read_timeout(Some(NETWORK_IO_TIMEOUT)).is_err() {
+                first_error = Some(TransportError::Closed);
+                break;
+            }
+            let bytes = match read_network_frame_from_stream(&mut stream) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    first_error = Some(err);
+                    break;
+                }
+            };
+            if sender.send(bytes).is_err() {
+                first_error = Some(TransportError::Closed);
+                break;
+            }
             accepted += 1;
         }
         drop(sender);
 
         let mut completed = 0usize;
         for worker in workers {
-            completed += worker.join().map_err(|_| TransportError::Closed)??;
+            match worker.join() {
+                Ok(Ok(count)) => completed += count,
+                Ok(Err(err)) => {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+                Err(_) => {
+                    if first_error.is_none() {
+                        first_error = Some(TransportError::Closed);
+                    }
+                }
+            }
         }
 
+        if let Some(err) = first_error {
+            return Err(err);
+        }
         Ok(RemoteTaskServerStats::new(accepted, completed))
     }
 }
@@ -200,10 +232,18 @@ fn remote_task_worker(receiver: Arc<Mutex<mpsc::Receiver<Vec<u8>>>>) -> Transpor
         };
         let payload = TransportPayload::<ServerPayloadRegion>::from_bytes(bytes);
         let message = ArchivedMessage::<RemoteTaskEnvelope>::from_bytes(payload.into_bytes());
-        let request = message.get()?;
+        let Ok(request) = message.get() else {
+            continue;
+        };
         let result = execute_remote_task(&request);
-        let payload = archive_transport_payload::<ServerPayloadRegion, _>(&result)?;
-        NetworkTransport {}.send(&Address::Remote(request.reply_to), payload.into_bytes())?;
+        let Ok(payload) = archive_transport_payload::<ServerPayloadRegion, _>(&result) else {
+            continue;
+        };
+        let sent =
+            NetworkTransport {}.send(&Address::Remote(request.reply_to), payload.into_bytes());
+        if sent.is_err() {
+            continue;
+        }
         completed += 1;
     }
     Ok(completed)
