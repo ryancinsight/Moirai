@@ -106,6 +106,12 @@ pub enum AcceleratorKind {
     Tpu,
     /// NPU device placement metadata.
     Npu,
+    /// FPGA or adaptive SoC device placement metadata.
+    Fpga,
+    /// DSP device placement metadata.
+    Dsp,
+    /// Custom AI ASIC device placement metadata.
+    Asic,
 }
 
 impl AcceleratorKind {
@@ -116,6 +122,9 @@ impl AcceleratorKind {
             Self::Gpu => 2,
             Self::Tpu => 3,
             Self::Npu => 4,
+            Self::Fpga => 5,
+            Self::Dsp => 6,
+            Self::Asic => 7,
         }
     }
 }
@@ -203,13 +212,34 @@ pub struct AcceleratorCounts {
     gpu: usize,
     tpu: usize,
     npu: usize,
+    fpga: usize,
+    dsp: usize,
+    asic: usize,
 }
 
 impl AcceleratorCounts {
     /// Construct accelerator counts by family.
     #[inline]
     pub const fn new(cpu: usize, gpu: usize, tpu: usize, npu: usize) -> Self {
-        Self { cpu, gpu, tpu, npu }
+        Self {
+            cpu,
+            gpu,
+            tpu,
+            npu,
+            fpga: 0,
+            dsp: 0,
+            asic: 0,
+        }
+    }
+
+    /// Attach FPGA, DSP, and custom AI ASIC target counts.
+    #[inline]
+    #[must_use]
+    pub const fn with_extended(mut self, fpga: usize, dsp: usize, asic: usize) -> Self {
+        self.fpga = fpga;
+        self.dsp = dsp;
+        self.asic = asic;
+        self
     }
 
     /// Return the CPU placement count.
@@ -236,9 +266,33 @@ impl AcceleratorCounts {
         self.npu
     }
 
-    /// Return the total accelerator target count.
+    /// Return the FPGA placement count.
+    #[inline]
+    pub const fn fpga(self) -> usize {
+        self.fpga
+    }
+
+    /// Return the DSP placement count.
+    #[inline]
+    pub const fn dsp(self) -> usize {
+        self.dsp
+    }
+
+    /// Return the custom AI ASIC placement count.
+    #[inline]
+    pub const fn asic(self) -> usize {
+        self.asic
+    }
+
+    /// Return the total accelerator target count (saturating on overflow).
     #[inline]
     pub const fn total(self) -> usize {
-        self.cpu + self.gpu + self.tpu + self.npu
+        self.cpu
+            .saturating_add(self.gpu)
+            .saturating_add(self.tpu)
+            .saturating_add(self.npu)
+            .saturating_add(self.fpga)
+            .saturating_add(self.dsp)
+            .saturating_add(self.asic)
     }
 }

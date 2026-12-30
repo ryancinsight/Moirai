@@ -11,13 +11,26 @@
 #![deny(missing_docs)]
 
 pub mod occupancy;
+pub mod regulator;
+pub mod tile;
 
 pub use mnemosyne_core::KernelResourceBudget;
 pub use occupancy::{LaunchShape, plan_launch, plan_persistent_launch, resident_blocks};
+pub use regulator::{
+    DeviceDescriptor, HeterogeneousRegulator, InFlightPermit, PressureLevel, TelemetrySample,
+    WorkSlice, WorkloadClass,
+};
+pub use tile::{
+    TileLaunchShape, TilePlanInput, plan_sram_tile_batch, plan_tile_batch, plan_tpu_batch,
+    sram_resident_tiles,
+};
 
 /// Convenient imports for Moirai GPU planning consumers.
 pub mod prelude {
     pub use crate::{
-        KernelResourceBudget, LaunchShape, plan_launch, plan_persistent_launch, resident_blocks,
+        DeviceDescriptor, HeterogeneousRegulator, InFlightPermit, KernelResourceBudget,
+        LaunchShape, PressureLevel, TelemetrySample, TileLaunchShape, TilePlanInput, WorkSlice,
+        WorkloadClass, plan_launch, plan_persistent_launch, plan_sram_tile_batch, plan_tile_batch,
+        plan_tpu_batch, resident_blocks, sram_resident_tiles,
     };
 }

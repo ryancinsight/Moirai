@@ -129,3 +129,26 @@ fn thread_policy_stays_thread_local() {
     assert_eq!(summary.server_routes, 0);
     assert_eq!(summary.async_lane_routes, 0);
 }
+
+#[test]
+fn extended_accelerator_kinds_route_cleanly() {
+    let counts = AcceleratorCounts::new(1, 1, 1, 1).with_extended(1, 1, 1);
+    assert_eq!(counts.total(), 7);
+    let topology = topology().with_accelerators(counts);
+    let router = HybridRouter::<AcceleratorRoutePolicy>::new(topology);
+    let summary = router.summarize::<SyncTask>(Priority::Normal, 256);
+
+    assert_eq!(
+        summary.cpu_routes
+            + summary.gpu_routes
+            + summary.tpu_routes
+            + summary.npu_routes
+            + summary.fpga_routes
+            + summary.dsp_routes
+            + summary.asic_routes,
+        summary.accelerator_routes
+    );
+    assert!(summary.fpga_routes() > 0);
+    assert!(summary.dsp_routes() > 0);
+    assert!(summary.asic_routes() > 0);
+}

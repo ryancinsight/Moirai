@@ -21,6 +21,12 @@ pub struct RouteSummary {
     pub tpu_routes: usize,
     /// Number of NPU accelerator metadata routes.
     pub npu_routes: usize,
+    /// Number of FPGA accelerator metadata routes.
+    pub fpga_routes: usize,
+    /// Number of DSP accelerator metadata routes.
+    pub dsp_routes: usize,
+    /// Number of custom AI ASIC accelerator metadata routes.
+    pub asic_routes: usize,
     /// Number of routes with an async lane.
     pub async_lane_routes: usize,
     /// Deterministic checksum over route placements.
@@ -91,6 +97,24 @@ impl RouteSummary {
         self.npu_routes
     }
 
+    /// Number of FPGA accelerator metadata routes.
+    #[must_use]
+    pub const fn fpga_routes(self) -> usize {
+        self.fpga_routes
+    }
+
+    /// Number of DSP accelerator metadata routes.
+    #[must_use]
+    pub const fn dsp_routes(self) -> usize {
+        self.dsp_routes
+    }
+
+    /// Number of custom AI ASIC accelerator metadata routes.
+    #[must_use]
+    pub const fn asic_routes(self) -> usize {
+        self.asic_routes
+    }
+
     /// Number of routes with an async lane.
     #[must_use]
     pub const fn async_lane_routes(self) -> usize {
@@ -155,6 +179,9 @@ impl RouteSummary {
                     AcceleratorKind::Gpu => self.gpu_routes += 1,
                     AcceleratorKind::Tpu => self.tpu_routes += 1,
                     AcceleratorKind::Npu => self.npu_routes += 1,
+                    AcceleratorKind::Fpga => self.fpga_routes += 1,
+                    AcceleratorKind::Dsp => self.dsp_routes += 1,
+                    AcceleratorKind::Asic => self.asic_routes += 1,
                 }
                 self.checksum = mix_route_checksum(
                     self.checksum,

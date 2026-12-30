@@ -37,8 +37,9 @@ pub use schedule::{
     AsyncLaneId, AsyncLanesPerProcess, AsyncTask, BlockingTask, HybridRoutePolicy, HybridRouter,
     IdleHook, IdleHookRegistrationError, MAX_IDLE_HOOKS, ProcessCount, ProcessId, ProcessRoute,
     RoutePolicy, RouteSummary, RouteTopology, ScheduleMetrics, SchedulerRoute, SchedulerScope,
-    ServerCount, ServerId, ServerRoute, ServerRoutePolicy, SyncTask, ThreadId, ThreadRoute,
-    ThreadRoutePolicy, ThreadScheduler, WorkClass, WorkerCount, register_idle_hook, run_idle_hooks,
+    ScopedAffinityGuard, ServerCount, ServerId, ServerRoute, ServerRoutePolicy, SyncTask, ThreadId,
+    ThreadRoute, ThreadRoutePolicy, ThreadScheduler, WorkClass, WorkerCount, register_idle_hook,
+    run_idle_hooks,
 };
 #[cfg(feature = "scheduler-diagnostics")]
 pub use schedule::{
