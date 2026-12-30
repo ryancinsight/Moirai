@@ -60,15 +60,15 @@ where
     fn nth(&mut self, mut n: usize) -> Option<Self::Item> {
         if self.first_take {
             self.first_take = false;
-            let first = self.iter.next();
+            let first = self.iter.next()?;
             if n == 0 {
-                return first;
+                return Some(first);
             }
             n -= 1;
         }
         let step = self.step + 1;
-        if let Some(x) = n.checked_mul(step) {
-            self.iter.nth(x.saturating_add(self.step))
+        if let Some(offset) = n.checked_mul(step).and_then(|x| x.checked_add(self.step)) {
+            self.iter.nth(offset)
         } else {
             self.iter.nth(self.step).and_then(|_| {
                 for _ in 0..n - 1 {
@@ -93,5 +93,33 @@ where
         } else {
             len / step
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StepBy;
+
+    #[test]
+    fn nth_handles_addition_overflow_without_saturating() {
+        let mut it = StepBy::new(0_u128.., usize::MAX);
+        assert_eq!(it.next(), Some(0));
+        // step = usize::MAX, n = 1 => n * step + (step - 1) overflows usize.
+        assert_eq!(it.nth(1), Some(2 * usize::MAX as u128));
+    }
+
+    #[test]
+    fn nth_short_circuits_none_on_non_fused_iter() {
+        struct OnceNoneThenSome(u8);
+        impl Iterator for OnceNoneThenSome {
+            type Item = u8;
+            fn next(&mut self) -> Option<u8> {
+                let s = self.0;
+                self.0 += 1;
+                (s > 0).then_some(s)
+            }
+        }
+        let mut it = StepBy::new(OnceNoneThenSome(0), 1);
+        assert_eq!(it.nth(1), None);
     }
 }

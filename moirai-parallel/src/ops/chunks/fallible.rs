@@ -107,8 +107,10 @@ where
     let init = &init;
     let f = &f;
     indexed(workers, move |worker| {
-        let first_chunk = worker * chunks_per_worker;
-        let last_chunk = ((worker + 1) * chunks_per_worker).min(num_chunks);
+        let first_chunk = worker.saturating_mul(chunks_per_worker);
+        let last_chunk = first_chunk
+            .saturating_add(chunks_per_worker)
+            .min(num_chunks);
         if first_chunk >= last_chunk {
             return;
         }

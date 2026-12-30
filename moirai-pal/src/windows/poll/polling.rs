@@ -171,7 +171,13 @@ impl WsaPollReactor {
         // has already begun.
         after_snapshot();
 
-        let timeout_ms = timeout.map_or(-1, |d| d.as_millis().min(i32::MAX as u128) as i32);
+        // When invalidated events are already queued, probe non-blockingly so
+        // waiting tasks are never stalled behind an indefinite WSAPoll wait.
+        let timeout_ms = if !events_out.is_empty() {
+            0
+        } else {
+            timeout.map_or(-1, |d| d.as_millis().min(i32::MAX as u128) as i32)
+        };
 
         let n = poll(&mut poll_buffer.fds, timeout_ms);
         if n == SOCKET_ERROR {
@@ -180,6 +186,9 @@ impl WsaPollReactor {
             // SAFETY: `WSAGetLastError` has no preconditions.
             let error = io::Error::from_raw_os_error(unsafe { WSAGetLastError() }.0);
             poll_buffer.finish();
+            if !events_out.is_empty() {
+                return Ok(events_out);
+            }
             return Err(error);
         }
         if n == 0 {

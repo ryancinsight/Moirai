@@ -158,8 +158,24 @@ impl<T> UnifiedChannel<T> {
             }
         }
 
-        // Check if channel is closed and empty
-        if self.is_closed.load(Ordering::Acquire) && self.is_empty() {
+        // Check if channel is closed and empty; re-check under the overflow
+        // lock so a concurrent `drain_locked` moving an item from overflow into
+        // the ring buffer cannot cause a premature `Closed`.
+        if self.is_closed.load(Ordering::Acquire) {
+            let mut overflow = self
+                .overflow_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(message) = overflow.pop_front() {
+                self.overflow_count.store(overflow.len(), Ordering::Release);
+                self.stats.record_receive();
+                self.drain_locked(&mut overflow);
+                return Ok(message);
+            }
+            if let Some(message) = self.ring_buffer.try_dequeue() {
+                self.stats.record_receive();
+                return Ok(message);
+            }
             return Err(ChannelError::Closed);
         }
 
@@ -219,7 +235,9 @@ impl<T> UnifiedChannel<T> {
 
     /// Check if buffer is empty
     pub fn is_empty(&self) -> bool {
-        self.ring_buffer.is_empty() && self.overflow_count.load(Ordering::Acquire) == 0
+        self.overflow_count.load(Ordering::Acquire) == 0
+            && self.ring_buffer.is_empty()
+            && self.overflow_count.load(Ordering::Acquire) == 0
     }
 
     /// Get buffer capacity

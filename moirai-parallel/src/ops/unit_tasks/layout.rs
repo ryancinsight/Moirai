@@ -74,7 +74,7 @@ pub(super) fn plan_unit_tasks<P: ExecutionPolicy>(
     if units == 0 {
         return None;
     }
-    let per_task = units_per_task(unit_bytes);
+    let per_task = units_per_task(unit_bytes).min(units);
     let tasks = units.div_ceil(per_task);
     Some(UnitTaskPlan {
         per_task,
@@ -82,4 +82,19 @@ pub(super) fn plan_unit_tasks<P: ExecutionPolicy>(
         tasks,
         parallel: tasks > 1 && Decide::<P>::work(len, tasks, units.saturating_mul(unit_bytes)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan_unit_tasks;
+    use crate::policy::Parallel;
+
+    #[test]
+    fn plan_unit_tasks_clamps_per_task_to_units_without_overflow() {
+        let unit_len = usize::MAX / 2;
+        let plan = plan_unit_tasks::<Parallel>(unit_len, unit_len, 0).expect("one unit");
+        assert_eq!(plan.per_task, 1);
+        assert_eq!(plan.task_len, unit_len);
+        assert_eq!(plan.tasks, 1);
+    }
 }

@@ -345,6 +345,13 @@ impl<T: Send> Channel<T> for MpmcChannel<T> {
                 return Ok(value);
             }
             if self.signals().is_closed() {
+                if let Some(value) = queue.try_dequeue() {
+                    self.signals().wake_sender_after_pop();
+                    return Ok(value);
+                }
+                if !queue.is_empty() {
+                    return Err(ChannelError::Empty);
+                }
                 return Err(ChannelError::Closed);
             }
             return Err(ChannelError::Empty);

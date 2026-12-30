@@ -285,6 +285,12 @@ impl Reactor for KqueueReactor {
         // the I/O consumes it — self-healing the race. (The WAKE_IDENT user event
         // keeps EV_CLEAR: it is a one-shot self-wake, not fd readiness.)
         let mut registrations = lock_mutex(&self.registrations);
+        if registrations.get(fd).is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "file descriptor already registered in kqueue",
+            ));
+        }
         let generation = registrations.issue_generation()?;
         let empty = Interest {
             readable: false,
@@ -582,6 +588,20 @@ mod tests {
         assert_eq!(post.len(), 1);
         assert_eq!(post[0].fd, pipe.read_fd);
 
+        let _ = reactor.unregister_fd(pipe.read_fd);
+    }
+
+    #[test]
+    fn duplicate_register_fd_returns_already_exists() {
+        let reactor = KqueueReactor::new().expect("create kqueue reactor");
+        let pipe = TestPipe::new();
+        reactor
+            .register_fd(pipe.read_fd, Interest::READ_WRITE)
+            .expect("initial registration");
+        let err = reactor
+            .register_fd(pipe.read_fd, Interest::READABLE)
+            .expect_err("duplicate registration must fail");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         let _ = reactor.unregister_fd(pipe.read_fd);
     }
 }
