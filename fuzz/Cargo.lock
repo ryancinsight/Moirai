@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "aequitas",
  "bytemuck",
@@ -848,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "melinoe",
  "moirai-core",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-pal"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "accesskit",
  "accesskit_windows",
