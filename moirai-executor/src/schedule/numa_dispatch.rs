@@ -103,7 +103,8 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             1 => {
                 if let Some((node, task)) = tasks.pop() {
                     let _guard = node.map(ScopedAffinityGuard::bind_to_numa_node);
-                    task();
+                    return std::panic::catch_unwind(std::panic::AssertUnwindSafe(task))
+                        .map_err(|_| ExecutorError::SpawnFailed(moirai_core::TaskError::Panicked));
                 }
                 Ok(())
             }
@@ -180,5 +181,22 @@ mod tests {
             ])
             .expect("batch");
         assert_eq!(total.load(Ordering::Relaxed), 111);
+    }
+
+    #[test]
+    fn execute_affinity_batch_catches_single_task_panic() {
+        let scheduler: ThreadScheduler = ThreadScheduler::new(2, "numa-panic").expect("scheduler");
+        let err = scheduler
+            .execute_affinity_batch(vec![(
+                None,
+                Box::new(|| {
+                    panic!("single-task boom");
+                }),
+            )])
+            .expect_err("single-task panic must return Err");
+        assert!(matches!(
+            err,
+            ExecutorError::SpawnFailed(moirai_core::TaskError::Panicked)
+        ));
     }
 }

@@ -16,7 +16,6 @@ use super::worker_chunk_size;
 use crate::policy::{Decide, ExecutionPolicy};
 use melinoe::MelinoeCell;
 use melinoe::region::WriterShard;
-#[cfg(doc)]
 use moirai_core::error::ExecutorError;
 use moirai_core::error::ExecutorResult;
 
@@ -206,11 +205,11 @@ where
     let init_ref = &init;
     let f_ref = &f;
     indexed(workers, move |worker| {
-        let start = worker * chunk;
+        let start = worker.saturating_mul(chunk);
         if start >= len {
             return;
         }
-        let end = (start + chunk).min(len);
+        let end = start.saturating_add(chunk).min(len);
         let mut state = init_ref();
         for i in start..end {
             f_ref(&mut state, i);
@@ -296,11 +295,11 @@ where
     let init_ref = &init;
     let fold_ref = &fold;
     indexed(chunks, move |ci| {
-        let start = ci * chunk;
+        let start = ci.saturating_mul(chunk);
         if start >= len {
             return;
         }
-        let end = (start + chunk).min(len);
+        let end = start.saturating_add(chunk).min(len);
         let mut acc = init_ref();
         for i in start..end {
             acc = fold_ref(acc, i);
@@ -313,11 +312,14 @@ where
             *slot = Some(acc);
         }
     })?;
-    Ok(slots
-        .into_iter()
-        .flatten()
-        .reduce(reduce)
-        .unwrap_or_else(init))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        slots
+            .into_iter()
+            .flatten()
+            .reduce(reduce)
+            .unwrap_or_else(init)
+    }))
+    .map_err(|_| ExecutorError::SpawnFailed(moirai_core::error::TaskError::Panicked))
 }
 
 /// Parallel reduction over the index domain `0..len`, scheduled by policy `P`.
