@@ -62,9 +62,9 @@ dependencies = [
 
 [[package]]
 name = "aequitas"
-version = "0.12.0"
+version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe41f8003444281beb1724a105e7e98b991978a581474588614d9fb23fa4fff8"
+checksum = "01a9056974be1a07c31c70e1dc112e510618acc9bf03ed5232537091709d2013"
 dependencies = [
  "eunomia",
  "typenum",
@@ -389,11 +389,10 @@ dependencies = [
 
 [[package]]
 name = "eunomia"
-version = "0.13.6"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12f4f8f581d6b2b831ab7b3df301391efeab795c5436c176f13851893a1eb785"
+checksum = "620c451f2d519bc3fe36957d1dd0f94ddf2e65bf08dd4ede4bc99406bbe5e21e"
 dependencies = [
- "bytemuck",
  "libm",
 ]
 
@@ -635,9 +634,9 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libfuzzer-sys"
@@ -706,9 +705,9 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.9.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc321bcb353b1e186cde14b1d1ffe5b73b556232d7bad16011218fc291dc7f3e"
+checksum = "7707efe5b693424c9d804871786a82362749ec5fc62c94d05fa54df7f5b063c0"
 dependencies = [
  "libc",
  "mnemosyne-backend",
@@ -718,10 +717,11 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.6.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cdff130c1685d30003976d21cd97b118f8388047078654817e058190b991ff3b"
+checksum = "08cd95dbb883e90f05fc503b9a9a7e7d616bb4258591c8dce1fb18c6e0877294"
 dependencies = [
+ "libc",
  "mnemosyne-memory-core",
 ]
 
@@ -733,9 +733,9 @@ checksum = "3a1b0aee13be41f79e4a97a2c6e2542923ab8a2017f916454e78fef6a41e49a0"
 
 [[package]]
 name = "mnemosyne-decay"
-version = "0.5.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1957a2a281cc69e1218f3584b34cf382843bcc62544a4be25cc344fd4f94e6b2"
+checksum = "201484fdb3bb89d9c3c53777aeeeb437a1d65cdf1cf96f037fb7427fb20baccd"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -744,9 +744,9 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-local"
-version = "0.9.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3638b230eb5f236cb839b9f7ff11d4eba94f8d631114767990a9ecbde5e90aaa"
+checksum = "1ccdfef380e133db2c08d386ebada6c4ef0eb77348a587fe7584103976fe8573"
 dependencies = [
  "melinoe",
  "mnemosyne-arena",
@@ -760,9 +760,9 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.12.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc047f4d54df0868b0d661cc4294c94b593c77cd95c16167264870995c4821c1"
+checksum = "c8e316211baa27651d11546d2996b98e86642e5079063bdede77205c70f82e25"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -774,18 +774,21 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.4.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a3fd82e2f95bb1b0a73f83192e752018aa7d11325d79ba7200e166bc8bfff27"
+checksum = "d6b5962c90b0213a8f24727f59cac927c3366b6d0175904101a07656bb32dbcd"
 dependencies = [
+ "aequitas",
+ "libc",
  "themis-topology",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "mnemosyne-prof"
-version = "0.3.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7cdf3ca66510cd2ab0f110dc51c438b0a7f821c32f2c32fae5cb98010875568d"
+checksum = "82240ab44285dd6d787b72a859954ee6cb1640820a40d8fed098b1a0e15b5ec0"
 dependencies = [
  "backtrace",
  "mnemosyne-build-util",
@@ -1699,6 +1702,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]

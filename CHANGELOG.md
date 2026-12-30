@@ -5,6 +5,19 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- In `moirai_gpu::TilePlanInput`, wrap the per-tile demand in `TileBytes::new`
+  and the per-core capacity in `SramCapacityBytes::new`. Use
+  `SramCapacityBytes::UNKNOWN` for missing readings. Both types are
+  re-exported from `mnemosyne-memory-core` 0.9.
+- This workspace now uses `mnemosyne-memory` 0.17 and `aequitas` 0.14.4.
+  Callers exchanging `Frequency` or `Information` with this revision should
+  use the same Aequitas line. Published Moirai 0.14.0 core and async packages
+  use Aequitas 0.12.
+
 ## moirai-parallel — Unreleased
 
 ### Fixed
