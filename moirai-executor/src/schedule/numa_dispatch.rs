@@ -6,7 +6,12 @@
 //! [`ScopedAffinityGuard`]. On platforms without affinity support (e.g. macOS)
 //! binding is a clean no-op.
 
-use moirai_core::{Priority, error::ExecutorResult};
+use core::marker::PhantomData;
+
+use moirai_core::{
+    Priority,
+    error::{ExecutorError, ExecutorResult},
+};
 use themis::{AffinityChange, CpuTopology, NumaNodeId, ThreadAffinity, bind_current_thread_to};
 
 use super::class::SyncTask;
@@ -16,6 +21,7 @@ use super::runtime::ThreadScheduler;
 #[derive(Debug)]
 pub struct ScopedAffinityGuard {
     change: Option<AffinityChange>,
+    _not_send: PhantomData<*const ()>,
 }
 
 impl ScopedAffinityGuard {
@@ -31,7 +37,10 @@ impl ScopedAffinityGuard {
             let target = ThreadAffinity::from_processors(entry.processors.iter().copied()).ok()?;
             bind_current_thread_to(&target).ok()
         })();
-        Self { change }
+        Self {
+            change,
+            _not_send: PhantomData,
+        }
     }
 
     /// Attempt to confine the calling thread to processors belonging to `node`.
@@ -42,7 +51,10 @@ impl ScopedAffinityGuard {
     pub fn bind_to_numa_node(node: NumaNodeId) -> Self {
         match CpuTopology::detect() {
             Some(topology) => Self::bind_to_numa_node_in(&topology, node),
-            None => Self { change: None },
+            None => Self {
+                change: None,
+                _not_send: PhantomData,
+            },
         }
     }
 
@@ -83,6 +95,9 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         &self,
         mut tasks: Vec<AffinityTask<'scope>>,
     ) -> ExecutorResult<()> {
+        if self.is_shutting_down() {
+            return Err(ExecutorError::ShuttingDown);
+        }
         match tasks.len() {
             0 => Ok(()),
             1 => {

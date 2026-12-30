@@ -252,24 +252,36 @@ impl HeterogeneousRegulator {
         let eligible: Vec<usize> = devices
             .iter()
             .enumerate()
-            .filter_map(|(idx, d)| (d.eligible && d.base_weight > 0).then_some(idx))
+            .filter_map(|(idx, d)| {
+                (d.eligible && d.base_weight > 0 && d.max_in_flight > 0).then_some(idx)
+            })
             .collect();
         if eligible.is_empty() {
             return Vec::new();
         }
 
-        let has_efficient = eligible
+        let has_efficient = eligible.iter().any(|&i| {
+            devices[i].pressure != PressureLevel::Critical
+                && total_items >= devices[i].min_efficient_items
+        });
+        let participating: Vec<usize> = eligible
             .iter()
-            .any(|&i| total_items >= devices[i].min_efficient_items);
+            .copied()
+            .filter(|&i| {
+                devices[i].pressure != PressureLevel::Critical
+                    && (!has_efficient || total_items >= devices[i].min_efficient_items)
+            })
+            .collect();
         let telemetry = self
             .telemetry
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        // Normalize EWMA throughput into the same scale as `base_weight`.
+        // Normalize EWMA throughput into the same scale as `base_weight`
+        // strictly across actually participating devices.
         let mut sum_base = 0.0_f64;
         let mut sum_ewma = 0.0_f64;
-        for &idx in &eligible {
+        for &idx in &participating {
             if let Some(state) = telemetry.get(&(idx, workload as u8))
                 && state.samples > 0
                 && state.items_per_sec.is_finite()
@@ -288,11 +300,8 @@ impl HeterogeneousRegulator {
         let mut weights = vec![0_u64; devices.len()];
         let mut any_nonzero = false;
 
-        for &idx in &eligible {
+        for &idx in &participating {
             let desc = devices[idx];
-            if has_efficient && total_items < desc.min_efficient_items {
-                continue;
-            }
             let pressure_factor = match desc.pressure {
                 PressureLevel::Normal => 1.0,
                 PressureLevel::Elevated => 0.75,
@@ -303,7 +312,7 @@ impl HeterogeneousRegulator {
                 continue;
             }
             let mut factor = pressure_factor;
-            if desc.max_in_flight > 0 && self.in_flight_count(idx) >= desc.max_in_flight {
+            if self.in_flight_count(idx) >= desc.max_in_flight {
                 factor *= 0.25;
             }
             if prefer_low_power && desc.low_power {
@@ -338,10 +347,12 @@ impl HeterogeneousRegulator {
         drop(telemetry);
 
         if !any_nonzero
-            && let Some(idx) = eligible
-                .iter()
-                .copied()
-                .min_by_key(|&i| devices[i].launch_overhead_rank)
+            && let Some(idx) = eligible.iter().copied().min_by_key(|&i| {
+                (
+                    devices[i].pressure == PressureLevel::Critical,
+                    devices[i].launch_overhead_rank,
+                )
+            })
         {
             weights[idx] = 1;
         }
@@ -379,19 +390,25 @@ fn partition_range(total_items: usize, weights: &[u64], alignment: usize) -> Vec
     if active.is_empty() || total_items == 0 {
         return Vec::new();
     }
-    if alignment > 1 && total_items < alignment {
-        let (device_index, _) = active
+    let best_device = || {
+        active
             .iter()
             .copied()
             .reduce(|best, cur| if cur.1 > best.1 { cur } else { best })
-            .unwrap_or(active[0]);
+            .unwrap_or(active[0])
+            .0
+    };
+    if alignment > 1 && total_items <= alignment {
         return vec![WorkSlice {
-            device_index,
+            device_index: best_device(),
             start: 0,
             end: total_items,
         }];
     }
     let total_weight: u128 = active.iter().map(|(_, w)| *w).sum();
+    // Shift weights into <= 64 bits so `total * numer` fits in `u128`.
+    let shift = (128 - total_weight.leading_zeros()).saturating_sub(64);
+    let denom = (total_weight >> shift).max(1);
     let total = total_items as u128;
     let mut slices = Vec::with_capacity(active.len());
     let mut cursor = 0_usize;
@@ -399,17 +416,29 @@ fn partition_range(total_items: usize, weights: &[u64], alignment: usize) -> Vec
 
     for (pos, &(device_index, weight)) in active.iter().enumerate() {
         cumulative += weight;
-        let end = if pos + 1 == active.len() {
-            total_items
+        if pos + 1 == active.len() {
+            if cursor < total_items {
+                let target = if cursor == 0 {
+                    best_device()
+                } else {
+                    device_index
+                };
+                slices.push(WorkSlice {
+                    device_index: target,
+                    start: cursor,
+                    end: total_items,
+                });
+            }
+            break;
+        }
+        let numer = (cumulative >> shift).min(denom);
+        let raw = usize::try_from((total * numer) / denom).unwrap_or(total_items);
+        let aligned = if alignment > 1 {
+            (raw / alignment) * alignment
         } else {
-            let raw = usize::try_from((total * cumulative) / total_weight).unwrap_or(total_items);
-            let aligned = if alignment > 1 {
-                (raw / alignment) * alignment
-            } else {
-                raw
-            };
-            aligned.clamp(cursor, total_items)
+            raw
         };
+        let end = aligned.clamp(cursor, total_items);
         if end > cursor {
             slices.push(WorkSlice {
                 device_index,
@@ -542,5 +571,94 @@ mod tests {
         // ([1600, 400]) yields [1300, 700] -> 6500 vs 3500.
         assert_eq!(slices[0].len(), 6500);
         assert_eq!(slices[1].len(), 3500);
+    }
+
+    #[test]
+    fn huge_weights_do_not_overflow_partition_range() {
+        let slices = partition_range(usize::MAX, &[u64::MAX, u64::MAX, u64::MAX], 1);
+        assert_eq!(slices.len(), 3);
+        assert_eq!(slices[0].start, 0);
+        assert_eq!(slices[2].end, usize::MAX);
+    }
+
+    #[test]
+    fn critical_pressure_low_threshold_sheds_to_healthy_device() {
+        let reg = HeterogeneousRegulator::new();
+        let mut cpu = device(100, 0, 1, false);
+        cpu.pressure = PressureLevel::Critical;
+        let gpu = device(1000, 2, 4096, false);
+        let slices = reg.plan_partition(&[cpu, gpu], WorkloadClass::GeneralCompute, 512, 1, false);
+        assert_eq!(slices.len(), 1);
+        assert_eq!(slices[0].device_index, 1);
+        assert_eq!(slices[0].len(), 512);
+    }
+
+    #[test]
+    fn zero_max_in_flight_is_excluded_from_partition() {
+        let reg = HeterogeneousRegulator::new();
+        let mut capped = device(1000, 0, 1, false);
+        capped.max_in_flight = 0;
+        let healthy = device(1000, 1, 1, false);
+        let slices = reg.plan_partition(
+            &[capped, healthy],
+            WorkloadClass::GeneralCompute,
+            1000,
+            1,
+            false,
+        );
+        assert_eq!(slices.len(), 1);
+        assert_eq!(slices[0].device_index, 1);
+        assert_eq!(slices[0].len(), 1000);
+    }
+
+    #[test]
+    fn equal_to_alignment_routes_to_highest_weight_device() {
+        let slices = partition_range(64, &[1000, 10], 64);
+        assert_eq!(slices.len(), 1);
+        assert_eq!(slices[0].device_index, 0);
+        assert_eq!(slices[0].len(), 64);
+    }
+
+    #[test]
+    fn ewma_normalization_excludes_shed_devices() {
+        let reg = HeterogeneousRegulator::new();
+        let cpu = device(200, 0, 1, false);
+        let mut shed_dgpu = device(1000, 1, 1, false);
+        shed_dgpu.pressure = PressureLevel::Critical;
+        let igpu = device(400, 2, 1, false);
+        reg.record_telemetry(TelemetrySample {
+            device_index: 0,
+            workload: WorkloadClass::GeneralCompute,
+            items_processed: 10_000,
+            elapsed_nanos: 1_000_000_000,
+            failed: false,
+        });
+        reg.record_telemetry(TelemetrySample {
+            device_index: 1,
+            workload: WorkloadClass::GeneralCompute,
+            items_processed: 10_000_000,
+            elapsed_nanos: 1_000_000_000,
+            failed: false,
+        });
+        reg.record_telemetry(TelemetrySample {
+            device_index: 2,
+            workload: WorkloadClass::GeneralCompute,
+            items_processed: 100_000,
+            elapsed_nanos: 1_000_000_000,
+            failed: false,
+        });
+        let slices = reg.plan_partition(
+            &[cpu, shed_dgpu, igpu],
+            WorkloadClass::GeneralCompute,
+            600,
+            1,
+            false,
+        );
+        assert_eq!(slices.len(), 2);
+        // Participating norm_rate = 600 / 110_000 -> cpu ~127, igpu ~473.
+        assert_eq!(slices[0].device_index, 0);
+        assert_eq!(slices[0].len(), 127);
+        assert_eq!(slices[1].device_index, 2);
+        assert_eq!(slices[1].len(), 473);
     }
 }

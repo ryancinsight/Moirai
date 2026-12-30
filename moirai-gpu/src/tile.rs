@@ -65,17 +65,17 @@ pub fn sram_resident_tiles(input: TilePlanInput) -> Option<u32> {
     let by_sram = match (input.on_chip_sram_bytes, input.sram_bytes_per_tile) {
         (Some(cap), req) if req > 0 => {
             let tiles = cap.get() / req;
-            u32::try_from(tiles).unwrap_or(u32::MAX)
+            Some(u32::try_from(tiles).unwrap_or(u32::MAX))
         }
-        _ => u32::MAX,
+        _ => None,
     };
-    let by_slots = input
-        .max_resident_tiles_per_core
-        .map_or(u32::MAX, NonZeroU32::get);
-    let per_unit = by_sram.min(by_slots);
-    if per_unit == u32::MAX {
-        return None;
-    }
+    let by_slots = input.max_resident_tiles_per_core.map(NonZeroU32::get);
+    let per_unit = match (by_sram, by_slots) {
+        (Some(s), Some(t)) => s.min(t),
+        (Some(s), None) => s,
+        (None, Some(t)) => t,
+        (None, None) => return None,
+    };
     let total = u64::from(per_unit).saturating_mul(u64::from(cores.get()));
     Some(u32::try_from(total).unwrap_or(u32::MAX))
 }
@@ -161,5 +161,17 @@ mod tests {
         });
         let shape_unknown = plan_tpu_batch(&unknown, 256, 1025).expect("valid tpu plan");
         assert_eq!(shape_unknown.resident_tiles, None);
+    }
+
+    #[test]
+    fn sram_resident_tiles_saturates_to_u32_max_instead_of_none() {
+        let huge = TilePlanInput {
+            compute_cores: NonZeroU32::new(4),
+            on_chip_sram_bytes: std::num::NonZeroUsize::new(usize::MAX),
+            sram_bytes_per_tile: 1,
+            max_resident_tiles_per_core: None,
+            tile_elements: 1,
+        };
+        assert_eq!(sram_resident_tiles(huge), Some(u32::MAX));
     }
 }

@@ -24,6 +24,10 @@ impl Drop for ShutdownWaitRegistration<'_> {
 impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
     ThreadScheduler<BLOCKING_QUEUE_CAPACITY, SPIN_LIMIT>
 {
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.inner.shutdown.load(Ordering::Acquire)
+    }
+
     /// Stop workers after queued work drains.
     ///
     /// Exactly one concurrent caller owns worker joining. Other external

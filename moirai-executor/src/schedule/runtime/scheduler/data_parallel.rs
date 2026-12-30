@@ -469,7 +469,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             state.unrun_job_result()?;
             let caller_result = caller_result
                 .expect("invariant: caller reduction runs after successful scheduling")?;
-            Ok(slots.reduce(caller_result, reduce))
+            execute_catching_panic(|| slots.reduce(caller_result, reduce))
         }
     }
 
