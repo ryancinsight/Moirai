@@ -2,10 +2,11 @@
 //! (NPUs, TPUs, FPGAs, and dataflow ASICs).
 //!
 //! Parallel to [`crate::occupancy`] (which plans SIMT warp/block launches),
-//! this module keeps every unknown capacity typed as `None` instead of
+//! this module preserves missing readings (including `SramCapacityBytes::UNKNOWN`) instead of
 //! fabricating bounds.
 
-use core::num::{NonZeroU32, NonZeroUsize};
+use crate::{SramCapacityBytes, TileBytes};
+use core::num::NonZeroU32;
 
 use themis::TpuTopology;
 
@@ -24,13 +25,13 @@ pub struct TileLaunchShape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TilePlanInput {
     /// Combined on-chip SRAM bytes required by one tile.
-    pub sram_bytes_per_tile: usize,
+    pub sram_bytes_per_tile: TileBytes,
     /// Logical elements processed per tile.
     pub tile_elements: u32,
     /// Accelerator core/tile-engine count (`None` when unreported).
     pub compute_cores: Option<NonZeroU32>,
-    /// On-chip SRAM bytes per core/unit (`None` when unreported).
-    pub on_chip_sram_bytes: Option<NonZeroUsize>,
+    /// On-chip SRAM bytes per core/unit ([`SramCapacityBytes::UNKNOWN`] when unreported).
+    pub on_chip_sram_bytes: SramCapacityBytes,
     /// Maximum hardware concurrent-tile slots per core (`None` when unreported).
     pub max_resident_tiles_per_core: Option<NonZeroU32>,
 }
@@ -59,16 +60,28 @@ pub const fn plan_tile_batch(tile_elements: u32, work_items: u64) -> Option<Tile
 ///
 /// Returns `None` when `compute_cores` is unreported or neither SRAM nor
 /// concurrent-tile slots constrain residency.
+///
+/// # Examples
+///
+/// ```
+/// use core::num::NonZeroU32;
+/// use moirai_gpu::{SramCapacityBytes, TileBytes, TilePlanInput, sram_resident_tiles};
+///
+/// let input = TilePlanInput {
+///     sram_bytes_per_tile: TileBytes::new(4096),
+///     tile_elements: 128,
+///     compute_cores: NonZeroU32::new(2),
+///     on_chip_sram_bytes: SramCapacityBytes::new(8192),
+///     max_resident_tiles_per_core: None,
+/// };
+/// assert_eq!(sram_resident_tiles(input), Some(4));
+/// ```
 #[must_use]
 pub fn sram_resident_tiles(input: TilePlanInput) -> Option<u32> {
     let cores = input.compute_cores?;
-    let by_sram = match (input.on_chip_sram_bytes, input.sram_bytes_per_tile) {
-        (Some(cap), req) if req > 0 => {
-            let tiles = cap.get() / req;
-            Some(u32::try_from(tiles).unwrap_or(u32::MAX))
-        }
-        _ => None,
-    };
+    let by_sram = input
+        .on_chip_sram_bytes
+        .resident_tiles(input.sram_bytes_per_tile);
     let by_slots = input.max_resident_tiles_per_core.map(NonZeroU32::get);
     let per_unit = match (by_sram, by_slots) {
         (Some(s), Some(t)) => s.min(t),
@@ -122,19 +135,19 @@ mod tests {
     #[test]
     fn sram_residency_returns_none_without_constraints() {
         let unconstrained = TilePlanInput {
-            sram_bytes_per_tile: 0,
+            sram_bytes_per_tile: TileBytes::new(0),
             tile_elements: 64,
             compute_cores: NonZeroU32::new(8),
-            on_chip_sram_bytes: None,
+            on_chip_sram_bytes: SramCapacityBytes::UNKNOWN,
             max_resident_tiles_per_core: None,
         };
         assert_eq!(sram_resident_tiles(unconstrained), None);
 
         let bounded = TilePlanInput {
-            sram_bytes_per_tile: 16 * 1024,
+            sram_bytes_per_tile: TileBytes::new(16 * 1024),
             tile_elements: 64,
             compute_cores: NonZeroU32::new(4),
-            on_chip_sram_bytes: NonZeroUsize::new(128 * 1024),
+            on_chip_sram_bytes: SramCapacityBytes::new(128 * 1024),
             max_resident_tiles_per_core: NonZeroU32::new(6),
         };
         // min(128 KiB / 16 KiB = 8, slot cap = 6) * 4 cores = 24.
@@ -143,6 +156,27 @@ mod tests {
         let batch = plan_sram_tile_batch(bounded, 1000).expect("valid sram tile batch");
         assert_eq!(batch.batch_tiles, 16);
         assert_eq!(batch.resident_tiles, Some(24));
+    }
+
+    #[test]
+    fn reported_saturation_is_distinct_from_unknown_and_insufficient() {
+        let mut input = TilePlanInput {
+            sram_bytes_per_tile: TileBytes::new(1),
+            tile_elements: 1,
+            compute_cores: NonZeroU32::new(1),
+            on_chip_sram_bytes: SramCapacityBytes::new(usize::MAX),
+            max_resident_tiles_per_core: None,
+        };
+        assert_eq!(sram_resident_tiles(input), Some(u32::MAX));
+        input.on_chip_sram_bytes = SramCapacityBytes::new(1);
+        input.sram_bytes_per_tile = TileBytes::new(2);
+        assert_eq!(sram_resident_tiles(input), Some(0));
+        input.sram_bytes_per_tile = TileBytes::ZERO;
+        assert_eq!(sram_resident_tiles(input), None);
+        input.max_resident_tiles_per_core = NonZeroU32::new(7);
+        assert_eq!(sram_resident_tiles(input), Some(7));
+        input.compute_cores = None;
+        assert_eq!(sram_resident_tiles(input), None);
     }
 
     #[test]
@@ -167,8 +201,8 @@ mod tests {
     fn sram_resident_tiles_saturates_to_u32_max_instead_of_none() {
         let huge = TilePlanInput {
             compute_cores: NonZeroU32::new(4),
-            on_chip_sram_bytes: std::num::NonZeroUsize::new(usize::MAX),
-            sram_bytes_per_tile: 1,
+            on_chip_sram_bytes: SramCapacityBytes::new(usize::MAX),
+            sram_bytes_per_tile: TileBytes::new(1),
             max_resident_tiles_per_core: None,
             tile_elements: 1,
         };

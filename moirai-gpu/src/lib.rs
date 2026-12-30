@@ -14,7 +14,7 @@ pub mod occupancy;
 pub mod regulator;
 pub mod tile;
 
-pub use mnemosyne_core::KernelResourceBudget;
+pub use mnemosyne_core::{KernelResourceBudget, SramCapacityBytes, TileBytes};
 pub use occupancy::{LaunchShape, plan_launch, plan_persistent_launch, resident_blocks};
 pub use regulator::{
     DeviceDescriptor, HeterogeneousRegulator, InFlightPermit, PressureLevel, TelemetrySample,
@@ -29,8 +29,9 @@ pub use tile::{
 pub mod prelude {
     pub use crate::{
         DeviceDescriptor, HeterogeneousRegulator, InFlightPermit, KernelResourceBudget,
-        LaunchShape, PressureLevel, TelemetrySample, TileLaunchShape, TilePlanInput, WorkSlice,
-        WorkloadClass, plan_launch, plan_persistent_launch, plan_sram_tile_batch, plan_tile_batch,
-        plan_tpu_batch, resident_blocks, sram_resident_tiles,
+        LaunchShape, PressureLevel, SramCapacityBytes, TelemetrySample, TileBytes, TileLaunchShape,
+        TilePlanInput, WorkSlice, WorkloadClass, plan_launch, plan_persistent_launch,
+        plan_sram_tile_batch, plan_tile_batch, plan_tpu_batch, resident_blocks,
+        sram_resident_tiles,
     };
 }

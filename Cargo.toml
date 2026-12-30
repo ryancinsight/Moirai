@@ -40,7 +40,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 # Permit rates. Wall-clock durations stay `std::time::Duration` (issue #781).
-aequitas = { version = "0.12.0", default-features = false }
+aequitas = { version = "0.14.4", default-features = false }
 
 # Internal dependencies
 moirai-core = { path = "moirai-core", version = "0.14.0" }
@@ -64,8 +64,8 @@ moirai-gpu = { path = "moirai-gpu", version = "0.14.0" }
 melinoe = { version = "0.10.2", default-features = false }
 themis = { package = "themis-topology", version = "0.11.6", default-features = false, features = ["std"] }
 # Kernel resource budget vocabulary for the GPU occupancy planner (atlas ADR 0002).
-mnemosyne-core = { version = "0.4.0", package = "mnemosyne-memory-core", default-features = false }
-mnemosyne = { version = "0.12.0", package = "mnemosyne-memory", default-features = false }
+mnemosyne-core = { version = "0.9.0", package = "mnemosyne-memory-core", default-features = false }
+mnemosyne = { version = "0.17.0", package = "mnemosyne-memory", default-features = false }
 
 # Network stack (ADR-015): sans-I/O, runtime-agnostic, NOT tokio-coupled.
 # Pure-Rust crypto via moirai-crypto (RustCrypto backend) — no ring, no aws-lc-rs,
