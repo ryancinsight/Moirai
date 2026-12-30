@@ -60,7 +60,19 @@ fn accelerator_target(
     if target < accelerators.tpu() {
         return (AcceleratorKind::Tpu, target);
     }
-    (AcceleratorKind::Npu, target - accelerators.tpu())
+    let target = target - accelerators.tpu();
+    if target < accelerators.npu() {
+        return (AcceleratorKind::Npu, target);
+    }
+    let target = target - accelerators.npu();
+    if target < accelerators.fpga() {
+        return (AcceleratorKind::Fpga, target);
+    }
+    let target = target - accelerators.fpga();
+    if target < accelerators.dsp() {
+        return (AcceleratorKind::Dsp, target);
+    }
+    (AcceleratorKind::Asic, target - accelerators.dsp())
 }
 
 fn accelerator_tag(kind: AcceleratorKind) -> usize {
@@ -69,6 +81,9 @@ fn accelerator_tag(kind: AcceleratorKind) -> usize {
         AcceleratorKind::Gpu => 2,
         AcceleratorKind::Tpu => 3,
         AcceleratorKind::Npu => 4,
+        AcceleratorKind::Fpga => 5,
+        AcceleratorKind::Dsp => 6,
+        AcceleratorKind::Asic => 7,
     }
 }
 
@@ -112,6 +127,9 @@ where
                 AcceleratorKind::Gpu => summary.gpu_routes += 1,
                 AcceleratorKind::Tpu => summary.tpu_routes += 1,
                 AcceleratorKind::Npu => summary.npu_routes += 1,
+                AcceleratorKind::Fpga => summary.fpga_routes += 1,
+                AcceleratorKind::Dsp => summary.dsp_routes += 1,
+                AcceleratorKind::Asic => summary.asic_routes += 1,
             }
             summary.checksum = route_checksum(
                 summary.checksum,

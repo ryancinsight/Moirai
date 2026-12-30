@@ -9,6 +9,7 @@
 
 pub mod class;
 pub mod job;
+pub mod numa_dispatch;
 pub mod queue;
 pub mod reduce;
 pub mod route;
@@ -17,6 +18,7 @@ pub mod seam;
 pub mod wake;
 
 pub use class::{AsyncTask, BlockingTask, SyncTask, WorkClass};
+pub use numa_dispatch::ScopedAffinityGuard;
 pub use route::{
     AcceleratorCounts, AcceleratorId, AcceleratorKind, AcceleratorRoute, AcceleratorRoutePolicy,
     AsyncLaneId, AsyncLanesPerProcess, HybridRoutePolicy, HybridRouter, ProcessCount, ProcessId,

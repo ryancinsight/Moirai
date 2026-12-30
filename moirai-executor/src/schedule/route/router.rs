@@ -137,8 +137,20 @@ fn accelerator_target(
     if target < accelerators.tpu() {
         return (AcceleratorKind::Tpu, AcceleratorId::new(target));
     }
+    let target = target - accelerators.tpu();
+    if target < accelerators.npu() {
+        return (AcceleratorKind::Npu, AcceleratorId::new(target));
+    }
+    let target = target - accelerators.npu();
+    if target < accelerators.fpga() {
+        return (AcceleratorKind::Fpga, AcceleratorId::new(target));
+    }
+    let target = target - accelerators.fpga();
+    if target < accelerators.dsp() {
+        return (AcceleratorKind::Dsp, AcceleratorId::new(target));
+    }
     (
-        AcceleratorKind::Npu,
-        AcceleratorId::new(target - accelerators.tpu()),
+        AcceleratorKind::Asic,
+        AcceleratorId::new(target - accelerators.dsp()),
     )
 }

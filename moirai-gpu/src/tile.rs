@@ -1,0 +1,165 @@
+//! SRAM/tile occupancy and batch planning for non-SIMT accelerators
+//! (NPUs, TPUs, FPGAs, and dataflow ASICs).
+//!
+//! Parallel to [`crate::occupancy`] (which plans SIMT warp/block launches),
+//! this module keeps every unknown capacity typed as `None` instead of
+//! fabricating bounds.
+
+use core::num::{NonZeroU32, NonZeroUsize};
+
+use themis::TpuTopology;
+
+/// Planned tiled batch launch for a matrix or dataflow accelerator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TileLaunchShape {
+    /// Number of tiles required to cover the logical work items.
+    pub batch_tiles: u32,
+    /// Logical elements handled per tile.
+    pub tile_elements: u32,
+    /// Optional device-wide resident tile capacity hint.
+    pub resident_tiles: Option<u32>,
+}
+
+/// Provider-supplied SRAM and tile capacities for occupancy planning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TilePlanInput {
+    /// Combined on-chip SRAM bytes required by one tile.
+    pub sram_bytes_per_tile: usize,
+    /// Logical elements processed per tile.
+    pub tile_elements: u32,
+    /// Accelerator core/tile-engine count (`None` when unreported).
+    pub compute_cores: Option<NonZeroU32>,
+    /// On-chip SRAM bytes per core/unit (`None` when unreported).
+    pub on_chip_sram_bytes: Option<NonZeroUsize>,
+    /// Maximum hardware concurrent-tile slots per core (`None` when unreported).
+    pub max_resident_tiles_per_core: Option<NonZeroU32>,
+}
+
+/// Plan the number of tiles covering `work_items` elements.
+///
+/// Returns `None` when `tile_elements == 0`. Tile counts saturate at `u32::MAX`.
+#[must_use]
+pub const fn plan_tile_batch(tile_elements: u32, work_items: u64) -> Option<TileLaunchShape> {
+    if tile_elements == 0 {
+        return None;
+    }
+    let tiles = work_items.div_ceil(tile_elements as u64);
+    Some(TileLaunchShape {
+        batch_tiles: if tiles > u32::MAX as u64 {
+            u32::MAX
+        } else {
+            tiles as u32
+        },
+        tile_elements,
+        resident_tiles: None,
+    })
+}
+
+/// Device-wide resident tile capacity derived from SRAM and slot limits.
+///
+/// Returns `None` when `compute_cores` is unreported or neither SRAM nor
+/// concurrent-tile slots constrain residency.
+#[must_use]
+pub fn sram_resident_tiles(input: TilePlanInput) -> Option<u32> {
+    let cores = input.compute_cores?;
+    let by_sram = match (input.on_chip_sram_bytes, input.sram_bytes_per_tile) {
+        (Some(cap), req) if req > 0 => {
+            let tiles = cap.get() / req;
+            u32::try_from(tiles).unwrap_or(u32::MAX)
+        }
+        _ => u32::MAX,
+    };
+    let by_slots = input
+        .max_resident_tiles_per_core
+        .map_or(u32::MAX, NonZeroU32::get);
+    let per_unit = by_sram.min(by_slots);
+    if per_unit == u32::MAX {
+        return None;
+    }
+    let total = u64::from(per_unit).saturating_mul(u64::from(cores.get()));
+    Some(u32::try_from(total).unwrap_or(u32::MAX))
+}
+
+/// Plan a tiled batch for a TPU topology snapshot, attaching `core_count` as
+/// the device-wide resident-tile hint when reported (`> 0`).
+#[must_use]
+pub fn plan_tpu_batch(
+    topology: &TpuTopology,
+    tile_elements: u32,
+    work_items: u64,
+) -> Option<TileLaunchShape> {
+    let mut shape = plan_tile_batch(tile_elements, work_items)?;
+    let cores = topology.core_count();
+    if cores > 0 {
+        shape.resident_tiles = Some(cores);
+    }
+    Some(shape)
+}
+
+/// Plan a tiled batch combining [`plan_tile_batch`] with device-wide SRAM
+/// residency from [`sram_resident_tiles`].
+#[must_use]
+pub fn plan_sram_tile_batch(input: TilePlanInput, work_items: u64) -> Option<TileLaunchShape> {
+    let mut shape = plan_tile_batch(input.tile_elements, work_items)?;
+    shape.resident_tiles = sram_resident_tiles(input);
+    Some(shape)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use themis::TpuDeviceProperties;
+
+    #[test]
+    fn tile_batch_rejects_zero_and_caps_correctly() {
+        assert_eq!(plan_tile_batch(0, 100), None);
+        let shape = plan_tile_batch(128, 1000).expect("valid tile batch");
+        assert_eq!(shape.batch_tiles, 8);
+        assert_eq!(shape.tile_elements, 128);
+        assert_eq!(shape.resident_tiles, None);
+    }
+
+    #[test]
+    fn sram_residency_returns_none_without_constraints() {
+        let unconstrained = TilePlanInput {
+            sram_bytes_per_tile: 0,
+            tile_elements: 64,
+            compute_cores: NonZeroU32::new(8),
+            on_chip_sram_bytes: None,
+            max_resident_tiles_per_core: None,
+        };
+        assert_eq!(sram_resident_tiles(unconstrained), None);
+
+        let bounded = TilePlanInput {
+            sram_bytes_per_tile: 16 * 1024,
+            tile_elements: 64,
+            compute_cores: NonZeroU32::new(4),
+            on_chip_sram_bytes: NonZeroUsize::new(128 * 1024),
+            max_resident_tiles_per_core: NonZeroU32::new(6),
+        };
+        // min(128 KiB / 16 KiB = 8, slot cap = 6) * 4 cores = 24.
+        assert_eq!(sram_resident_tiles(bounded), Some(24));
+
+        let batch = plan_sram_tile_batch(bounded, 1000).expect("valid sram tile batch");
+        assert_eq!(batch.batch_tiles, 16);
+        assert_eq!(batch.resident_tiles, Some(24));
+    }
+
+    #[test]
+    fn tpu_batch_attaches_core_count_when_reported() {
+        let reported = TpuTopology::from_provider(TpuDeviceProperties {
+            core_count: 8,
+            hbm_bytes_per_core: 32 * 1024 * 1024 * 1024,
+        });
+        let shape = plan_tpu_batch(&reported, 256, 1025).expect("valid tpu plan");
+        assert_eq!(shape.batch_tiles, 5);
+        assert_eq!(shape.resident_tiles, Some(8));
+
+        let unknown = TpuTopology::from_provider(TpuDeviceProperties {
+            core_count: 0,
+            hbm_bytes_per_core: 0,
+        });
+        let shape_unknown = plan_tpu_batch(&unknown, 256, 1025).expect("valid tpu plan");
+        assert_eq!(shape_unknown.resident_tiles, None);
+    }
+}
