@@ -15,6 +15,48 @@
 use std::collections::BTreeMap;
 use std::task::Waker;
 
+/// Inline-first collection of drained wakers, avoiding a heap allocation for
+/// the common 0–8 subscriber fan-out case.
+pub(crate) enum DrainedWakers {
+    Inline {
+        items: [Option<Waker>; 8],
+        len: usize,
+    },
+    Heap(Vec<Waker>),
+}
+
+impl DrainedWakers {
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self::Inline {
+            items: [const { None }; 8],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, waker: Waker) {
+        match self {
+            Self::Inline { items, len } => {
+                if *len < items.len() {
+                    items[*len] = Some(waker);
+                    *len += 1;
+                } else {
+                    let mut vec = Vec::with_capacity(items.len() * 2);
+                    for slot in items.iter_mut() {
+                        if let Some(existing) = slot.take() {
+                            vec.push(existing);
+                        }
+                    }
+                    vec.push(waker);
+                    *self = Self::Heap(vec);
+                }
+            }
+            Self::Heap(vec) => vec.push(waker),
+        }
+    }
+}
+
 /// One subscriber's slot: its cursor and the waker registered while it waits.
 pub(crate) struct Subscriber<C> {
     /// The channel's own per-subscriber payload — the last value this
@@ -77,11 +119,6 @@ impl<C> SubscriberRegistry<C> {
         self.entries.len()
     }
 
-    /// Every subscriber's cursor, for the channel's own fan-out decisions.
-    pub(crate) fn cursors(&self) -> impl Iterator<Item = &C> {
-        self.entries.values().map(|subscriber| &subscriber.cursor)
-    }
-
     /// Take every registered waker, leaving each slot's waker clear.
     ///
     /// The wakers are returned rather than woken here because the caller holds
@@ -89,11 +126,33 @@ impl<C> SubscriberRegistry<C> {
     /// the task inline on this thread, and that poll re-locks the same state —
     /// waking under the lock would self-deadlock. `hybrid::notify` documents the
     /// same discipline for its registries.
-    pub(crate) fn drain_wakers(&mut self) -> Vec<Waker> {
-        self.entries
-            .values_mut()
-            .filter_map(|subscriber| subscriber.waker.take())
-            .collect()
+    pub(crate) fn drain_wakers(&mut self) -> DrainedWakers {
+        let mut drained = DrainedWakers::new();
+        for subscriber in self.entries.values_mut() {
+            if let Some(waker) = subscriber.waker.take() {
+                drained.push(waker);
+            }
+        }
+        drained
+    }
+
+    /// Take every registered waker and compute the minimum cursor in one pass.
+    pub(crate) fn drain_wakers_and_min_cursor(&mut self) -> (DrainedWakers, Option<C>)
+    where
+        C: Ord + Copy,
+    {
+        let mut drained = DrainedWakers::new();
+        let mut min_cursor: Option<C> = None;
+        for subscriber in self.entries.values_mut() {
+            if let Some(waker) = subscriber.waker.take() {
+                drained.push(waker);
+            }
+            min_cursor = Some(match min_cursor {
+                Some(cur) => cur.min(subscriber.cursor),
+                None => subscriber.cursor,
+            });
+        }
+        (drained, min_cursor)
     }
 }
 
@@ -101,8 +160,19 @@ impl<C> SubscriberRegistry<C> {
 ///
 /// A caller must release the channel state lock before calling this — see the
 /// re-entrancy note on `drain_wakers`.
-pub(crate) fn wake_drained(wakers: Vec<Waker>) {
-    for waker in wakers {
-        waker.wake();
+pub(crate) fn wake_drained(wakers: DrainedWakers) {
+    match wakers {
+        DrainedWakers::Inline { mut items, len } => {
+            for slot in items.iter_mut().take(len) {
+                if let Some(waker) = slot.take() {
+                    waker.wake();
+                }
+            }
+        }
+        DrainedWakers::Heap(vec) => {
+            for waker in vec {
+                waker.wake();
+            }
+        }
     }
 }

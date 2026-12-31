@@ -23,7 +23,7 @@
 //!   directly when shared-memory IPC is wanted.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 
 use moirai_core::ipc::{IpcError, SendError, SharedQueue};
 
@@ -63,11 +63,10 @@ unsafe impl bytemuck::Pod for IpcFrame {}
 /// Shared-memory IPC transport. Holds one `SharedQueue` handle per segment name,
 /// created lazily on first use.
 pub struct IpcTransport {
-    // `SharedQueue::{send,recv}` need `&mut self`, and the `Transport` trait is
-    // `&self`, so the per-segment handles live behind a `Mutex`. `Mutex<HashMap<
-    // _, SharedQueue<IpcFrame>>>` is `Send + Sync` (SharedQueue is `Send`), so
-    // `IpcTransport` satisfies the `Transport: Send + Sync` bound.
-    segments: Mutex<HashMap<String, SharedQueue<IpcFrame>>>,
+    // Per-segment `Mutex<SharedQueue<IpcFrame>>` behind a `RwLock<HashMap<..>>`
+    // allows concurrent send/recv across distinct segments while keeping segment
+    // creation serialized.
+    segments: RwLock<HashMap<String, Arc<Mutex<SharedQueue<IpcFrame>>>>>,
 }
 
 impl IpcTransport {
@@ -75,7 +74,7 @@ impl IpcTransport {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            segments: Mutex::new(HashMap::new()),
+            segments: RwLock::new(HashMap::new()),
         }
     }
 
@@ -101,19 +100,27 @@ impl IpcTransport {
         Err(TransportError::Closed)
     }
 
-    /// Borrow (attaching or creating on first use) the segment for `name`.
-    fn segment<'a>(
-        segments: &'a mut HashMap<String, SharedQueue<IpcFrame>>,
-        name: &str,
-    ) -> TransportResult<&'a mut SharedQueue<IpcFrame>> {
-        if !segments.contains_key(name) {
-            let queue = Self::attach(name)?;
-            segments.insert(name.to_string(), queue);
+    /// Look up (attaching or creating on first use) the segment handle for `name`.
+    fn segment_handle(&self, name: &str) -> TransportResult<Arc<Mutex<SharedQueue<IpcFrame>>>> {
+        {
+            let segments = self
+                .segments
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(handle) = segments.get(name) {
+                return Ok(Arc::clone(handle));
+            }
         }
-        // Just inserted or already present.
-        Ok(segments
-            .get_mut(name)
-            .expect("invariant: segment present after insert"))
+        let mut segments = self
+            .segments
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(handle) = segments.get(name) {
+            return Ok(Arc::clone(handle));
+        }
+        let queue = Arc::new(Mutex::new(Self::attach(name)?));
+        segments.insert(name.to_string(), Arc::clone(&queue));
+        Ok(queue)
     }
 }
 
@@ -141,8 +148,8 @@ impl Transport for IpcTransport {
         };
         frame.data[..data.len()].copy_from_slice(&data);
 
-        let mut segments = crate::lock_mutex(&self.segments);
-        let queue = Self::segment(&mut segments, name)?;
+        let handle = self.segment_handle(name)?;
+        let mut queue = crate::lock_mutex(&handle);
         // SharedQueue::send returns the value back on a full ring.
         queue.send(frame).map_err(|error| match error {
             SendError::Full(_) => TransportError::Full,
@@ -154,8 +161,8 @@ impl Transport for IpcTransport {
         let Address::Local(name) = source else {
             return Err(TransportError::Closed);
         };
-        let mut segments = crate::lock_mutex(&self.segments);
-        let queue = Self::segment(&mut segments, name)?;
+        let handle = self.segment_handle(name)?;
+        let mut queue = crate::lock_mutex(&handle);
         match queue.recv().map_err(|_| TransportError::Closed)? {
             Some(frame) => {
                 let len = frame.len as usize;

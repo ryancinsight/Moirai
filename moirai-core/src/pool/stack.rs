@@ -55,6 +55,12 @@ unsafe impl<T: Send> Send for StackNode<T> {}
 // ownership transfers across threads under the exclusive freelist protocol.
 unsafe impl<T: Send> Sync for StackNode<T> {}
 
+#[repr(align(64))]
+struct AlignedAtomicU64(AtomicU64);
+
+#[repr(align(64))]
+struct AlignedAtomicUsize(AtomicUsize);
+
 /// Lock-free stack for object pooling.
 ///
 /// # Safety
@@ -72,9 +78,9 @@ unsafe impl<T: Send> Sync for StackNode<T> {}
 /// - Thread-safe: All operations are lock-free
 pub struct LockFreeStack<T> {
     nodes: Box<[StackNode<T>]>,
-    occupied_head: AtomicU64,
-    free_head: AtomicU64,
-    len: AtomicUsize,
+    occupied_head: AlignedAtomicU64,
+    free_head: AlignedAtomicU64,
+    len: AlignedAtomicUsize,
 }
 
 /// Default slot count for [`LockFreeStack::new`].
@@ -120,21 +126,21 @@ impl<T> LockFreeStack<T> {
 
         Self {
             nodes: nodes.into_boxed_slice(),
-            occupied_head: AtomicU64::new(
+            occupied_head: AlignedAtomicU64(AtomicU64::new(
                 PackedState {
                     index: SENTINEL,
                     generation: 0,
                 }
                 .to_u64(),
-            ),
-            free_head: AtomicU64::new(
+            )),
+            free_head: AlignedAtomicU64(AtomicU64::new(
                 PackedState {
                     index: if capacity > 0 { 0 } else { SENTINEL },
                     generation: 0,
                 }
                 .to_u64(),
-            ),
-            len: AtomicUsize::new(0),
+            )),
+            len: AlignedAtomicUsize(AtomicUsize::new(0)),
         }
     }
 
@@ -208,7 +214,7 @@ impl<T> LockFreeStack<T> {
     /// Returns `Err(item)` — handing the value back to the caller — when every
     /// slot is occupied. The item is never silently dropped.
     pub fn push(&self, item: T) -> core::result::Result<(), T> {
-        if let Some(index) = self.pop_list(&self.free_head) {
+        if let Some(index) = self.pop_list(&self.free_head.0) {
             // SAFETY: `index` was exclusively acquired from the free list, so no
             // other thread reads or writes this slot until it is published to
             // the occupied list below.
@@ -217,8 +223,8 @@ impl<T> LockFreeStack<T> {
             }
             // Increment `len` before publishing `index` so a racing `pop`
             // cannot observe the pushed node and wrap `len` to `usize::MAX`.
-            self.len.fetch_add(1, Ordering::Relaxed);
-            self.push_list(&self.occupied_head, index);
+            self.len.0.fetch_add(1, Ordering::Relaxed);
+            self.push_list(&self.occupied_head.0, index);
             Ok(())
         } else {
             Err(item)
@@ -227,12 +233,12 @@ impl<T> LockFreeStack<T> {
 
     /// Pop an item from the stack.
     pub fn pop(&self) -> Option<T> {
-        if let Some(index) = self.pop_list(&self.occupied_head) {
-            self.len.fetch_sub(1, Ordering::Release);
+        if let Some(index) = self.pop_list(&self.occupied_head.0) {
+            self.len.0.fetch_sub(1, Ordering::Release);
             // SAFETY: `index` was exclusively acquired from the occupied list;
             // the slot was initialized by the `push` that published it there.
             let item = unsafe { (*self.nodes[index as usize].data.get()).assume_init_read() };
-            self.push_list(&self.free_head, index);
+            self.push_list(&self.free_head.0, index);
             Some(item)
         } else {
             None
@@ -241,7 +247,7 @@ impl<T> LockFreeStack<T> {
 
     /// Get the current length of the stack.
     pub fn len(&self) -> usize {
-        self.len.load(Ordering::Acquire)
+        self.len.0.load(Ordering::Acquire)
     }
 
     /// Check if the stack is empty.

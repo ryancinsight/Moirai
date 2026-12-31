@@ -1,9 +1,52 @@
 //! Wake protocol of [`AsyncTask`]: re-enqueue a pending task exactly once.
 
 use crate::executor::task::AsyncTask;
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::task::Wake;
+use std::task::{RawWaker, RawWakerVTable, Wake, Waker};
+
+const TASK_WAKER_VTABLE: RawWakerVTable =
+    RawWakerVTable::new(task_clone, task_wake, task_wake_by_ref, task_drop);
+
+/// Returns a borrowed [`Waker`] referencing `task` without incrementing or
+/// decrementing the `Arc` reference count on the hot poll path.
+///
+/// Uses the same unified [`TASK_WAKER_VTABLE`] as cloned wakers, so
+/// `stashed_waker.will_wake(context.waker())` is always `true`.
+#[inline]
+pub(super) fn borrowed_waker(task: &Arc<AsyncTask>) -> ManuallyDrop<Waker> {
+    let data = Arc::as_ptr(task).cast::<()>();
+    // SAFETY: `task` outlives the returned `ManuallyDrop<Waker>` (so
+    // `task_drop` never runs for the borrow), and `task_clone` increments the
+    // strong count before returning an owning `RawWaker` with the same vtable.
+    ManuallyDrop::new(unsafe { Waker::from_raw(RawWaker::new(data, &TASK_WAKER_VTABLE)) })
+}
+
+unsafe fn task_clone(data: *const ()) -> RawWaker {
+    // SAFETY: `data` was created from `Arc::as_ptr(&task)` for a live `AsyncTask`.
+    unsafe { Arc::increment_strong_count(data.cast::<AsyncTask>()) };
+    RawWaker::new(data, &TASK_WAKER_VTABLE)
+}
+
+unsafe fn task_wake(data: *const ()) {
+    // SAFETY: `wake` takes ownership of one strong reference created by
+    // `task_clone`.
+    let task = unsafe { Arc::from_raw(data.cast::<AsyncTask>()) };
+    task.wake_by_ref();
+}
+
+unsafe fn task_wake_by_ref(data: *const ()) {
+    // SAFETY: `data` points to a live `AsyncTask` for the duration of the call;
+    // wrapping in `ManuallyDrop` preserves the caller's ownership.
+    let task = ManuallyDrop::new(unsafe { Arc::from_raw(data.cast::<AsyncTask>()) });
+    task.wake_by_ref();
+}
+
+unsafe fn task_drop(data: *const ()) {
+    // SAFETY: `drop` releases one strong reference created by `task_clone`.
+    unsafe { drop(Arc::from_raw(data.cast::<AsyncTask>())) };
+}
 
 impl Wake for AsyncTask {
     fn wake(self: Arc<Self>) {
@@ -27,11 +70,10 @@ impl Wake for AsyncTask {
         if !self.is_queued.swap(true, Ordering::AcqRel) {
             // The executor may be gone (a reactor or timer thread woke a task
             // after its executor dropped); nothing will poll it then.
-            if let Some(run_queue) = self.run_queue.upgrade() {
-                run_queue.enqueue(Arc::clone(self));
-                if let Some(reactor) = self.reactor.upgrade() {
-                    let _ = reactor.wake();
-                }
+            if let Some(shared) = self.shared.upgrade() {
+                shared.run_queue.enqueue(Arc::clone(self));
+                std::sync::atomic::fence(Ordering::SeqCst);
+                shared.wake_reactor_if_parked();
             }
         }
     }

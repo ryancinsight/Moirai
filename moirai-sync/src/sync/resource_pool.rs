@@ -1,3 +1,4 @@
+use moirai_utils::CacheAligned;
 use std::collections::{VecDeque, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -76,17 +77,33 @@ struct Shard<T> {
     // every size above 2^62 so the fixed layout covers the full u64 range.
     // SpinLock is cache-line aligned, preventing false sharing.
     bins: [SpinLock<VecDeque<Retained<T>>>; BIN_COUNT],
-    retained_bytes: AtomicU64,
-    retained_count: AtomicUsize,
+    /// Bit `b` is set while `bins[b]` holds at least one item, allowing
+    /// `take_at_least` to skip empty bins in O(1) via `trailing_zeros()`.
+    occupied_bins: CacheAligned<AtomicU64>,
+    retained_bytes: CacheAligned<AtomicU64>,
+    retained_count: CacheAligned<AtomicUsize>,
 }
 
 impl<T> Shard<T> {
     fn new() -> Self {
         Self {
             bins: std::array::from_fn(|_| SpinLock::new(VecDeque::new())),
-            retained_bytes: AtomicU64::new(0),
-            retained_count: AtomicUsize::new(0),
+            occupied_bins: CacheAligned::new(AtomicU64::new(0)),
+            retained_bytes: CacheAligned::new(AtomicU64::new(0)),
+            retained_count: CacheAligned::new(AtomicUsize::new(0)),
         }
+    }
+
+    #[inline]
+    fn mark_bin_non_empty(&self, bin_idx: usize) {
+        self.occupied_bins
+            .fetch_or(1u64 << bin_idx, Ordering::Release);
+    }
+
+    #[inline]
+    fn mark_bin_empty(&self, bin_idx: usize) {
+        self.occupied_bins
+            .fetch_and(!(1u64 << bin_idx), Ordering::Release);
     }
 
     fn try_reserve(&self, size: u64, max_buffers: usize, max_bytes: u64) -> bool {
@@ -258,22 +275,37 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
         if local_shard.retained_count.load(Ordering::Acquire) > 0
             && local_shard.retained_bytes.load(Ordering::Acquire) >= size
         {
-            // 1. Search the start_bin for a buffer >= size (since start_bin contains elements of varying sizes)
-            {
+            let occupied = local_shard.occupied_bins.load(Ordering::Acquire);
+            if (occupied & (1u64 << start_bin)) != 0 {
                 let mut guard = local_shard.bins[start_bin].lock();
                 if let Some(pos) = guard.iter().rposition(|retained| retained.size >= size) {
                     let retained = guard
                         .remove(pos)
                         .expect("invariant: position came from the same guarded bin");
+                    if guard.is_empty() {
+                        local_shard.mark_bin_empty(start_bin);
+                    }
+                    drop(guard);
                     local_shard.release(retained.size);
                     return Some(retained.item);
                 }
             }
 
-            // 2. Search larger bins (all elements in larger bins are guaranteed to be >= size)
-            for b in (start_bin + 1)..BIN_COUNT {
+            // 2. Search only occupied larger bins (all elements are >= size)
+            let mut larger_mask = if start_bin + 1 < BIN_COUNT {
+                occupied & !((1u64 << (start_bin + 1)) - 1)
+            } else {
+                0
+            };
+            while larger_mask != 0 {
+                let b = larger_mask.trailing_zeros() as usize;
+                larger_mask &= larger_mask - 1;
                 let mut guard = local_shard.bins[b].lock();
                 if let Some(retained) = guard.pop_back() {
+                    if guard.is_empty() {
+                        local_shard.mark_bin_empty(b);
+                    }
+                    drop(guard);
                     local_shard.release(retained.size);
                     return Some(retained.item);
                 }
@@ -293,22 +325,39 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
                 continue;
             }
 
+            let occupied = other_shard.occupied_bins.load(Ordering::Acquire);
             // 1. Search start_bin of other shard
-            if let Some(mut guard) = other_shard.bins[start_bin].try_lock()
+            if (occupied & (1u64 << start_bin)) != 0
+                && let Some(mut guard) = other_shard.bins[start_bin].try_lock()
                 && let Some(pos) = guard.iter().rposition(|retained| retained.size >= size)
             {
                 let retained = guard
                     .remove(pos)
                     .expect("invariant: position came from the same guarded bin");
+                if guard.is_empty() {
+                    other_shard.mark_bin_empty(start_bin);
+                }
+                drop(guard);
                 other_shard.release(retained.size);
                 return Some(retained.item);
             }
 
-            // 2. Search larger bins of other shard
-            for b in (start_bin + 1)..BIN_COUNT {
+            // 2. Search only occupied larger bins of other shard
+            let mut larger_mask = if start_bin + 1 < BIN_COUNT {
+                occupied & !((1u64 << (start_bin + 1)) - 1)
+            } else {
+                0
+            };
+            while larger_mask != 0 {
+                let b = larger_mask.trailing_zeros() as usize;
+                larger_mask &= larger_mask - 1;
                 if let Some(mut guard) = other_shard.bins[b].try_lock()
                     && let Some(retained) = guard.pop_back()
                 {
+                    if guard.is_empty() {
+                        other_shard.mark_bin_empty(b);
+                    }
+                    drop(guard);
                     other_shard.release(retained.size);
                     return Some(retained.item);
                 }
@@ -350,7 +399,11 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
                 #[cfg(test)]
                 self.test_hook.pause_after_reservation(local_idx, bin_idx);
 
+                let was_empty = target_guard.is_empty();
                 target_guard.push_back(Retained { item, size });
+                if was_empty {
+                    local_shard.mark_bin_non_empty(bin_idx);
+                }
                 drop(target_guard);
                 return;
             }
@@ -368,8 +421,16 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
             for b in 0..BIN_COUNT {
                 if b == bin_idx {
                     removed = target_guard.pop_front();
-                } else if let Some(mut guard) = local_shard.bins[b].try_lock() {
+                    if removed.is_some() && target_guard.is_empty() {
+                        local_shard.mark_bin_empty(b);
+                    }
+                } else if (local_shard.occupied_bins.load(Ordering::Acquire) & (1u64 << b)) != 0
+                    && let Some(mut guard) = local_shard.bins[b].try_lock()
+                {
                     removed = guard.pop_front();
+                    if removed.is_some() && guard.is_empty() {
+                        local_shard.mark_bin_empty(b);
+                    }
                 }
                 if removed.is_some() {
                     break;
@@ -412,6 +473,7 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
             for (bin_idx, guard) in guards.iter_mut().flatten().enumerate() {
                 drained[bin_idx] = Some(std::mem::take(&mut **guard));
             }
+            shard.occupied_bins.store(0, Ordering::Release);
             shard.retained_bytes.store(0, Ordering::Release);
             shard.retained_count.store(0, Ordering::Release);
 

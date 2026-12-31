@@ -47,8 +47,13 @@ where
     }
 
     pub(super) fn pop(&self) -> Option<T> {
+        let b_cur = self.bottom.load(Ordering::Relaxed);
+        let t_cur = self.top.load(Ordering::Acquire);
+        if b_cur.wrapping_sub(t_cur) <= 0 {
+            return None;
+        }
         let _guard = self.reclaim.enter();
-        let b = self.bottom.load(Ordering::Relaxed).wrapping_sub(1);
+        let b = b_cur.wrapping_sub(1);
         let array_ptr = self.array.load(Ordering::Relaxed);
         // SAFETY: non-null after construction and guard-protected against a
         // concurrent `resize` free; `pop` is owner-only.

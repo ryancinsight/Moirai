@@ -101,21 +101,26 @@ pub struct ThreadScheduler<
     pub(super) inner: Arc<SchedulerInner<BLOCKING_QUEUE_CAPACITY>>,
 }
 
+#[cfg(feature = "scheduler-diagnostics")]
 pub(super) mod contended_wake {
     pub trait Sealed {}
 }
 
+#[cfg(feature = "scheduler-diagnostics")]
 pub(super) trait ContendedWakePolicy:
     contended_wake::Sealed + Send + Sync + 'static
 {
     const WAKE_LIMIT: usize;
 }
 
+#[cfg(feature = "scheduler-diagnostics")]
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct BoundedContendedWake;
 
+#[cfg(feature = "scheduler-diagnostics")]
 impl contended_wake::Sealed for BoundedContendedWake {}
 
+#[cfg(feature = "scheduler-diagnostics")]
 impl ContendedWakePolicy for BoundedContendedWake {
     const WAKE_LIMIT: usize = 2;
 }
@@ -193,6 +198,99 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize> Clone
     }
 }
 
+/// Inline-first buffer for scoped jobs pending flush.
+///
+/// Fork/join shapes (`join`, `drive_split`) spawn exactly one job per scope,
+/// so storing the single job inline eliminates a heap allocation on every
+/// recursive split level.
+pub(super) enum PendingJobs {
+    Empty,
+    One(ScheduledJob),
+    Many(Vec<ScheduledJob>),
+}
+
+impl PendingJobs {
+    #[inline]
+    pub(super) const fn new() -> Self {
+        Self::Empty
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::One(_) => false,
+            Self::Many(jobs) => jobs.is_empty(),
+        }
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::One(_) => 1,
+            Self::Many(jobs) => jobs.len(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        match self {
+            Self::Empty | Self::One(_) => 0,
+            Self::Many(jobs) => jobs.capacity(),
+        }
+    }
+
+    pub(super) fn try_reserve_exact(
+        &mut self,
+        additional: usize,
+    ) -> Result<(), std::collections::TryReserveError> {
+        if additional == 0 {
+            return Ok(());
+        }
+        match self {
+            Self::Empty => {
+                let mut jobs = Vec::new();
+                jobs.try_reserve_exact(additional)?;
+                *self = Self::Many(jobs);
+                Ok(())
+            }
+            Self::One(_) => {
+                let needed = additional.saturating_add(1);
+                let mut jobs = Vec::new();
+                jobs.try_reserve_exact(needed)?;
+                if let Self::One(existing) = std::mem::replace(self, Self::Empty) {
+                    jobs.push(existing);
+                }
+                *self = Self::Many(jobs);
+                Ok(())
+            }
+            Self::Many(jobs) => jobs.try_reserve_exact(additional),
+        }
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, job: ScheduledJob) {
+        match self {
+            Self::Empty => *self = Self::One(job),
+            Self::One(_) => {
+                let Self::One(first) = std::mem::replace(self, Self::Empty) else {
+                    unreachable!()
+                };
+                *self = Self::Many(vec![first, job]);
+            }
+            Self::Many(jobs) => jobs.push(job),
+        }
+    }
+
+    #[inline]
+    pub(super) fn take_all(&mut self) -> Self {
+        std::mem::replace(self, Self::Empty)
+    }
+}
+
 /// Borrowing scope for scheduler jobs that must complete before the scope exits.
 pub struct SchedulerScope<
     'scope,
@@ -205,7 +303,7 @@ pub struct SchedulerScope<
     pub(super) priority: Priority,
     pub(super) lifo_polls: std::cell::Cell<u8>,
     pub(super) locality_hint: Option<usize>,
-    pub(super) jobs: RefCell<Vec<ScheduledJob>>,
+    pub(super) jobs: RefCell<PendingJobs>,
     /// Pins `'scope` invariant. A covariant scope could be shrunk inside the body,
     /// letting `spawn` accept a borrow of a body-local that a buffered job
     /// would use after the body returned and dropped it.
@@ -226,6 +324,8 @@ pub(super) struct SchedulerInner<const BLOCKING_QUEUE_CAPACITY: usize> {
     pub(super) active_workers: CacheAligned<AtomicUsize>,
     pub(super) blocking_pending_tasks: CacheAligned<AtomicUsize>,
     pub(super) blocking_active_workers: CacheAligned<AtomicUsize>,
+    /// Fallback completion counters for non-worker/blocking executions that do
+    /// not map to a compute `worker_id`.
     pub(super) completed_tasks: CacheAligned<AtomicU64>,
     pub(super) failed_tasks: CacheAligned<AtomicU64>,
     pub(super) admission_caller_runs: CacheAligned<AtomicU64>,
@@ -430,6 +530,11 @@ pub(super) struct WorkerState {
     /// Outcome of the worker's processor binding, published once by the worker
     /// under `WorkerPlacement::Pinned` and never set for an unbound worker.
     pub(super) placement: OnceLock<Result<(), PlacementFailure>>,
+    /// Per-worker completion counters, summed on quiescent checks and metrics
+    /// snapshots to eliminate the single shared cache line hammered by every
+    /// finishing job across all workers.
+    pub(super) completed_tasks: CacheAligned<AtomicU64>,
+    pub(super) failed_tasks: CacheAligned<AtomicU64>,
 }
 
 impl WorkerState {
@@ -440,6 +545,21 @@ impl WorkerState {
             lifo_slot: LifoSlot::new(),
             thread: OnceLock::new(),
             placement: OnceLock::new(),
+            completed_tasks: CacheAligned::new(AtomicU64::new(0)),
+            failed_tasks: CacheAligned::new(AtomicU64::new(0)),
         }
+    }
+}
+
+impl<const BLOCKING_QUEUE_CAPACITY: usize> SchedulerInner<BLOCKING_QUEUE_CAPACITY> {
+    #[inline]
+    pub(super) fn completion_totals(&self, order: Ordering) -> (u64, u64) {
+        let mut completed = self.completed_tasks.load(order);
+        let mut failed = self.failed_tasks.load(order);
+        for worker in self.workers.iter() {
+            completed = completed.wrapping_add(worker.completed_tasks.load(order));
+            failed = failed.wrapping_add(worker.failed_tasks.load(order));
+        }
+        (completed, failed)
     }
 }

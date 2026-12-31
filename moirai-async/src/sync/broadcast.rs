@@ -98,16 +98,8 @@ impl<T: Clone> BroadcastSender<T> {
             // the capacity contract. Woken only after the lock is released —
             // see `drain_wakers`.
             let receiver_count = state.subscribers.len();
-            let wakers = state.subscribers.drain_wakers();
-
-            // `min` over the cursors, copied out before the mutation below so
-            // the immutable borrow of the registry ends here.
-            let min_position = state
-                .subscribers
-                .cursors()
-                .copied()
-                .min()
-                .unwrap_or(sequence);
+            let (wakers, min_position) = state.subscribers.drain_wakers_and_min_cursor();
+            let min_position = min_position.unwrap_or(sequence);
             while state.messages.len() > state.capacity
                 || state
                     .messages

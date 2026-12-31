@@ -74,13 +74,12 @@
 //! touch of the future happens under `future_lock`, and every poll is gated by a
 //! `completed` check taken in the same critical section.
 
-use moirai_pal::reactor::IoReactor;
-use moirai_utils::queue::LockFreeQueue;
+use crate::executor::core::ExecutorShared;
 use std::future::Future;
 use std::pin::Pin;
 use std::ptr::NonNull;
+use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
 pub(super) struct AsyncTask {
@@ -88,12 +87,9 @@ pub(super) struct AsyncTask {
     /// `UnsafeCell`); mutation is serialized by `future_lock`.
     pub(super) future: std::cell::UnsafeCell<ErasedTaskFuture>,
     pub(super) future_lock: std::sync::Mutex<()>,
-    /// The owning executor's run queue, weak so a queued task does not keep
-    /// the queue that holds it alive (see the module docs on wakers).
-    pub(super) run_queue: Weak<LockFreeQueue<Arc<AsyncTask>>>,
-    /// The owning executor's reactor, woken after a re-enqueue; weak for the
-    /// same reason as `run_queue`.
-    pub(super) reactor: Weak<IoReactor>,
+    /// The owning executor's consolidated shared state (run queue, reactor,
+    /// and park flag); weak so a queued task does not keep the executor alive.
+    pub(super) shared: Weak<ExecutorShared>,
     pub(super) is_queued: AtomicBool,
     /// Set once the future returns `Poll::Ready`. Polling a completed
     /// `async` block again panics ("resumed after completion"), so every

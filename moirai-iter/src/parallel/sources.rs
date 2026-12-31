@@ -206,32 +206,211 @@ impl<T: Send + Sync + 'static> ParallelIterator for VecParIter<T> {
         C: Consumer<Self::Item, Result = R> + Send + Sync,
         R: Send,
     {
-        // At or below the dispatch threshold a shard is consumed in one
-        // sequential pass. The superseded shape kept splitting to
-        // single-element shards, which bought no parallelism below the
-        // threshold — the scheduler is only engaged above it — and cost one
-        // consumer split and one combine per element.
         if self.data.len() <= PARALLEL_DRIVE_THRESHOLD {
             return consumer.consume(self);
         }
 
-        // Owned elements have no safe zero-copy split: handing a shard its own
-        // range of a `Vec<T>` without moving the elements needs either raw
-        // pointer reads or an `Option` slot per element, and `Option<T>` is only
-        // niche-packed when `T` has a spare value — for a plain scalar it
-        // doubles the buffer and adds a write per element read back out, which
-        // measured worse than the copy it replaced. Splitting therefore still
-        // copies, but only down to the threshold, so copy traffic is
-        // proportional to `log(len / threshold)` levels rather than `log(len)`.
-        let (left_data, right_data) = split_vec_halves(self.data);
-        let (left_consumer, right_consumer) = consumer.split_at(left_data.len());
+        // Zero-copy owned split: transfer the backing buffer to a root guard
+        // that only deallocates raw storage after every shard has completed or
+        // dropped. Each shard owns a strictly disjoint initialized range and
+        // moves/drops its elements directly with zero intermediate Vec copies.
+        let mut data = std::mem::ManuallyDrop::new(self.data);
+        let len = data.len();
+        let cap = data.capacity();
+        let base = data.as_mut_ptr();
+        let _guard = OwnedVecBufferGuard { base, cap };
+        let shard = OwnedSliceShard {
+            ptr: base,
+            len,
+            _marker: std::marker::PhantomData,
+        };
+        shard.drive(consumer)
+    }
+}
 
-        drive_split(
-            VecParIter::new(left_data),
-            VecParIter::new(right_data),
-            left_consumer,
-            right_consumer,
+/// Frees the backing storage of a split `Vec<T>` without dropping elements
+/// (each disjoint [`OwnedSliceShard`] owns and drops its own element range).
+struct OwnedVecBufferGuard<T> {
+    base: *mut T,
+    cap: usize,
+}
+
+impl<T> Drop for OwnedVecBufferGuard<T> {
+    fn drop(&mut self) {
+        // SAFETY: `base` and `cap` came from a `ManuallyDrop<Vec<T>>`, every
+        // child `OwnedSliceShard` has finished or dropped before this root
+        // guard drops, and length 0 releases only the allocation (no element
+        // double-drop).
+        unsafe {
+            drop(Vec::from_raw_parts(self.base, 0, self.cap));
+        }
+    }
+}
+
+/// Disjoint initialized slice range moved out of a root `Vec<T>`.
+struct OwnedSliceShard<T> {
+    ptr: *mut T,
+    len: usize,
+    _marker: std::marker::PhantomData<T>,
+}
+
+// SAFETY: Every `OwnedSliceShard` exclusively owns a disjoint range of elements
+// inside the root `Vec<T>` allocation, which outlives all shards via
+// `OwnedVecBufferGuard`. Sending a shard therefore transfers ownership of `T`s
+// just like sending a `Vec<T>`.
+unsafe impl<T: Send> Send for OwnedSliceShard<T> {}
+// SAFETY: `OwnedSliceShard` only exposes owned consumption via `self` or
+// disjoint splitting via `self`, never shared `&T` access across threads.
+unsafe impl<T: Sync> Sync for OwnedSliceShard<T> {}
+
+impl<T> OwnedSliceShard<T> {
+    #[inline]
+    fn split_at(self, mid: usize) -> (Self, Self) {
+        debug_assert!(mid <= self.len);
+        let ptr = self.ptr;
+        let len = self.len;
+        std::mem::forget(self);
+        // SAFETY: `mid <= len` keeps `right_ptr` inside or one-past the same
+        // allocation (and ZSTs stay on the dangling/base pointer without offset).
+        let right_ptr = if std::mem::size_of::<T>() == 0 {
+            ptr
+        } else {
+            unsafe { ptr.add(mid) }
+        };
+        (
+            Self {
+                ptr,
+                len: mid,
+                _marker: std::marker::PhantomData,
+            },
+            Self {
+                ptr: right_ptr,
+                len: len - mid,
+                _marker: std::marker::PhantomData,
+            },
         )
+    }
+
+    #[inline]
+    fn into_vec(self) -> Vec<T> {
+        let mut out = Vec::with_capacity(self.len);
+        if self.len > 0 {
+            if std::mem::size_of::<T>() == 0 {
+                for _ in 0..self.len {
+                    // SAFETY: ZST element read from valid aligned pointer.
+                    out.push(unsafe { std::ptr::read(self.ptr) });
+                }
+            } else {
+                // SAFETY: `self.ptr` owns `self.len` initialized elements, and
+                // `out` has capacity for `self.len`. Forgetting `self` below
+                // transfers ownership cleanly into `out`.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(self.ptr, out.as_mut_ptr(), self.len);
+                    out.set_len(self.len);
+                }
+            }
+        }
+        std::mem::forget(self);
+        out
+    }
+}
+
+impl<T> Drop for OwnedSliceShard<T> {
+    fn drop(&mut self) {
+        if self.len > 0 {
+            // SAFETY: `self` exclusively owns `[ptr, ptr + len)` of initialized `T`s.
+            unsafe {
+                let slice = std::ptr::slice_from_raw_parts_mut(self.ptr, self.len);
+                std::ptr::drop_in_place(slice);
+            }
+        }
+    }
+}
+
+struct OwnedSliceShardIter<T> {
+    shard: OwnedSliceShard<T>,
+    index: usize,
+}
+
+impl<T> Iterator for OwnedSliceShardIter<T> {
+    type Item = T;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.index >= self.shard.len {
+            return None;
+        }
+        let offset = self.index;
+        self.index += 1;
+        // SAFETY: `offset < self.shard.len`; `Drop` skips already-read elements.
+        let item = if std::mem::size_of::<T>() == 0 {
+            unsafe { std::ptr::read(self.shard.ptr) }
+        } else {
+            unsafe { std::ptr::read(self.shard.ptr.add(offset)) }
+        };
+        Some(item)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let rem = self.shard.len - self.index;
+        (rem, Some(rem))
+    }
+}
+
+impl<T> ExactSizeIterator for OwnedSliceShardIter<T> {}
+
+impl<T> Drop for OwnedSliceShardIter<T> {
+    fn drop(&mut self) {
+        let remaining = self.shard.len - self.index;
+        if remaining > 0 {
+            // SAFETY: elements in `[index, len)` have not yet been moved out.
+            unsafe {
+                let start = if std::mem::size_of::<T>() == 0 {
+                    self.shard.ptr
+                } else {
+                    self.shard.ptr.add(self.index)
+                };
+                std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(start, remaining));
+            }
+        }
+        self.shard.len = 0;
+    }
+}
+
+impl<T: Send + Sync + 'static> ParallelIterator for OwnedSliceShard<T> {
+    type Item = T;
+
+    fn seq_items(self) -> Vec<Self::Item> {
+        self.into_vec()
+    }
+
+    fn seq_iter(self) -> impl Iterator<Item = Self::Item> {
+        OwnedSliceShardIter {
+            shard: self,
+            index: 0,
+        }
+    }
+
+    fn seq_try_fold<Acc, B, FoldFn>(self, init: Acc, fold_fn: FoldFn) -> ControlFlow<B, Acc>
+    where
+        FoldFn: FnMut(Acc, Self::Item) -> ControlFlow<B, Acc>,
+    {
+        self.seq_iter().try_fold(init, fold_fn)
+    }
+
+    fn drive<C, R>(self, consumer: C) -> R
+    where
+        C: Consumer<Self::Item, Result = R> + Send + Sync,
+        R: Send,
+    {
+        if self.len <= PARALLEL_DRIVE_THRESHOLD {
+            return consumer.consume(self);
+        }
+        let mid = self.len / 2;
+        let (left_shard, right_shard) = self.split_at(mid);
+        let (left_consumer, right_consumer) = consumer.split_at(mid);
+        drive_split(left_shard, right_shard, left_consumer, right_consumer)
     }
 }
 
@@ -424,6 +603,6 @@ impl<T: Send + Sync> ParallelExtend<T> for Vec<T> {
     {
         // Drive through CollectConsumer rather than calling collect::<Vec<_>>(), which
         // would call par_extend again and create infinite mutual recursion.
-        self.extend(par_iter.drive(CollectConsumer::new()));
+        par_iter.drive(CollectConsumer::new()).extend_into(self);
     }
 }
