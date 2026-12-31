@@ -33,6 +33,14 @@ impl<T> AsyncResultSlot<T> {
         self.cell.complete(result);
     }
 
+    pub(super) fn abort(&self) {
+        self.cell.close();
+    }
+
+    pub(super) fn is_aborted(&self) -> bool {
+        self.cell.is_closed()
+    }
+
     pub(super) fn try_take_ready(&self) -> Option<T> {
         self.cell.try_take_ready()
     }

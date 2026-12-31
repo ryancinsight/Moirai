@@ -3,8 +3,9 @@ use super::{
     ParallelIterator,
 };
 use moirai_executor::{SyncTask, global};
+use std::cell::UnsafeCell;
 use std::ops::ControlFlow;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 mod borrowed;
 mod range;
@@ -23,10 +24,9 @@ pub(super) const PARALLEL_DRIVE_THRESHOLD: usize = 1024;
 /// scheduler lane and `right` on the caller, and combine their results in
 /// logical order.
 ///
-/// Only the claim-once branch state and the combine are generic over the
-/// pipeline. The scope, the lane hand-off, the lock that lets the shutdown
-/// fallback reclaim the left branch, and the fallback itself live in
-/// [`join_branches`], which is generated once for every iterator and consumer.
+/// [`join_branches`] is generic over both branch types and uses a
+/// zero-allocation [`ClaimOnceBranch`] so the left branch runs at most once
+/// across the worker lane and any shutdown fallback with static dispatch.
 fn drive_split<I, C, R>(left: I, right: I, left_consumer: C, right_consumer: C) -> R
 where
     I: ParallelIterator,
@@ -94,31 +94,52 @@ fn branch_never_ran() -> ! {
     panic!("invariant: parallel iterator split branch must complete")
 }
 
+/// Zero-allocation single-claim wrapper around the left split branch.
+///
+/// Avoids a heap-allocated `std::sync::Mutex` (such as Darwin's lazy
+/// `pthread_mutex_t` box) at every recursive split level while still
+/// guaranteeing the left branch executes at most once across the worker lane
+/// and the shutdown fallback.
+struct ClaimOnceBranch<'a, L> {
+    claimed: AtomicBool,
+    branch: UnsafeCell<&'a mut L>,
+}
+
+// SAFETY: `branch` is dereferenced at most once across all threads, gated by
+// the unique `false -> true` atomic swap on `claimed`. `L: Send` guarantees
+// transferring `&mut L` to the worker lane is sound.
+unsafe impl<L: Send> Sync for ClaimOnceBranch<'_, L> {}
+
+impl<L: RunBranch> ClaimOnceBranch<'_, L> {
+    #[inline]
+    fn run_once(&self) {
+        if !self.claimed.swap(true, Ordering::AcqRel) {
+            // SAFETY: this thread won the unique `false -> true` transition on
+            // `claimed`, so no other thread ever accesses `self.branch`.
+            unsafe { (*self.branch.get()).run() };
+        }
+    }
+}
+
 /// Run `left` on a scheduler lane and `right` on the caller, then wait for both.
 ///
-/// Non-generic, so the scope, flush and shutdown fallback exist once for every
-/// iterator and consumer pair. Each branch claims its input once, so a second
-/// run after it already ran is a no-op.
+/// Generic over both branch types so branch execution dispatches statically
+/// with zero trait-object indirection and zero per-split heap mutex allocation.
 ///
 /// # Panics
 ///
 /// Panics if either branch panicked, or the scope failed for any reason other
 /// than shutdown or exhausted admission.
-fn join_branches(left: &mut dyn RunBranch, right: &mut dyn RunBranch) {
-    // The left branch is reachable from the scheduler lane and, after a
-    // refused scope, from the caller, so it sits behind one lock. The lane and
-    // the fallback never overlap: the fallback runs only after the scope
-    // returned, and the scope waits for every job it admitted.
-    let left = Mutex::new(left);
-    let run_left = || {
-        left.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .run();
+#[inline]
+fn join_branches<L: RunBranch, R: RunBranch>(left: &mut L, right: &mut R) {
+    let left_branch = ClaimOnceBranch {
+        claimed: AtomicBool::new(false),
+        branch: UnsafeCell::new(left),
     };
-    let run_left = &run_left;
+    let left_ref = &left_branch;
 
     let scope_result = global().scope::<SyncTask, _>(|scope| {
-        scope.spawn(move |_| run_left())?;
+        scope.spawn(move |_| left_ref.run_once())?;
         // Flush before consuming the caller branch so the two branches overlap
         // whenever scheduler admission succeeds. A refused job is run inline
         // by the scope, preserving the every-job-runs contract under pressure.
@@ -135,7 +156,7 @@ fn join_branches(left: &mut dyn RunBranch, right: &mut dyn RunBranch) {
         match error {
             moirai_core::ExecutorError::ShuttingDown
             | moirai_core::ExecutorError::ResourceExhausted(_) => {
-                run_left();
+                left_branch.run_once();
                 right.run();
             }
             error => panic!("moirai global executor: parallel iterator drive: {error}"),
@@ -425,5 +446,68 @@ impl<T: Send + Sync> ParallelExtend<T> for Vec<T> {
         // Drive through CollectConsumer rather than calling collect::<Vec<_>>(), which
         // would call par_extend again and create infinite mutual recursion.
         self.extend(par_iter.drive(CollectConsumer::new()));
+    }
+}
+
+#[cfg(test)]
+mod claim_once_tests {
+    use super::{ClaimOnceBranch, RunBranch};
+    use std::cell::UnsafeCell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct CountingBranch {
+        runs: usize,
+        panic_on_run: bool,
+    }
+
+    impl RunBranch for CountingBranch {
+        fn run(&mut self) {
+            self.runs += 1;
+            assert!(!self.panic_on_run, "branch panic");
+        }
+    }
+
+    #[test]
+    fn claim_once_branch_runs_at_most_once_across_threads() {
+        let mut branch = CountingBranch {
+            runs: 0,
+            panic_on_run: false,
+        };
+        let claim = ClaimOnceBranch {
+            claimed: AtomicBool::new(false),
+            branch: UnsafeCell::new(&mut branch),
+        };
+        let started = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let claim_ref = &claim;
+            let started_ref = &started;
+            scope.spawn(move || {
+                started_ref.fetch_add(1, Ordering::AcqRel);
+                claim_ref.run_once();
+            });
+            while started.load(Ordering::Acquire) == 0 {
+                std::thread::yield_now();
+            }
+            claim.run_once();
+        });
+        assert_eq!(branch.runs, 1);
+    }
+
+    #[test]
+    fn claim_once_branch_does_not_rerun_after_panic() {
+        let mut branch = CountingBranch {
+            runs: 0,
+            panic_on_run: true,
+        };
+        let claim = ClaimOnceBranch {
+            claimed: AtomicBool::new(false),
+            branch: UnsafeCell::new(&mut branch),
+        };
+        let first = catch_unwind(AssertUnwindSafe(|| claim.run_once()));
+        assert!(first.is_err());
+        // Subsequent shutdown-fallback claim must observe `claimed == true` and skip.
+        claim.run_once();
+        assert_eq!(branch.runs, 1);
     }
 }

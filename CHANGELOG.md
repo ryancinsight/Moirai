@@ -7,16 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Monomorphized `PartitionPolicy` plan drivers (`{try_,}par_partition_{for_each,map,read_for_each,read_map}_with_plan`) in `melinoe_ext`, single-shard fast paths, `ParChunks::get_unchecked_chunk_with_start`, and `melinoe::GuardedCell` on `Lane::Caller.tasks`.
+- Single-stream duplex RPC, `BoundRemoteTaskServer` / `BoundBoundedRemoteTaskServer`, persistent `RemoteTaskSession`, `serve_session` / `serve_sessions`, `SessionWakeHandle`, and `ReverseRemoteTaskChannel` in `moirai-transport`.
+- Native Windows workspace CI gate (`windows-gate`) and expanded Loom interleaving models (`loom_lock_free_stack`, `loom_unified_channel`, `loom_resource_pool`, `loom_multi_worker_wake`).
+
 ### Changed
 
 - In `moirai_gpu::TilePlanInput`, wrap the per-tile demand in `TileBytes::new`
   and the per-core capacity in `SramCapacityBytes::new`. Use
   `SramCapacityBytes::UNKNOWN` for missing readings. Both types are
   re-exported from `mnemosyne-memory-core` 0.9.
-- This workspace now uses `mnemosyne-memory` 0.17 and `aequitas` 0.14.4.
+- This workspace now uses `mnemosyne-memory` 0.17.1, `melinoe` 0.11.0, and `aequitas` 0.14.4.
   Callers exchanging `Frequency` or `Information` with this revision should
   use the same Aequitas line. Published Moirai 0.14.0 core and async packages
   use Aequitas 0.12.
+- Migrated `SchedulerScope.jobs` to `melinoe::GuardedCell` (preserving single-job
+  flush buffer reuse) and migrated `indexed_region_depth`, `round_robin_ticket`,
+  `steal_rng`, and `async_inline_poll_depth` to const-initialized
+  `melinoe::thread_cached!` (`0.11.0`).
+- Lazily allocate the kqueue `EVENT_BUFFER` under `melinoe::GuardedCell` instead
+  of zero-filling 32 KiB on first poll.
+
+### Fixed
+
+- Single-allocation lock-free `TaskStorage<F, T>` + `wake_owned_raw`, `ResultCell::close` + `AbortSlotGuard`, `block_on` `reactor.with_active` + `RunningGuard`, `mpsc::Receiver::drop` reclamation, lock-free `broadcast`/`watch` waker teardown, `UnifiedChannel` MPMC `overflow_gate` + `close_and_drain`, `IpcTransport::close` orphan fix, `ShardedResourcePool` eviction quota fix, `steal_batch` `len` fix, `WorkerPin` locality refresh & idle `quiescent_maintenance`, Darwin `ipc::tests_ownership` fix, and rustdoc link fixes.
 
 ## moirai-parallel — Unreleased
 

@@ -241,7 +241,7 @@ impl<T: bytemuck::Pod> SharedQueue<T> {
         // the head slot outside the consumer window, and Pod writes need no
         // drop coordination.
         unsafe {
-            if (*self.meta).closed.load(Ordering::Relaxed) {
+            if (*self.meta).closed.load(Ordering::Acquire) {
                 return Err(SendError::Closed(value));
             }
 
@@ -268,14 +268,17 @@ impl<T: bytemuck::Pod> SharedQueue<T> {
         }
     }
 
-    /// Receive a value, or `None` when the queue is empty.
+    /// Receive a value, or `None` when the queue is empty and still open.
     ///
     /// The first call claims the queue's receiver endpoint for this handle; the
-    /// claim is released when the handle drops.
+    /// claim is released when the handle drops. Once [`Self::close`] has been
+    /// called, any buffered items are still drained in FIFO order before
+    /// subsequent calls report [`IpcError::Closed`].
     ///
     /// # Errors
     /// Returns [`IpcError::EndpointInUse`] when another handle already receives
-    /// on this queue.
+    /// on this queue, or [`IpcError::Closed`] when the queue is closed and
+    /// empty.
     pub fn recv(&mut self) -> Result<Option<T>, IpcError> {
         if !self.holds_receiver {
             // SAFETY: as in `send`.
@@ -293,7 +296,17 @@ impl<T: bytemuck::Pod> SharedQueue<T> {
             let head = (*self.meta).head.load(Ordering::Acquire);
 
             if tail == head {
-                return Ok(None);
+                if (*self.meta).closed.load(Ordering::Acquire) {
+                    // Re-check `head` after observing `closed` so an item
+                    // published immediately before the peer called `close()`
+                    // is never lost behind the closed notification.
+                    let latest_head = (*self.meta).head.load(Ordering::Acquire);
+                    if tail == latest_head {
+                        return Err(IpcError::Closed);
+                    }
+                } else {
+                    return Ok(None);
+                }
             }
 
             #[expect(
@@ -307,6 +320,40 @@ impl<T: bytemuck::Pod> SharedQueue<T> {
 
             Ok(Some(value))
         }
+    }
+
+    /// Close the shared queue bidirectionally.
+    ///
+    /// Subsequent [`Self::send`] calls immediately fail with
+    /// [`SendError::Closed`], while [`Self::recv`] drains any already-queued
+    /// items before returning [`IpcError::Closed`].
+    pub fn close(&self) {
+        // SAFETY: `meta` points into `self.memory` for the lifetime of `self`;
+        // `closed` is an atomic flag in the shared header.
+        unsafe {
+            (*self.meta).closed.store(true, Ordering::Release);
+        }
+    }
+
+    /// Return `true` if [`Self::close`] has been called by either endpoint.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        // SAFETY: `meta` points into `self.memory` for the lifetime of `self`.
+        unsafe { (*self.meta).closed.load(Ordering::Acquire) }
+    }
+
+    /// Return `true` if any handle currently holds the sender endpoint.
+    #[must_use]
+    pub fn has_sender(&self) -> bool {
+        // SAFETY: `meta` points into `self.memory` for the lifetime of `self`.
+        unsafe { (*self.meta).sender_claimed.load(Ordering::Acquire) }
+    }
+
+    /// Return `true` if any handle currently holds the receiver endpoint.
+    #[must_use]
+    pub fn has_receiver(&self) -> bool {
+        // SAFETY: `meta` points into `self.memory` for the lifetime of `self`.
+        unsafe { (*self.meta).receiver_claimed.load(Ordering::Acquire) }
     }
 }
 

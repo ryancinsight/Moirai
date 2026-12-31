@@ -121,23 +121,24 @@ impl<T: Send + Sync> ParallelIter<T> {
 /// Fold each `chunk_size` chunk of `data` from its own clone of `identity` on
 /// the global executor, returning one filled slot per chunk in chunk order.
 ///
-/// Generic only over the item type: the caller's fold arrives as one `dyn`
-/// call per chunk, so a new reducer costs its own per-item loop and not
-/// another copy of this fan-out. Each lane clones `identity` itself and finds
-/// its chunk by index, so the only allocation is the result slots.
+/// Generic over `F` so the per-chunk reducer dispatches statically with zero
+/// trait-object indirection. Each lane clones `identity` itself and finds its
+/// chunk by index, so the only allocation is the result slots.
 ///
 /// # Panics
 ///
 /// Panics when `fold_chunk` or `T::clone` panics, or the fan-out reports a
 /// failure after any chunk has executed.
-fn reduce_chunks<T>(
+#[inline]
+fn reduce_chunks<T, F>(
     data: &[T],
     chunk_size: usize,
     identity: &T,
-    fold_chunk: &(dyn Fn(T, &[T]) -> T + Sync),
+    fold_chunk: &F,
 ) -> Vec<Option<T>>
 where
     T: Clone + Send + Sync,
+    F: Fn(T, &[T]) -> T + Sync,
 {
     let num_chunks = data.len().div_ceil(chunk_size);
     let mut results = ChunkSlots::new(num_chunks);
@@ -155,7 +156,7 @@ where
         unsafe { writer.write(idx, chunk_result) };
     };
 
-    crate::base::fan_out_chunks(num_chunks, &reduce_chunk);
+    crate::base::fan_out_chunks(num_chunks, reduce_chunk);
 
     results.into_slots()
 }

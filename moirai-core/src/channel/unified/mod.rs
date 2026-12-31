@@ -23,6 +23,9 @@ pub fn unified_channel<T>(
     channel
         .sender_count
         .store(1, std::sync::atomic::Ordering::Relaxed);
+    channel
+        .receiver_count
+        .store(1, std::sync::atomic::Ordering::Relaxed);
     let channel = Arc::new(channel);
 
     let sender = UnifiedSender {
@@ -45,6 +48,9 @@ pub fn unified_channel_with_config<T>(
     let channel = UnifiedChannel::new(config)?;
     channel
         .sender_count
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    channel
+        .receiver_count
         .store(1, std::sync::atomic::Ordering::Relaxed);
     let channel = Arc::new(channel);
 

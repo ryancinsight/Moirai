@@ -492,3 +492,37 @@ fn replacement_survives_replaced_waiter_drop_panic() {
     assert_eq!(old_wakes.load(Ordering::SeqCst), 0);
     assert_eq!(new_wakes.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn close_wakes_registered_waiter_and_is_idempotent_after_complete() {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let cell = ResultCell::<String, PanicDropWaiter>::new();
+    let waiter = PanicDropWaiter {
+        panic_on_drop: false,
+        panic_drops: Arc::new(AtomicUsize::new(0)),
+        wakes: Arc::clone(&wakes),
+    };
+
+    // SAFETY: single consumer on this thread.
+    unsafe { cell.register(&waiter) };
+    assert!(!cell.is_closed());
+    cell.close();
+    assert!(cell.is_closed());
+    assert!(cell.is_completed());
+    assert_eq!(cell.try_take_ready(), None);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+
+    // Repeating close or calling complete afterwards is a no-op.
+    cell.close();
+    cell.complete("ignored".to_string());
+    assert!(cell.is_closed());
+    assert_eq!(cell.try_take_ready(), None);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+
+    // Closing an already-completed cell leaves the published value intact.
+    let ready_cell = ResultCell::<String, PanicDropWaiter>::new();
+    ready_cell.complete("published".to_string());
+    ready_cell.close();
+    assert!(!ready_cell.is_closed());
+    assert_eq!(ready_cell.try_take_ready().as_deref(), Some("published"));
+}

@@ -16,6 +16,7 @@ description = "Synchronization primitives for Moirai concurrency library"
 [dependencies]
 moirai-core = { workspace = true }
 moirai-utils = { workspace = true }
+melinoe = { workspace = true, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
@@ -26,6 +27,9 @@ proptest = { workspace = true }
 # Asserts the auto-trait bounds of `FutexMutexGuard`, including the negative one
 # that a positive assertion cannot express.
 static_assertions = "1.1"
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = { workspace = true }
 
 [[bench]]
 name = "resource_pool"

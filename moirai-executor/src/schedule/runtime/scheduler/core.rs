@@ -14,26 +14,20 @@ use super::super::worker::{
     wake_worker,
 };
 
-/// A per-thread round-robin ticket for spreading queued submissions across
-/// workers. Replaces a process-shared `AtomicUsize` that every producer thread
-/// RMW'd on each submit: that counter's cache line bounced between all producing
-/// cores under high submit rates. Each producer now rotates its own thread-local
-/// sequence — contention-free, and still a uniform spread (the value is only a
-/// load-balancing hint, not a synchronization point). A single producer still
-/// rotates `0, 1, 2, …`, preserving the round-robin the runtime tests pin.
+melinoe::thread_cached! {
+    /// A per-thread round-robin ticket for spreading queued submissions across
+    /// workers. Replaces a process-shared `AtomicUsize` that every producer thread
+    /// RMW'd on each submit: that counter's cache line bounced between all producing
+    /// cores under high submit rates. Each producer now rotates its own thread-local
+    /// sequence — contention-free, and still a uniform spread (the value is only a
+    /// load-balancing hint, not a synchronization point). A single producer still
+    /// rotates `0, 1, 2, …`, preserving the round-robin the runtime tests pin.
+    mod round_robin_ticket: usize = 0;
+}
+
 #[inline]
 fn next_round_robin_ticket() -> usize {
-    use std::cell::Cell;
-    std::thread_local! {
-        // clippy 1.97.0 FP: already const. ATLAS-MNEMOSYNE-CI-1.
-        #[allow(clippy::missing_const_for_thread_local)]
-        static TICKET: Cell<usize> = const { Cell::new(0) };
-    }
-    TICKET.with(|cell| {
-        let ticket = cell.get();
-        cell.set(ticket.wrapping_add(1));
-        ticket
-    })
+    round_robin_ticket::update(|ticket| ticket.wrapping_add(1))
 }
 
 impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>

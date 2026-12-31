@@ -67,19 +67,19 @@ fn reserved_scope_jobs_keep_registration_capacity_and_run_once() {
         let completed = AtomicUsize::new(0);
         scheduler
             .scope::<SyncTask, _>(Priority::Normal, None, |scope| {
-                assert_eq!(scope.jobs.borrow().capacity(), 0);
+                assert_eq!(scope.jobs.enter(|jobs| jobs.capacity()).unwrap(), 0);
                 scope.reserve_jobs(jobs)?;
-                let capacity = scope.jobs.borrow().capacity();
+                let capacity = scope.jobs.enter(|jobs| jobs.capacity()).unwrap();
                 assert!(capacity >= jobs);
                 if jobs == 0 {
                     assert_eq!(capacity, 0);
                 }
-                assert!(scope.jobs.borrow().is_empty());
+                assert!(scope.jobs.enter(|jobs| jobs.is_empty()).unwrap());
                 for _ in 0..jobs {
                     scope.spawn(|_| {
                         completed.fetch_add(1, Ordering::Relaxed);
                     })?;
-                    assert_eq!(scope.jobs.borrow().capacity(), capacity);
+                    assert_eq!(scope.jobs.enter(|jobs| jobs.capacity()).unwrap(), capacity);
                 }
                 Ok(())
             })
@@ -97,10 +97,10 @@ fn failed_scope_reservation_preserves_already_registered_work() {
         scope.spawn(|_| {
             completed.fetch_add(1, Ordering::Relaxed);
         })?;
-        let capacity = scope.jobs.borrow().capacity();
+        let capacity = scope.jobs.enter(|jobs| jobs.capacity()).unwrap();
         let failed = scope.reserve_jobs(usize::MAX);
-        assert_eq!(scope.jobs.borrow().len(), 1);
-        assert_eq!(scope.jobs.borrow().capacity(), capacity);
+        assert_eq!(scope.jobs.enter(|jobs| jobs.len()).unwrap(), 1);
+        assert_eq!(scope.jobs.enter(|jobs| jobs.capacity()).unwrap(), capacity);
         failed
     });
     assert_eq!(

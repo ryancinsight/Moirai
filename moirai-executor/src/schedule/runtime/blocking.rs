@@ -100,6 +100,27 @@ impl BlockingQueue {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(job) = (0..PRIORITY_LEVELS)
+            .rev()
+            .find_map(|priority| state.jobs[priority].pop_front())
+        {
+            state.length -= 1;
+            return Some(job);
+        }
+        if state.closed {
+            return None;
+        }
+        // Queue is empty and this blocking worker is about to park on the
+        // condvar. Drop the queue lock before running throttled Mnemosyne
+        // quiescent maintenance so cross-thread frees and empty segments from
+        // blocking I/O bursts are reclaimed without holding the queue mutex.
+        drop(state);
+        moirai_core::memory::quiescent_maintenance_throttled();
+
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
             if let Some(job) = (0..PRIORITY_LEVELS)
                 .rev()
@@ -211,6 +232,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize> BlockingLane<BLOCKING_QUEUE_CAPACITY>
                     let worker_id = inner.workers.len() + lane_id;
                     execute_blocking_job(&inner, worker_id, job);
                 }
+                moirai_core::memory::flush_thread_allocator_stats();
                 current_blocking_lane::clear();
             }) {
                 Ok(handle) => handle,

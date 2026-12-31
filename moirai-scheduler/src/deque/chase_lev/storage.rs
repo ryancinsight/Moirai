@@ -39,25 +39,9 @@ impl<T> Array<T> {
             // skips deallocation.
             NonNull::dangling()
         } else {
-            // SAFETY: `layout` has non-zero size (checked above) and is valid
-            // The slot-array layout is valid; allocation failure is handled before
-            // constructing `NonNull`.
-            let raw_ptr = unsafe {
-                // Under `cfg(loom)` the array routes to the system allocator:
-                // mnemosyne's per-thread state frees through a TLS destructor
-                // that runs after loom's model state is gone, aborting the
-                // model at thread exit. The allocator backend takes no part in
-                // the index protocol loom verifies (see `loom_interop.rs`).
-                #[cfg(all(feature = "mnemosyne", not(loom)))]
-                {
-                    use std::alloc::GlobalAlloc;
-                    mnemosyne::Mnemosyne.alloc(layout)
-                }
-                #[cfg(any(not(feature = "mnemosyne"), loom))]
-                {
-                    std::alloc::alloc(layout)
-                }
-            };
+            // SAFETY: `layout` has non-zero size (checked above) and is valid;
+            // allocation failure is handled before constructing `NonNull`.
+            let raw_ptr = unsafe { moirai_core::memory::alloc_raw(layout) };
             if raw_ptr.is_null() {
                 std::alloc::handle_alloc_error(layout);
             }
@@ -192,17 +176,7 @@ impl<T> Drop for Array<T> {
         // SAFETY: `layout` has non-zero size, so `Array::new` allocated it and
         // this `Array` uniquely owns the allocation under its original layout.
         // Element destruction is owned by the deque indices.
-        unsafe {
-            #[cfg(all(feature = "mnemosyne", not(loom)))]
-            {
-                use std::alloc::GlobalAlloc;
-                mnemosyne::Mnemosyne.dealloc(self.ptr.as_ptr().cast::<u8>(), layout);
-            }
-            #[cfg(any(not(feature = "mnemosyne"), loom))]
-            {
-                std::alloc::dealloc(self.ptr.as_ptr().cast::<u8>(), layout);
-            }
-        }
+        unsafe { moirai_core::memory::dealloc_raw(self.ptr.as_ptr().cast::<u8>(), layout) };
     }
 }
 

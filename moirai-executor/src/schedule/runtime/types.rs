@@ -2,7 +2,6 @@
 
 use std::{
     any::Any,
-    cell::RefCell,
     marker::PhantomData,
     ptr::NonNull,
     sync::{
@@ -193,6 +192,131 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize> Clone
     }
 }
 
+/// Inline-1 small-buffer job queue for [`SchedulerScope`].
+///
+/// Single-spawn scopes (such as binary fork-join `join` and `join_branches`)
+/// store their lone [`ScheduledJob`] inline on the stack with zero heap
+/// allocation; multi-job scopes spill cleanly into a `Vec<ScheduledJob>`.
+pub(super) enum ScopeJobs {
+    Empty,
+    ReservedOne,
+    Single(ScheduledJob),
+    Batch(Vec<ScheduledJob>),
+}
+
+pub(super) enum FlushAction {
+    Empty,
+    Single(ScheduledJob),
+    Batch(Vec<ScheduledJob>),
+}
+
+impl ScopeJobs {
+    pub(super) const fn new() -> Self {
+        Self::Empty
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Empty | Self::ReservedOne => 0,
+            Self::Single(_) => 1,
+            Self::Batch(jobs) => jobs.len(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::ReservedOne | Self::Single(_) => 1,
+            Self::Batch(jobs) => jobs.capacity(),
+        }
+    }
+
+    pub(super) fn try_reserve_exact(
+        &mut self,
+        additional: usize,
+    ) -> Result<(), std::collections::TryReserveError> {
+        if additional == 0 {
+            return Ok(());
+        }
+        match self {
+            Self::Empty => {
+                if additional == 1 {
+                    *self = Self::ReservedOne;
+                    Ok(())
+                } else {
+                    let mut jobs = Vec::new();
+                    jobs.try_reserve_exact(additional)?;
+                    *self = Self::Batch(jobs);
+                    Ok(())
+                }
+            }
+            Self::ReservedOne => {
+                if additional == 1 {
+                    Ok(())
+                } else {
+                    let mut jobs = Vec::new();
+                    jobs.try_reserve_exact(additional)?;
+                    *self = Self::Batch(jobs);
+                    Ok(())
+                }
+            }
+            Self::Single(_) => {
+                let mut jobs = Vec::new();
+                let total = 1usize.saturating_add(additional);
+                jobs.try_reserve_exact(total)?;
+                let Self::Single(first) = std::mem::replace(self, Self::Empty) else {
+                    unreachable!("invariant: matched Self::Single above");
+                };
+                jobs.push(first);
+                *self = Self::Batch(jobs);
+                Ok(())
+            }
+            Self::Batch(jobs) => jobs.try_reserve_exact(additional),
+        }
+    }
+
+    pub(super) fn push(&mut self, job: ScheduledJob) {
+        match std::mem::replace(self, Self::Empty) {
+            Self::Empty | Self::ReservedOne => {
+                *self = Self::Single(job);
+            }
+            Self::Single(first) => {
+                *self = Self::Batch(vec![first, job]);
+            }
+            Self::Batch(mut jobs) => {
+                jobs.push(job);
+                *self = Self::Batch(jobs);
+            }
+        }
+    }
+
+    pub(super) fn take_for_flush(&mut self) -> FlushAction {
+        match std::mem::replace(self, Self::Empty) {
+            Self::Empty | Self::ReservedOne => FlushAction::Empty,
+            Self::Single(job) => FlushAction::Single(job),
+            Self::Batch(mut jobs) => {
+                if jobs.is_empty() {
+                    *self = Self::Batch(jobs);
+                    FlushAction::Empty
+                } else if jobs.len() == 1 {
+                    let job = jobs.pop().expect("one registered job");
+                    *self = Self::Batch(jobs);
+                    FlushAction::Single(job)
+                } else {
+                    FlushAction::Batch(jobs)
+                }
+            }
+        }
+    }
+}
+
 /// Borrowing scope for scheduler jobs that must complete before the scope exits.
 pub struct SchedulerScope<
     'scope,
@@ -205,7 +329,7 @@ pub struct SchedulerScope<
     pub(super) priority: Priority,
     pub(super) lifo_polls: std::cell::Cell<u8>,
     pub(super) locality_hint: Option<usize>,
-    pub(super) jobs: RefCell<Vec<ScheduledJob>>,
+    pub(super) jobs: melinoe::GuardedCell<ScopeJobs>,
     /// Pins `'scope` invariant. A covariant scope could be shrunk inside the body,
     /// letting `spawn` accept a borrow of a body-local that a buffered job
     /// would use after the body returned and dropped it.
@@ -365,7 +489,7 @@ melinoe::thread_cached! {
 
 melinoe::thread_cached! {
     /// Indexed-region nesting depth for a participating non-worker caller.
-    mod indexed_region_depth: usize;
+    mod indexed_region_depth: usize = 0;
 }
 
 #[inline(always)]
@@ -383,32 +507,27 @@ pub(super) fn set_current_worker_id(id: Option<usize>) {
 }
 
 pub(super) fn is_in_indexed_region() -> bool {
-    indexed_region_depth::get().is_some_and(|depth| depth > 0)
+    indexed_region_depth::get() > 0
 }
 
 pub(super) struct IndexedRegionGuard {
-    previous_depth: Option<usize>,
+    previous_depth: usize,
 }
 
 impl IndexedRegionGuard {
     pub(super) fn enter() -> Self {
-        let previous_depth = indexed_region_depth::get();
-        let depth = previous_depth
-            .unwrap_or(0)
-            .checked_add(1)
-            .expect("invariant: indexed-region nesting depth fits usize");
-        indexed_region_depth::set(depth);
+        let previous_depth = indexed_region_depth::update(|previous_depth| {
+            previous_depth
+                .checked_add(1)
+                .expect("invariant: indexed-region nesting depth fits usize")
+        });
         Self { previous_depth }
     }
 }
 
 impl Drop for IndexedRegionGuard {
     fn drop(&mut self) {
-        if let Some(depth) = self.previous_depth {
-            indexed_region_depth::set(depth);
-        } else {
-            indexed_region_depth::clear();
-        }
+        indexed_region_depth::set(self.previous_depth);
     }
 }
 

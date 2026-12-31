@@ -4,6 +4,7 @@
 //! beyond the standard library, following YAGNI and DRY principles.
 
 #![deny(missing_docs)]
+#![cfg_attr(nightly_tls_active, feature(thread_local))]
 
 /// Synchronization primitives: sharded maps and pools, spin locks,
 /// futex-backed mutexes, and completion barriers.

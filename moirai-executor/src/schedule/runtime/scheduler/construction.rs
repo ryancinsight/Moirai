@@ -370,6 +370,15 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             return Err(error);
         }
 
+        // Prime OS synchronization primitives during construction so platforms
+        // whose `std::sync::{Mutex, Condvar}` lazily heap-allocate pthread
+        // backing storage on first use (e.g. Darwin's 64-byte `pthread_mutex_t`
+        // and 48-byte `pthread_cond_t`) pay that one-time allocation here
+        // instead of on the first hot fan-out or during shutdown.
+        drop(lock_mutex(&scheduler.inner.wait_lock));
+        drop(lock_mutex(&scheduler.inner.blocking_lane_init));
+        scheduler.inner.wait_signal.notify_all();
+
         Ok(scheduler)
     }
 

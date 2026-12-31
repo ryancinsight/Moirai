@@ -19,10 +19,8 @@ pub(super) fn pipe() -> ProcessResult<(OwnedHandle, OwnedHandle)> {
     };
     let (mut reader, mut writer) = (null_mut(), null_mut());
     // SAFETY: valid output pointers; default ACL, inheritable anonymous pipe.
-    check(
-        unsafe { ffi::CreatePipe(&mut reader, &mut writer, &attributes, 0) },
-        ProcessError::SpawnFailed,
-    )?;
+    let created = unsafe { ffi::CreatePipe(&mut reader, &mut writer, &attributes, 0) };
+    check(created, ProcessError::SpawnFailed)?;
     // SAFETY: success returns distinct owned valid pipe handles.
     Ok(unsafe {
         (
@@ -33,10 +31,8 @@ pub(super) fn pipe() -> ProcessResult<(OwnedHandle, OwnedHandle)> {
 }
 pub(super) fn remove_inheritance(handle: &OwnedHandle) -> ProcessResult<()> {
     // SAFETY: handle is live; HANDLE_FLAG_INHERIT is mask 1, cleared to zero.
-    check(
-        unsafe { ffi::SetHandleInformation(handle.as_raw_handle(), 1, 0) },
-        ProcessError::SpawnFailed,
-    )
+    let updated = unsafe { ffi::SetHandleInformation(handle.as_raw_handle(), 1, 0) };
+    check(updated, ProcessError::SpawnFailed)
 }
 pub(super) fn duplicate(source: *mut c_void) -> ProcessResult<OwnedHandle> {
     // SAFETY: pseudo handle identifies this process and is not closed.
@@ -44,10 +40,9 @@ pub(super) fn duplicate(source: *mut c_void) -> ProcessResult<OwnedHandle> {
     let mut result = null_mut();
     // SAFETY: source is a live standard handle borrowed for the call; output
     // receives an independent owned inheritable duplicate, same access (2).
-    check(
-        unsafe { ffi::DuplicateHandle(current, source, current, &mut result, 0, 1, 2) },
-        ProcessError::SpawnFailed,
-    )?;
+    let duplicated =
+        unsafe { ffi::DuplicateHandle(current, source, current, &mut result, 0, 1, 2) };
+    check(duplicated, ProcessError::SpawnFailed)?;
     // SAFETY: successful DuplicateHandle returns an owned valid handle.
     Ok(unsafe { OwnedHandle::from_raw_handle(result) })
 }

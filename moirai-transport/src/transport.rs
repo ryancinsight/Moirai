@@ -304,18 +304,18 @@ mod tests {
 
     #[test]
     fn network_transport_transfers_length_prefixed_remote_bytes() {
-        let address = loopback_remote_address();
+        let listener = NetworkTransport {}
+            .listen(&ephemeral_remote_address())
+            .unwrap();
+        let address = RemoteAddress {
+            host: "127.0.0.1".to_string(),
+            port: listener.local_port().unwrap(),
+            service: "moirai-test".to_string(),
+        };
         let payload = b"server route payload".to_vec();
         let expected = payload.clone();
-        let (ready_sender, ready_receiver) = std::sync::mpsc::sync_channel(0);
-        let receiver_address = address.clone();
-        let receiver = std::thread::spawn(move || {
-            let listener = NetworkTransport {}.listen(&receiver_address).unwrap();
-            ready_sender.send(()).unwrap();
-            listener.recv()
-        });
+        let receiver = std::thread::spawn(move || listener.recv());
 
-        ready_receiver.recv().unwrap();
         NetworkTransport {}
             .send(&Address::Remote(address), payload)
             .unwrap();
@@ -326,18 +326,18 @@ mod tests {
     #[test]
     fn transport_manager_routes_remote_bytes_through_network_transport() {
         let manager = TransportManager::new();
-        let address = loopback_remote_address();
+        let listener = NetworkTransport {}
+            .listen(&ephemeral_remote_address())
+            .unwrap();
+        let address = RemoteAddress {
+            host: "127.0.0.1".to_string(),
+            port: listener.local_port().unwrap(),
+            service: "moirai-test".to_string(),
+        };
         let payload = b"transport manager remote payload".to_vec();
         let expected = payload.clone();
-        let (ready_sender, ready_receiver) = std::sync::mpsc::sync_channel(0);
-        let receiver_address = address.clone();
-        let receiver = std::thread::spawn(move || {
-            let listener = NetworkTransport {}.listen(&receiver_address).unwrap();
-            ready_sender.send(()).unwrap();
-            listener.recv()
-        });
+        let receiver = std::thread::spawn(move || listener.recv());
 
-        ready_receiver.recv().unwrap();
         manager.send(&Address::Remote(address), payload).unwrap();
 
         assert_eq!(receiver.join().unwrap().unwrap(), expected);
@@ -363,13 +363,10 @@ mod tests {
         assert!(mgr.connected_addresses().is_empty());
     }
 
-    fn loopback_remote_address() -> RemoteAddress {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+    fn ephemeral_remote_address() -> RemoteAddress {
         RemoteAddress {
             host: "127.0.0.1".to_string(),
-            port,
+            port: 0,
             service: "moirai-test".to_string(),
         }
     }

@@ -350,5 +350,39 @@ fn warmed_indexed_operations_limit_allocations() {
     #[cfg(miri)]
     let AllocationCount {} = reduction_allocations;
 
+    // Warmed single-spawn scopes (binary fork-join shape) must keep their lone
+    // job inline inside `ScopeJobs::Single` with zero heap allocations.
+    let scope_hits = AtomicUsize::new(0);
+    scheduler
+        .scope::<SyncTask, _>(Priority::Normal, None, |scope| {
+            scope.spawn(|_| {
+                scope_hits.fetch_add(1, Ordering::Relaxed);
+            })?;
+            scope.flush()
+        })
+        .expect("warm-up single-spawn scope must complete");
+
+    let ((), scope_allocations) = measure_allocations(|| {
+        for _ in 0..REPETITIONS {
+            scheduler
+                .scope::<SyncTask, _>(Priority::Normal, None, |scope| {
+                    scope.spawn(|_| {
+                        scope_hits.fetch_add(1, Ordering::Relaxed);
+                    })?;
+                    scope.flush()
+                })
+                .expect("measured single-spawn scope must complete");
+        }
+    });
+    assert_eq!(scope_hits.load(Ordering::Relaxed), REPETITIONS + 1);
+    #[cfg(not(miri))]
+    assert_eq!(
+        scope_allocations.get(),
+        0,
+        "single-spawn scope must keep its job inline without heap allocation"
+    );
+    #[cfg(miri)]
+    let AllocationCount {} = scope_allocations;
+
     scheduler.shutdown();
 }

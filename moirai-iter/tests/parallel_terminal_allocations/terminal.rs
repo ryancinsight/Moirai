@@ -1,8 +1,11 @@
-use super::support::{ALLOCATION_BUDGET, LEN, allocations_of, caller_allocations_of, source};
+use super::support::{
+    ALLOCATION_BUDGET, LEN, allocations_of, caller_allocations_of, serialize_test, source,
+};
 use moirai_iter::parallel::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 
 #[test]
 fn borrowed_map_reassociated_sum_allocates_sublinearly() {
+    let _serial = serialize_test();
     let data = source();
     let expected: u64 = data.iter().map(|value| value % 7).sum();
     let (total, allocations) = allocations_of(|| {
@@ -19,6 +22,7 @@ fn borrowed_map_reassociated_sum_allocates_sublinearly() {
 
 #[test]
 fn borrowed_copied_map_filter_standard_sum_allocates_nothing() {
+    let _serial = serialize_test();
     let data = source();
     let expected: u64 = data
         .iter()
@@ -39,6 +43,7 @@ fn borrowed_copied_map_filter_standard_sum_allocates_nothing() {
 
 #[test]
 fn owned_map_reassociated_sum_allocates_sublinearly() {
+    let _serial = serialize_test();
     let data = source();
     let expected: u64 = data.iter().map(|value| value % 7).sum();
     let (total, allocations) = allocations_of(|| {
@@ -53,6 +58,7 @@ fn owned_map_reassociated_sum_allocates_sublinearly() {
 
 #[test]
 fn count_and_extrema_allocate_sublinearly() {
+    let _serial = serialize_test();
     let data = source();
     let (count, count_allocations) = allocations_of(|| data.par_iter().count());
     assert_eq!(count, LEN);
@@ -65,6 +71,7 @@ fn count_and_extrema_allocate_sublinearly() {
 
 #[test]
 fn find_any_allocates_sublinearly_and_short_circuits() {
+    let _serial = serialize_test();
     let mut data = source();
     let target = u64::MAX;
     data[LEN / 8] = target;
@@ -76,6 +83,7 @@ fn find_any_allocates_sublinearly_and_short_circuits() {
 
 #[test]
 fn ordered_stream_drivers_preserve_state_without_item_allocations() {
+    let _serial = serialize_test();
     use core::num::NonZeroUsize;
     use moirai_iter::stream::Fold;
     use tracing::info_span;
@@ -111,6 +119,7 @@ fn ordered_stream_drivers_preserve_state_without_item_allocations() {
 
 #[test]
 fn caller_counter_distinguishes_concurrent_allocations() {
+    let _serial = serialize_test();
     use std::{hint::black_box, sync::Barrier, thread};
     use tracing::info_span;
     let trace = tracing_subscriber::fmt()
@@ -119,27 +128,28 @@ fn caller_counter_distinguishes_concurrent_allocations() {
         .finish();
     tracing::subscriber::with_default(trace, || {
         let barrier = info_span!("arrange").in_scope(|| Barrier::new(2));
-        let before = super::support::allocation_snapshot().0;
-        let (value, calls) = info_span!("act").in_scope(|| {
-            thread::scope(|scope| {
-                scope.spawn(|| {
-                    for round in 1..=2 {
+        let ((value, calls), process_delta) = info_span!("act").in_scope(|| {
+            mnemosyne::counting::measure_process(|| {
+                thread::scope(|scope| {
+                    scope.spawn(|| {
+                        for round in 1..=2 {
+                            barrier.wait();
+                            black_box(Box::new(black_box(round)));
+                            barrier.wait();
+                        }
+                    });
+                    caller_allocations_of(|| {
                         barrier.wait();
-                        black_box(Box::new(black_box(round)));
+                        let local = black_box(Box::new(black_box(7)));
                         barrier.wait();
-                    }
-                });
-                caller_allocations_of(|| {
-                    barrier.wait();
-                    let local = black_box(Box::new(black_box(7)));
-                    barrier.wait();
-                    local
+                        local
+                    })
                 })
             })
         });
         info_span!("assert").in_scope(|| {
             assert_eq!(*value, 7);
-            assert!(super::support::allocation_snapshot().0 - before >= 4);
+            assert!(process_delta.allocations + process_delta.reallocations >= 4);
             assert_eq!(calls, 1);
         });
     });

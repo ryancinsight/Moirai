@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::collections::hash_map::RandomState;
+use moirai_utils::CacheAligned;
+use std::collections::{HashMap, hash_map::Entry, hash_map::RandomState};
 use std::fmt;
 use std::hash::{BuildHasher, Hash};
 use std::sync::RwLock;
@@ -31,10 +31,12 @@ impl fmt::Display for SegmentPoisoned {
 
 impl std::error::Error for SegmentPoisoned {}
 
+type MapSegment<K, V, S> = CacheAligned<RwLock<HashMap<K, V, S>>>;
+
 /// Concurrent hash map with segment-based locking for scalability.
 /// This provides better scalability than a single mutex-protected HashMap.
 pub struct ConcurrentHashMap<K, V, S = RandomState> {
-    pub(crate) segments: Vec<RwLock<HashMap<K, V, S>>>,
+    pub(crate) segments: Box<[MapSegment<K, V, S>]>,
     pub(crate) hasher: S,
 }
 
@@ -57,8 +59,9 @@ impl<K: Hash + Eq, V> ConcurrentHashMap<K, V> {
         let num_segments = num_segments.next_power_of_two();
 
         let segments = (0..num_segments)
-            .map(|_| RwLock::new(HashMap::new()))
-            .collect();
+            .map(|_| CacheAligned::new(RwLock::new(HashMap::new())))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
 
         Self {
             segments,
@@ -123,16 +126,17 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentHashMap<K, V, S> {
             }
         }
 
-        // Phase 2: Slow-path with write lock
+        // Phase 2: Slow-path with write lock (single bucket probe via Entry)
         let mut shard = self.segments[idx]
             .write()
             .map_err(|_| SegmentPoisoned { segment: idx })?;
-        if let Some(value) = shard.get(&key) {
-            Ok(value.clone())
-        } else {
-            let value = default();
-            shard.insert(key, value.clone());
-            Ok(value)
+        match shard.entry(key) {
+            Entry::Occupied(entry) => Ok(entry.get().clone()),
+            Entry::Vacant(entry) => {
+                let value = default();
+                entry.insert(value.clone());
+                Ok(value)
+            }
         }
     }
 

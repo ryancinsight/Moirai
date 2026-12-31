@@ -1,6 +1,5 @@
 //! Borrowing parallel scope over the unified scheduler.
 
-use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
@@ -36,7 +35,7 @@ enum Lane<'scope, 'env: 'scope> {
     /// spawn order, as a scheduled scope only starts them once it flushes, so a
     /// task never runs ahead of body code it may wait on.
     Caller {
-        tasks: RefCell<Vec<CallerTask<'env>>>,
+        tasks: melinoe::GuardedCell<Vec<CallerTask<'env>>>,
         _scope: PhantomData<&'scope ()>,
     },
 }
@@ -64,7 +63,9 @@ impl<'scope, 'env: 'scope> Scope<'scope, 'env> {
                     unreachable!("invariant: scoped registration cannot fail ({error})");
                 }
             }
-            Lane::Caller { tasks, .. } => tasks.borrow_mut().push(Box::new(task)),
+            Lane::Caller { tasks, .. } => tasks
+                .enter(|queued| queued.push(Box::new(task)))
+                .expect("invariant: caller scope tasks cannot re-enter"),
         }
     }
 }
@@ -187,7 +188,7 @@ fn scope_erased<'env>(
         Err(ExecutorError::ShuttingDown) if !ran => {
             let scope = Scope {
                 lane: Lane::Caller {
-                    tasks: RefCell::new(Vec::new()),
+                    tasks: melinoe::GuardedCell::new(Vec::new()),
                     _scope: PhantomData,
                 },
             };

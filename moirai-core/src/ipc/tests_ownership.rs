@@ -58,22 +58,55 @@ fn create_with_mode_opt_in_round_trips_at_0600() {
     drop(creator);
 }
 
+/// Ensure `fd` carries at least one group/other permission bit.
+///
+/// On Linux and BSDs that support `fchmod` on POSIX shared-memory descriptors,
+/// `fchmod(fd, 0o666)` overrides any restrictive process umask. On Darwin/XNU,
+/// `pshm` descriptors reject `fchmod` with `EINVAL`; the caller must create
+/// the object with `0o666` directly and we verify via `fstat` that group/other
+/// bits survived the process umask.
+unsafe fn ensure_group_or_other_accessible(fd: libc::c_int) {
+    // SAFETY: `fd` is a valid open shared-memory descriptor owned by this test.
+    let rc = unsafe { libc::fchmod(fd, 0o666) };
+    if rc == 0 {
+        return;
+    }
+    let err = std::io::Error::last_os_error();
+    assert_eq!(
+        err.raw_os_error(),
+        Some(libc::EINVAL),
+        "unexpected fchmod error on shared-memory descriptor: {err}"
+    );
+    let mut status = core::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `fd` is valid and `status` is a writable `stat` buffer.
+    assert_eq!(unsafe { libc::fstat(fd, status.as_mut_ptr()) }, 0);
+    // SAFETY: `fstat` succeeded above and initialized `status`.
+    let mode = unsafe { status.assume_init() }.st_mode & 0o777;
+    assert_ne!(
+        mode & 0o077,
+        0,
+        "platform rejects fchmod on shm_open descriptors and process umask stripped all group/other bits (mode={mode:#o})"
+    );
+}
+
 #[test]
 fn open_rejects_group_or_other_accessible_segments() {
     // A segment carrying group/other bits — what `create` used to leave behind
     // under a permissive umask — must be refused even though its size is fine,
-    // so the size check cannot be mistaken for an ownership check. `fchmod`
-    // pins the exact bits: the umask must not launder them away mid-test.
+    // so the size check cannot be mistaken for an ownership check. Create with
+    // `0o666` so Darwin (which rejects `fchmod` on `shm_open` descriptors with
+    // `EINVAL`) still produces group/other bits, and pin via `fchmod` where
+    // supported so a restrictive umask cannot launder them away.
     let name = segment_name();
-    let _creator = SharedMemory::create_with_mode(&name, 4096, 0o600).expect("create must succeed");
+    let _creator = SharedMemory::create_with_mode(&name, 4096, 0o666).expect("create must succeed");
     let c_name = CString::new(name).expect("generated names contain no interior NUL");
 
     // SAFETY: `attach_fd` opens the segment this test just created, and
-    // `fchmod` touches only that test object.
+    // `ensure_group_or_other_accessible` touches only that test object.
     unsafe {
         let fd = attach_fd(&c_name);
         assert!(fd >= 0, "the created segment must be openable for chmod");
-        assert_eq!(libc::fchmod(fd, 0o666), 0);
+        ensure_group_or_other_accessible(fd);
         libc::close(fd);
     }
 
@@ -107,8 +140,10 @@ fn open_rejects_a_squatted_queue_segment() {
             0o666,
         );
         assert!(fd >= 0, "squat setup must create the segment");
-        // Pin world-accessible bits regardless of the test runner's umask.
-        assert_eq!(libc::fchmod(fd, 0o666), 0);
+        // Pin world-accessible bits where `fchmod` on shm fds is supported,
+        // and verify group/other bits survived on platforms (Darwin) that
+        // reject `fchmod` on `shm_open` descriptors with `EINVAL`.
+        ensure_group_or_other_accessible(fd);
         assert_eq!(
             libc::ftruncate(fd, libc::off_t::try_from(total).expect("test size fits")),
             0

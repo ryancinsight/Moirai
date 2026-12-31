@@ -94,26 +94,25 @@ pub(crate) enum ChunkLanes {
 /// `lanes`, and return one slot per chunk, in chunk order, each holding that
 /// chunk's result.
 ///
-/// Generic only over the item and result types, and only as far as writing
-/// each result into its slot: the chunk split and hand-off are keyed by the
-/// item type alone, and the slots by the result type alone. The caller's
-/// closure arrives as one `dyn` call per chunk, so a new closure costs its own
-/// per-item loop and not another copy of the orchestration.
+/// Generic over `F` so the per-chunk closure dispatches statically into the
+/// compute or blocking lanes with zero trait-object indirection.
 ///
 /// # Panics
 ///
 /// Panics if `op` panicked, as the chosen lanes report it: the compute
 /// fan-out with its partial-execution invariant, the blocking lanes after
 /// every other chunk has run.
-pub(crate) fn map_owned_chunks<T, U>(
+#[inline]
+pub(crate) fn map_owned_chunks<T, U, F>(
     items: Vec<T>,
     chunk_size: usize,
     lanes: ChunkLanes,
-    op: &(dyn Fn(Vec<T>) -> U + Sync),
+    op: &F,
 ) -> Vec<Option<U>>
 where
     T: Send,
     U: Send,
+    F: Fn(Vec<T>) -> U + Sync,
 {
     let chunk_size = chunk_size.max(1);
     let mut slots = ChunkSlots::new(items.len().div_ceil(chunk_size));
@@ -130,13 +129,15 @@ where
 /// Split `items` into owned chunks of `chunk_size` and hand each chunk, with
 /// its index, to `op` exactly once on `lanes`.
 ///
-/// Generic over the item type only. Taking a chunk leaves an empty `Vec`
-/// behind, so dropping the chunk list afterwards frees only the list.
-fn run_owned_chunks<T: Send>(
+/// Generic over `T` and `F` for zero-cost static dispatch. Taking a chunk
+/// leaves an empty `Vec` behind, so dropping the chunk list afterwards frees
+/// only the list.
+#[inline]
+fn run_owned_chunks<T: Send, F: Fn(usize, Vec<T>) + Sync>(
     items: Vec<T>,
     chunk_size: usize,
     lanes: ChunkLanes,
-    op: &(dyn Fn(usize, Vec<T>) + Sync),
+    op: &F,
 ) {
     let mut chunks = hybrid::owned_chunks(items, chunk_size);
     let chunk_count = chunks.len();
@@ -152,8 +153,8 @@ fn run_owned_chunks<T: Send>(
     };
 
     match lanes {
-        ChunkLanes::Compute => crate::base::fan_out_chunks(chunk_count, &run_chunk),
-        ChunkLanes::Blocking(lanes) => async_ctx::run_lanes(chunk_count, lanes, &run_chunk),
+        ChunkLanes::Compute => crate::base::fan_out_chunks(chunk_count, run_chunk),
+        ChunkLanes::Blocking(lanes) => async_ctx::run_lanes(chunk_count, lanes, run_chunk),
     }
 }
 

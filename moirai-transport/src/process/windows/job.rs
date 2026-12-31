@@ -29,19 +29,13 @@ pub(super) fn create_job(policy: ProcessDropPolicy) -> ProcessResult<OwnedHandle
         },
         ..ExtendedLimits::default()
     };
+    let len = u32::try_from(size_of::<ExtendedLimits>())
+        .map_err(|_| ProcessError::InvalidSpecification)?;
     // SAFETY: repr(C) layout matches JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
     // information class 9 selects it, and length is its exact ABI size.
-    check(
-        unsafe {
-            ffi::SetInformationJobObject(
-                job.as_raw_handle(),
-                9,
-                (&raw const limits).cast(),
-                u32::try_from(size_of::<ExtendedLimits>())
-                    .map_err(|_| ProcessError::InvalidSpecification)?,
-            )
-        },
-        ProcessError::SpawnFailed,
-    )?;
+    let updated = unsafe {
+        ffi::SetInformationJobObject(job.as_raw_handle(), 9, (&raw const limits).cast(), len)
+    };
+    check(updated, ProcessError::SpawnFailed)?;
     Ok(job)
 }

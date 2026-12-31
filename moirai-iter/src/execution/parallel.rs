@@ -52,14 +52,12 @@ impl ParallelContext {
     /// matching output slot, so ordering falls out of the index domain rather
     /// than a post-hoc sort of whatever arrived, and a panicking chunk reaches
     /// the caller instead of shortening the result.
-    fn map_owned_chunks<T, U>(
-        &self,
-        items: Vec<T>,
-        op: &(dyn Fn(Vec<T>) -> U + Sync),
-    ) -> Vec<Option<U>>
+    #[inline]
+    fn map_owned_chunks<T, U, F>(&self, items: Vec<T>, op: &F) -> Vec<Option<U>>
     where
         T: Send,
         U: Send,
+        F: Fn(Vec<T>) -> U + Sync,
     {
         map_owned_chunks(items, self.chunk_size, ChunkLanes::Compute, op)
     }

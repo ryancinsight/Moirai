@@ -16,115 +16,23 @@
 //! and allow at most one such queue allocation, never a payload-sized one.
 #![cfg(any(unix, windows))]
 
+use mnemosyne::counting::{AllocationSizes, SizeRecordingAllocator, measure_sizes_with_threshold};
 use moirai_executor::HybridExecutor;
 use moirai_quic::{Identity, QuicConfig, QuicEndpoint, QuicStream, rustls};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::alloc::System;
 use std::sync::Arc;
 use std::time::Duration;
-
-struct Counting;
-
-/// Sizes recorded per thread, enough for every measured send.
-const SLOTS: usize = 16;
-
-thread_local! {
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
-    static BYTES: Cell<usize> = const { Cell::new(0) };
-    static LARGE: Cell<usize> = const { Cell::new(0) };
-    static SIZES: [Cell<usize>; SLOTS] = const { [const { Cell::new(0) }; SLOTS] };
-}
 
 /// Allocations at least this size hold payload bytes; smaller ones are
 /// prefixes, queue nodes, wakers and reference-count headers.
 const LARGE_BYTES: usize = 4096;
 
-fn record(bytes: usize) {
-    // `try_with` tolerates allocation during thread-local teardown.
-    let _ = ALLOCATIONS.try_with(|count| {
-        let index = count.get();
-        let _ = SIZES.try_with(|sizes| {
-            if let Some(slot) = sizes.get(index % SLOTS) {
-                slot.set(bytes);
-            }
-        });
-        count.set(index + 1);
-    });
-    let _ = BYTES.try_with(|total| total.set(total.get() + bytes));
-    if bytes >= LARGE_BYTES {
-        let _ = LARGE.try_with(|count| count.set(count.get() + 1));
-    }
-}
-
-// SAFETY: every method forwards the caller's layout and pointer unchanged to
-// `System`, which upholds the `GlobalAlloc` contract; counting touches only
-// const-initialised thread-locals, which never allocate.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        // SAFETY: the caller's layout satisfies `GlobalAlloc::alloc`.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        // SAFETY: the caller's layout satisfies `GlobalAlloc::alloc_zeroed`.
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        record(size);
-        // SAFETY: the caller's pointer, layout and size satisfy `realloc`.
-        unsafe { System.realloc(pointer, layout, size) }
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        // SAFETY: the caller's pointer and layout satisfy `dealloc`.
-        unsafe { System.dealloc(pointer, layout) }
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: SizeRecordingAllocator<System> = SizeRecordingAllocator::new(System);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Delta {
-    allocations: usize,
-    bytes: usize,
-    payload_allocations: usize,
-    /// Each allocation's size, in order, when `allocations <= SLOTS`.
-    sizes: Vec<usize>,
-}
-
-fn measure<T>(operation: impl FnOnce() -> T) -> (T, Delta) {
-    let allocations = ALLOCATIONS.with(Cell::get);
-    let bytes = BYTES.with(Cell::get);
-    let large = LARGE.with(Cell::get);
-    let output = operation();
-    let end = ALLOCATIONS.with(Cell::get);
-    let count = end - allocations;
-    let bytes = BYTES.with(Cell::get) - bytes;
-    let payload_allocations = LARGE.with(Cell::get) - large;
-    // Collected after the window closes, so the Vec is not counted. Strictly
-    // fewer than `SLOTS`, so the Vec's own allocation cannot overwrite a slot
-    // before it is read.
-    let sizes = if count < SLOTS {
-        SIZES.with(|sizes| {
-            (allocations..end)
-                .map(|index| sizes[index % SLOTS].get())
-                .collect()
-        })
-    } else {
-        Vec::new()
-    };
-    let delta = Delta {
-        allocations: count,
-        bytes,
-        payload_allocations,
-        sizes,
-    };
-    (output, delta)
+fn measure<T>(operation: impl FnOnce() -> T) -> (T, AllocationSizes) {
+    measure_sizes_with_threshold(LARGE_BYTES, operation)
 }
 
 /// One queued chunk handle in Quinn's send buffer: a `bytes::Bytes`, four
@@ -142,22 +50,26 @@ const QUEUE_GROWTH: &[usize] = &[4 * SEGMENT, 8 * SEGMENT];
 /// A send whose only Moirai allocation is one exact `frame`-byte buffer,
 /// with at most one reallocation of the transport's segment queue to one of
 /// `queue` sizes.
-fn assert_frame_cost(delta: &Delta, frame: usize, queue: &[usize]) {
+fn assert_frame_cost(delta: &AllocationSizes, frame: usize, queue: &[usize]) {
     assert!(delta.allocations <= 2, "{delta:?}");
-    assert_eq!(delta.sizes.len(), delta.allocations, "{delta:?}");
-    assert_eq!(delta.sizes.iter().sum::<usize>(), delta.bytes, "{delta:?}");
-    let frames = delta.sizes.iter().filter(|&&size| size == frame).count();
+    let sizes = delta.sizes();
+    assert_eq!(sizes.len(), delta.allocations, "{delta:?}");
+    assert_eq!(
+        sizes.iter().sum::<usize>(),
+        delta.requested_bytes,
+        "{delta:?}"
+    );
+    let frames = sizes.iter().filter(|&&size| size == frame).count();
     assert_eq!(frames, 1, "exactly one frame allocation: {delta:?}");
     assert!(
-        delta
-            .sizes
+        sizes
             .iter()
             .filter(|&&size| size != frame)
             .all(|size| queue.contains(size)),
         "only the transport's segment queue may also allocate: {delta:?}"
     );
     assert_eq!(
-        delta.payload_allocations,
+        delta.large_allocations,
         usize::from(frame >= LARGE_BYTES),
         "{delta:?}"
     );
@@ -227,7 +139,7 @@ fn endpoints(executor: &Arc<HybridExecutor>) -> (QuicEndpoint, QuicEndpoint) {
 fn measure_steady_send(
     payload: &[u8],
     mut send: impl AsyncFnMut(&mut QuicStream) -> Result<(), moirai_quic::QuicError>,
-) -> Delta {
+) -> AllocationSizes {
     let executor = executor();
     let (server, client) = endpoints(&executor);
     let address = server.local_addr().expect("bound server address");
@@ -299,7 +211,7 @@ fn owned_send_copies_no_payload_byte() {
 
 /// Frame-sized messages on a one-frame stream window: every send after the
 /// first waits for the reader and is admitted in several partial writes.
-fn measure_stalled_sends(messages: usize) -> Delta {
+fn measure_stalled_sends(messages: usize) -> AllocationSizes {
     use moirai_core::executor::TaskSpawner;
     let executor = executor();
     let (server, client) = endpoints(&executor);
@@ -354,10 +266,10 @@ fn stalled_send_allocates_once_per_frame_however_credit_arrives() {
     // One payload buffer per frame, never one per partial write. The small
     // remainder is reference-count headers, wakers and timer registrations
     // of the stalled polls, which vary with how credit arrives.
-    assert_eq!(delta.payload_allocations, MESSAGES, "{delta:?}");
+    assert_eq!(delta.large_allocations, MESSAGES, "{delta:?}");
     let frames = MESSAGES * (usize::try_from(FRAME).expect("frame fits in usize") + 4);
     assert!(
-        delta.bytes >= frames && delta.bytes <= frames + 4096,
+        delta.requested_bytes >= frames && delta.requested_bytes <= frames + 4096,
         "{delta:?}"
     );
 }

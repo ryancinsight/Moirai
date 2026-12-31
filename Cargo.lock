@@ -1089,6 +1089,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a822d2dbfdeb5ccfeee9e7ee96eee706d9228721804355557c4b7f8e0b29a788"
 
 [[package]]
+name = "melinoe"
+version = "0.11.0"
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1137,9 +1141,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7707efe5b693424c9d804871786a82362749ec5fc62c94d05fa54df7f5b063c0"
+version = "0.14.1"
 dependencies = [
  "libc",
  "mnemosyne-backend",
@@ -1149,9 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08cd95dbb883e90f05fc503b9a9a7e7d616bb4258591c8dce1fb18c6e0877294"
+version = "0.11.1"
 dependencies = [
  "libc",
  "mnemosyne-memory-core",
@@ -1160,14 +1160,10 @@ dependencies = [
 [[package]]
 name = "mnemosyne-build-util"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a1b0aee13be41f79e4a97a2c6e2542923ab8a2017f916454e78fef6a41e49a0"
 
 [[package]]
 name = "mnemosyne-decay"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "201484fdb3bb89d9c3c53777aeeeb437a1d65cdf1cf96f037fb7427fb20baccd"
+version = "0.10.1"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -1176,11 +1172,9 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-local"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ccdfef380e133db2c08d386ebada6c4ef0eb77348a587fe7584103976fe8573"
+version = "0.14.1"
 dependencies = [
- "melinoe",
+ "melinoe 0.10.2",
  "mnemosyne-arena",
  "mnemosyne-backend",
  "mnemosyne-build-util",
@@ -1192,9 +1186,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8e316211baa27651d11546d2996b98e86642e5079063bdede77205c70f82e25"
+version = "0.17.1"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -1206,9 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6b5962c90b0213a8f24727f59cac927c3366b6d0175904101a07656bb32dbcd"
+version = "0.9.1"
 dependencies = [
  "aequitas",
  "libc",
@@ -1218,9 +1208,7 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-prof"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82240ab44285dd6d787b72a859954ee6cb1640820a40d8fed098b1a0e15b5ec0"
+version = "0.8.1"
 dependencies = [
  "backtrace",
  "mnemosyne-build-util",
@@ -1229,7 +1217,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "aequitas",
  "criterion",
@@ -1329,7 +1317,7 @@ version = "0.14.2"
 dependencies = [
  "criterion",
  "loom",
- "melinoe",
+ "melinoe 0.11.0",
  "mnemosyne-memory",
  "moirai-core",
  "moirai-pal",
@@ -1350,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "http",
  "httparse",
@@ -1373,6 +1361,7 @@ dependencies = [
  "futures-util",
  "libc",
  "loom",
+ "mnemosyne-memory",
  "moirai-async",
  "moirai-core",
  "moirai-executor",
@@ -1389,6 +1378,7 @@ name = "moirai-metrics"
 version = "0.14.0"
 dependencies = [
  "criterion",
+ "mnemosyne-memory",
  "proptest",
 ]
 
@@ -1404,7 +1394,8 @@ dependencies = [
  "js-sys",
  "libc",
  "loom",
- "melinoe",
+ "melinoe 0.11.0",
+ "mnemosyne-memory",
  "moirai-core",
  "png",
  "proptest",
@@ -1428,7 +1419,8 @@ name = "moirai-parallel"
 version = "0.14.1"
 dependencies = [
  "criterion",
- "melinoe",
+ "melinoe 0.11.0",
+ "mnemosyne-memory",
  "moirai-core",
  "moirai-executor",
  "proptest",
@@ -1445,9 +1437,10 @@ dependencies = [
 
 [[package]]
 name = "moirai-quic"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "futures",
+ "mnemosyne-memory",
  "moirai-async",
  "moirai-core",
  "moirai-executor",
@@ -1468,7 +1461,7 @@ dependencies = [
  "criterion",
  "fastrand",
  "futures",
- "melinoe",
+ "melinoe 0.11.0",
  "mnemosyne-memory",
  "moirai-async",
  "moirai-core",
@@ -1491,11 +1484,10 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "criterion",
  "loom",
- "mnemosyne-memory",
  "moirai-core",
  "proptest",
  "static_assertions",
@@ -1518,6 +1510,8 @@ version = "0.14.0"
 dependencies = [
  "criterion",
  "libc",
+ "loom",
+ "melinoe 0.11.0",
  "moirai-core",
  "moirai-utils",
  "proptest",
@@ -1538,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-tls"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "futures-rustls",
  "moirai-async",
@@ -1551,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-transport"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -1565,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-utils"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "criterion",
  "loom",
@@ -2693,7 +2687,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29746e840421bd48031bc4de49f2c17f6cacb9a3da7d3869231bb126262dae87"
 dependencies = [
  "libc",
- "melinoe",
+ "melinoe 0.10.2",
 ]
 
 [[package]]

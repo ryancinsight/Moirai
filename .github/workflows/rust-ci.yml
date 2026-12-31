@@ -184,6 +184,49 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --workspace --all-features --no-deps --document-private-items
 
+  windows-gate:
+    name: Workspace gate (Windows)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust 1.97.0
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.97.0
+          components: clippy,rustfmt
+
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@23869a5bd66c73db3c0ac40331f3206eb23791dc # v2.9.1
+        with:
+          cache-on-failure: false
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9 # v2.84.0
+        with:
+          tool: nextest@0.9.140
+          checksum: true
+
+      - name: Lint Windows workspace
+        run: cargo clippy --locked --workspace --exclude moirai-python --all-features --all-targets -- -D warnings
+
+      - name: Verify production unsafe documentation (Windows)
+        run: cargo clippy --locked --workspace --exclude moirai-python --all-features --lib --bins --no-deps -- -D clippy::undocumented_unsafe_blocks
+
+      - name: Run Windows IPC, WSAPoll transport, and PAL tests
+        run: cargo nextest run --locked -p moirai-core -p moirai-transport -p moirai-pal --all-features
+
+      - name: Run Windows workspace tests
+        run: cargo nextest run --locked --workspace --exclude moirai-python --all-features
+
+      - name: Check Windows workspace doctests
+        run: cargo test --locked --workspace --exclude moirai-python --all-features --doc
+
   msrv:
     name: Rust 1.95 floor check
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
@@ -243,7 +286,8 @@ jobs:
       - name: Run channel and executor interleaving models
         run: >-
           cargo nextest run --locked
-          -p moirai-core --test loom_mpmc_waiter --test loom_spsc_ring
+          -p moirai-core --test loom_mpmc_waiter --test loom_spsc_ring --test loom_lock_free_stack --test loom_unified_channel
+          -p moirai-sync --test loom_resource_pool
           -p moirai-async --test loom_async_mutex --test loom_oneshot --test loom_result_slot --test loom_wake_dedup --test loom_connection_pool
           -p moirai-iter --test loom_retained_ready_set
           -p moirai-utils --test loom_mpmc_queue
@@ -263,6 +307,7 @@ jobs:
           --test loom_lifo_slot
           --test loom_queue_handoff
           --test loom_shutdown_admission
+          --test loom_multi_worker_wake
           --release
 
       - name: Run PAL timer interleaving models
@@ -694,7 +739,7 @@ jobs:
   verdict:
     name: Verification result
     if: ${{ always() }}
-    needs: [workflow-lint, semver, adr-index, lockfile, gate, msrv, loom, supply-chain, fuzz, miri, miri-pr, quic]
+    needs: [workflow-lint, semver, adr-index, lockfile, gate, windows-gate, msrv, loom, supply-chain, fuzz, miri, miri-pr, quic]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}

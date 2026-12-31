@@ -136,6 +136,7 @@ const RESULT_UPDATING_WAITER: u8 = 2;
 const RESULT_WRITING: u8 = 3;
 const RESULT_READY: u8 = 4;
 const RESULT_TAKEN: u8 = 5;
+const RESULT_CLOSED: u8 = 6;
 
 /// A handle that can be parked on and woken once.
 ///
@@ -227,6 +228,33 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
         }
     }
 
+    /// Close the cell without publishing a value, waking any parked waiter.
+    ///
+    /// Used when the producer terminates without producing a `T` (e.g., task
+    /// panic or executor teardown) so a waiting consumer unblocks immediately
+    /// instead of hanging forever. If a result was already published (or the
+    /// cell was already closed), this is a no-op.
+    pub fn close(&self) {
+        let Some(waiting) = begin_completion(&self.state) else {
+            return;
+        };
+
+        self.state.store(RESULT_CLOSED, Ordering::Release);
+
+        if waiting {
+            // SAFETY: `begin_completion` won `WAITING -> WRITING`, which
+            // acquired the waiter published by registration and excludes the
+            // consumer from the waiter cell.
+            unsafe { wake_claimed_waiter(&self.waiter) };
+        }
+    }
+
+    /// Whether the producer closed the cell without publishing a value.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.state.load(Ordering::Acquire) == RESULT_CLOSED
+    }
+
     /// Take the result if the producer has published it.
     pub fn try_take_ready(&self) -> Option<T> {
         if self
@@ -265,7 +293,7 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
     pub fn is_completed(&self) -> bool {
         matches!(
             self.state.load(Ordering::Acquire),
-            RESULT_READY | RESULT_TAKEN
+            RESULT_READY | RESULT_TAKEN | RESULT_CLOSED
         )
     }
 

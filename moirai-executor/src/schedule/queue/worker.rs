@@ -96,12 +96,15 @@ impl WorkerQueues {
         priority: Priority,
         job: ScheduledJob,
     ) -> Option<ScheduledJob> {
+        // Increment the advisory relaxed counter before enqueuing so concurrent
+        // batch steals cannot underflow `len` past 0 before the producer adds 1.
+        self.len.fetch_add(1, Ordering::Relaxed);
         match self.injector.try_enqueue((priority, job)) {
-            Ok(()) => {
-                self.len.fetch_add(1, Ordering::Relaxed);
-                None
+            Ok(()) => None,
+            Err((_priority, job)) => {
+                self.len.fetch_sub(1, Ordering::Relaxed);
+                Some(job)
             }
-            Err((_priority, job)) => Some(job),
         }
     }
 
@@ -202,14 +205,19 @@ impl WorkerQueueOwner {
                 let first_job = batch
                     .next()
                     .expect("invariant: successful batch contains one job");
+                // Credit `self.shared.len` BEFORE publishing stolen jobs to
+                // `self.local_queues` so concurrent thieves stealing from us
+                // cannot underflow `self.shared.len` past 0.
+                let remaining = batch.size_hint().0;
+                if remaining > 0 {
+                    self.shared.len.fetch_add(remaining, Ordering::Relaxed);
+                }
                 let mut pushed_count = 0;
                 for job in batch {
                     self.local_queues[index].push(job);
                     pushed_count += 1;
                 }
-                if pushed_count > 0 {
-                    self.shared.len.fetch_add(pushed_count, Ordering::Relaxed);
-                }
+                debug_assert_eq!(pushed_count, remaining);
                 target.len.fetch_sub(pushed_count + 1, Ordering::Relaxed);
                 return Some(first_job);
             }
@@ -217,21 +225,26 @@ impl WorkerQueueOwner {
 
         // 2. Try to steal from target's injector
         if let Some((_priority, first_job)) = target.injector.try_dequeue() {
+            // Buffer up to 15 extra tasks on the stack so we can credit
+            // `self.shared.len` in a single atomic RMW BEFORE publishing any
+            // of them to `self.local_queues`.
+            let mut stolen: [Option<(Priority, ScheduledJob)>; 15] = [const { None }; 15];
             let mut pushed_count = 0;
-            // Dequeue a batch (up to 15 more tasks to form a batch of 16)
-            while pushed_count < 15 {
-                match target.injector.try_dequeue() {
-                    Some((p, job)) => {
-                        self.local_queues[p.index()].push(job);
-                        pushed_count += 1;
-                    }
-                    _ => {
-                        break;
-                    }
+            while pushed_count < stolen.len() {
+                if let Some(item) = target.injector.try_dequeue() {
+                    stolen[pushed_count] = Some(item);
+                    pushed_count += 1;
+                } else {
+                    break;
                 }
             }
             if pushed_count > 0 {
                 self.shared.len.fetch_add(pushed_count, Ordering::Relaxed);
+                for slot in &mut stolen[..pushed_count] {
+                    if let Some((p, job)) = slot.take() {
+                        self.local_queues[p.index()].push(job);
+                    }
+                }
             }
             target.len.fetch_sub(pushed_count + 1, Ordering::Relaxed);
             return Some(first_job);

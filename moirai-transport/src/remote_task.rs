@@ -14,7 +14,8 @@ pub use capability::{
     RemoteTaskOperationKind, SumU64Capability, build_remote_operation,
 };
 pub use server::{
-    BoundedRemoteTaskServer, RemoteTaskQueueCapacity, RemoteTaskRequestLimit, RemoteTaskServer,
+    BoundBoundedRemoteTaskServer, BoundRemoteTaskServer, BoundedRemoteTaskServer,
+    PROCESS_READY_ADDR_ENV, RemoteTaskQueueCapacity, RemoteTaskRequestLimit, RemoteTaskServer,
     RemoteTaskServerStats, RemoteTaskWorkerCount,
 };
 
@@ -155,11 +156,35 @@ pub struct RemoteTaskClient {
 impl RemoteTaskClient {
     /// Construct a remote task client.
     ///
-    /// A reply address with port `0` requests an operating-system-assigned
-    /// reply port. The client publishes that bound port in each task envelope;
-    /// nonzero ports retain their explicit binding and failure behavior.
+    /// A reply address with port `0` uses the request's bidirectional TCP
+    /// stream directly for the reply frame — halving connections/syscalls and
+    /// coupling the waiter's liveness to the server's socket so a crashed or
+    /// panicked server immediately delivers TCP EOF instead of deadlocking a
+    /// separate reply listener. Nonzero ports retain explicit pre-bound
+    /// callback listener semantics and fail-before-dispatch rejection.
     pub fn new(server: RemoteAddress, reply_to: RemoteAddress) -> Self {
         Self { server, reply_to }
+    }
+
+    /// Open a persistent bidirectional TCP session to this server for repeated
+    /// task executions without per-request TCP handshakes or `TIME_WAIT` port
+    /// exhaustion.
+    ///
+    /// Persistent sessions require inline bidirectional replies
+    /// (`reply_to.port == 0`); calling this with a nonzero callback port
+    /// returns [`TransportError::Closed`].
+    pub fn connect_session(&self) -> TransportResult<RemoteTaskSession> {
+        if self.reply_to.port != 0 {
+            return Err(TransportError::Closed);
+        }
+        let stream = crate::connect_network_stream(&self.server)?;
+        Ok(RemoteTaskSession {
+            stream,
+            reply_to: self.reply_to.clone(),
+            tx_buf: Vec::with_capacity(128),
+            rx_buf: Vec::with_capacity(128),
+            closed: false,
+        })
     }
 
     /// Send a task, wait for its result, and validate the returned id.
@@ -168,35 +193,266 @@ impl RemoteTaskClient {
         task_id: RemoteTaskId,
         operation: RemoteTaskOperation,
     ) -> TransportResult<RemoteTaskResult> {
-        // The receiver must exist before publishing its address. Binding after
-        // send races a fast server reply and can exhaust connection attempts.
-        let reply = NetworkTransport {}.listen(&self.reply_to)?;
-        let reply_to = if self.reply_to.port == 0 {
-            RemoteAddress {
-                host: self.reply_to.host.clone(),
-                port: reply.local_port()?,
-                service: self.reply_to.service.clone(),
-            }
+        let bytes = if self.reply_to.port == 0 {
+            let envelope = RemoteTaskEnvelope {
+                task_id,
+                reply_to: self.reply_to.clone(),
+                operation,
+            };
+            let payload = archive_transport_payload::<ServerPayloadRegion, _>(&envelope)?;
+            let mut stream = crate::connect_network_stream(&self.server)?;
+            crate::write_network_frame_to_stream(&mut stream, &payload.into_bytes())?;
+            crate::read_network_frame_from_stream(&mut stream)?
         } else {
-            self.reply_to.clone()
-        };
-        let envelope = RemoteTaskEnvelope {
-            task_id,
-            reply_to,
-            operation,
+            // The receiver must exist before publishing its address. Binding
+            // after send races a fast server reply and can exhaust connection
+            // attempts, and rejects occupied reply endpoints before dispatch.
+            let reply = NetworkTransport {}.listen(&self.reply_to)?;
+            let envelope = RemoteTaskEnvelope {
+                task_id,
+                reply_to: self.reply_to.clone(),
+                operation,
+            };
+            let payload = archive_transport_payload::<ServerPayloadRegion, _>(&envelope)?;
+            NetworkTransport {}
+                .send(&Address::Remote(self.server.clone()), payload.into_bytes())?;
+            reply.recv()?
         };
 
-        let payload = archive_transport_payload::<ServerPayloadRegion, _>(&envelope)?;
-        NetworkTransport {}.send(&Address::Remote(self.server.clone()), payload.into_bytes())?;
-        let bytes = reply.recv()?;
-        let payload = TransportPayload::<ServerPayloadRegion>::from_bytes(bytes);
-        let message = ArchivedMessage::<RemoteTaskResult>::from_bytes(payload.into_bytes());
-        let view = message.get()?;
-        if view.task_id != task_id {
+        decode_remote_task_result(task_id, bytes)
+    }
+}
+
+/// Persistent bidirectional TCP session for executing multiple remote tasks
+/// over a single connection with reusable framing buffers.
+///
+/// Created by [`RemoteTaskClient::connect_session`]. Steady-state calls reuse
+/// the underlying `TcpStream` and internal send/receive buffers (one write
+/// syscall and one read syscall per RPC, zero per-call TCP handshakes, and
+/// immediate `TransportError::Closed` if the server drops or panics).
+pub struct RemoteTaskSession {
+    stream: std::net::TcpStream,
+    reply_to: RemoteAddress,
+    tx_buf: Vec<u8>,
+    rx_buf: Vec<u8>,
+    closed: bool,
+}
+
+impl RemoteTaskSession {
+    /// Return `true` if this session was poisoned or closed by an unrecoverable
+    /// wire or protocol error.
+    #[must_use]
+    pub const fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    fn poison(&mut self) {
+        self.closed = true;
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+
+    /// Execute one remote task on this persistent bidirectional session.
+    ///
+    /// Pre-write client-side rejections (such as an oversized payload returning
+    /// [`TransportError::Full`]) leave the stream framing intact so the session
+    /// remains usable. Any wire-level I/O error, EOF, oversized server frame,
+    /// malformed reply, or task-id mismatch permanently closes the session so
+    /// subsequent calls fail deterministically with [`TransportError::Closed`]
+    /// instead of reading desynchronized bytes.
+    pub fn execute(
+        &mut self,
+        task_id: RemoteTaskId,
+        operation: RemoteTaskOperation,
+    ) -> TransportResult<RemoteTaskResult> {
+        if self.closed {
             return Err(TransportError::Closed);
         }
 
+        let envelope = RemoteTaskEnvelope {
+            task_id,
+            reply_to: self.reply_to.clone(),
+            operation,
+        };
+        let hint = envelope.archive_size_hint();
+        self.tx_buf.clear();
+        self.tx_buf
+            .reserve(crate::NETWORK_LENGTH_PREFIX_BYTES + hint);
+        self.tx_buf.resize(crate::NETWORK_LENGTH_PREFIX_BYTES, 0u8);
+        envelope.encode_archive(&mut self.tx_buf)?;
+        match crate::write_prefixed_network_frame(&mut self.stream, &mut self.tx_buf) {
+            Ok(()) => {}
+            // Length validation runs before writing to the socket, so `Full`
+            // leaves the stream framing synchronized.
+            Err(TransportError::Full) => return Err(TransportError::Full),
+            Err(err) => {
+                self.poison();
+                return Err(err);
+            }
+        }
+
+        match crate::read_network_frame_into(&mut self.stream, &mut self.rx_buf) {
+            Ok(true) => {}
+            Ok(false) => {
+                self.poison();
+                return Err(TransportError::Closed);
+            }
+            Err(err) => {
+                // Both `Closed` (EOF/timeout/truncated) and `Full` (header
+                // consumed with oversized body left on wire) desynchronize the
+                // stream, so poison the session before returning.
+                self.poison();
+                return Err(err);
+            }
+        }
+
+        let Ok(view) = RemoteTaskResult::view_archive(&self.rx_buf) else {
+            self.poison();
+            return Err(TransportError::Closed);
+        };
+        if view.task_id != task_id {
+            self.poison();
+            return Err(TransportError::Closed);
+        }
         Ok(view.into_owned())
+    }
+}
+
+pub(crate) fn decode_remote_task_result(
+    task_id: RemoteTaskId,
+    bytes: Vec<u8>,
+) -> TransportResult<RemoteTaskResult> {
+    let payload = TransportPayload::<ServerPayloadRegion>::from_bytes(bytes);
+    let message = ArchivedMessage::<RemoteTaskResult>::from_bytes(payload.into_bytes());
+    let view = message.get()?;
+    if view.task_id != task_id {
+        return Err(TransportError::Closed);
+    }
+
+    Ok(view.into_owned())
+}
+
+/// Parent-bound reverse-connect channel for ephemeral child-process servers.
+///
+/// Keeps raw TCP socket handling inside `remote_task` so route consumers never
+/// touch `TcpListener` / `TcpStream` directly while preserving single-stream
+/// bidirectional RPC, zero TOCTOU port binding, and immediate child-exit
+/// detection.
+#[cfg(feature = "scheduler-routes")]
+pub(crate) struct ReverseRemoteTaskChannel {
+    listener: std::net::TcpListener,
+    ready_addr: String,
+    reply_to: RemoteAddress,
+    callback_reply: Option<crate::NetworkListener>,
+}
+
+#[cfg(feature = "scheduler-routes")]
+impl ReverseRemoteTaskChannel {
+    pub(crate) fn bind(reply_to: RemoteAddress) -> TransportResult<Self> {
+        let callback_reply = if reply_to.port != 0 {
+            let reply = NetworkTransport {}.listen(&reply_to)?;
+            reply.set_nonblocking(true)?;
+            Some(reply)
+        } else {
+            None
+        };
+        let listener = std::net::TcpListener::bind(std::net::SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            0,
+        ))
+        .map_err(|_| TransportError::Closed)?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| TransportError::Closed)?;
+        let ready_addr = listener
+            .local_addr()
+            .map_err(|_| TransportError::Closed)?
+            .to_string();
+        Ok(Self {
+            listener,
+            ready_addr,
+            reply_to,
+            callback_reply,
+        })
+    }
+
+    pub(crate) fn ready_addr(&self) -> &str {
+        &self.ready_addr
+    }
+
+    fn accept_from_child(
+        listener: &std::net::TcpListener,
+        process: &mut crate::process::ManagedProcess,
+    ) -> Result<TransportResult<std::net::TcpStream>, crate::process::ProcessError> {
+        const POLL_SLICE: std::time::Duration = std::time::Duration::from_millis(10);
+        let deadline = std::time::Instant::now().checked_add(crate::NETWORK_IO_TIMEOUT);
+        loop {
+            let slice = match deadline {
+                Some(deadline) => {
+                    let Some(rem) = deadline.checked_duration_since(std::time::Instant::now())
+                    else {
+                        return Ok(Err(TransportError::Closed));
+                    };
+                    if rem.is_zero() {
+                        return Ok(Err(TransportError::Closed));
+                    }
+                    rem.min(POLL_SLICE)
+                }
+                None => POLL_SLICE,
+            };
+            match crate::accept_nonblocking_listener_timeout_status(listener, slice) {
+                Ok(stream) => return Ok(Ok(stream)),
+                Err(crate::AcceptWaitError::TimedOut) => {
+                    if process.try_wait()?.is_some() {
+                        return Ok(Err(TransportError::Closed));
+                    }
+                }
+                Err(crate::AcceptWaitError::Closed) => return Ok(Err(TransportError::Closed)),
+            }
+        }
+    }
+
+    pub(crate) fn execute_when_ready(
+        self,
+        task_id: RemoteTaskId,
+        operation: RemoteTaskOperation,
+        process: &mut crate::process::ManagedProcess,
+    ) -> Result<TransportResult<RemoteTaskResult>, crate::process::ProcessError> {
+        let mut stream = match Self::accept_from_child(&self.listener, process)? {
+            Ok(stream) => stream,
+            Err(err) => return Ok(Err(err)),
+        };
+        drop(self.listener);
+
+        let envelope = RemoteTaskEnvelope {
+            task_id,
+            reply_to: self.reply_to,
+            operation,
+        };
+        let payload = match archive_transport_payload::<ServerPayloadRegion, _>(&envelope) {
+            Ok(payload) => payload,
+            Err(err) => return Ok(Err(err)),
+        };
+        if let Err(err) = crate::write_network_frame_to_stream(&mut stream, &payload.into_bytes()) {
+            return Ok(Err(err));
+        }
+        let bytes = match self.callback_reply {
+            Some(reply) => {
+                let mut reply_stream =
+                    match Self::accept_from_child(reply.as_tcp_listener(), process)? {
+                        Ok(stream) => stream,
+                        Err(err) => return Ok(Err(err)),
+                    };
+                match crate::read_network_frame_from_stream(&mut reply_stream) {
+                    Ok(bytes) => bytes,
+                    Err(err) => return Ok(Err(err)),
+                }
+            }
+            None => match crate::read_network_frame_from_stream(&mut stream) {
+                Ok(bytes) => bytes,
+                Err(err) => return Ok(Err(err)),
+            },
+        };
+        Ok(decode_remote_task_result(task_id, bytes))
     }
 }
 
@@ -329,6 +585,36 @@ pub(super) fn execute_remote_task(request: &RemoteTaskEnvelopeView<'_>) -> Remot
         task_id: request.task_id,
         output,
     }
+}
+
+/// Execute `request` and encode the length-prefix-reserved result archive
+/// directly into `tx_buf`, avoiding any intermediate `Vec<u8>` allocation on
+/// `EchoBytes` replies in persistent sessions.
+pub(super) fn encode_prefixed_remote_task_result(
+    request: &RemoteTaskEnvelopeView<'_>,
+    tx_buf: &mut Vec<u8>,
+) -> TransportResult<()> {
+    let body_hint = core::mem::size_of::<u64>()
+        + 1
+        + match request.operation {
+            RemoteTaskOperationView::EchoBytes(bytes) => core::mem::size_of::<u32>() + bytes.len(),
+            RemoteTaskOperationView::SumU64(_) => core::mem::size_of::<u64>(),
+        };
+    tx_buf.clear();
+    tx_buf.reserve(crate::NETWORK_LENGTH_PREFIX_BYTES + body_hint);
+    tx_buf.resize(crate::NETWORK_LENGTH_PREFIX_BYTES, 0u8);
+    tx_buf.extend_from_slice(&request.task_id.get().to_le_bytes());
+    match request.operation {
+        RemoteTaskOperationView::EchoBytes(bytes) => {
+            tx_buf.push(RESULT_BYTES);
+            encode_len_prefixed_bytes(bytes, tx_buf)?;
+        }
+        RemoteTaskOperationView::SumU64(values) => {
+            tx_buf.push(RESULT_U64);
+            tx_buf.extend_from_slice(&values.wrapping_sum().to_le_bytes());
+        }
+    }
+    Ok(())
 }
 
 fn encode_remote_address(address: &RemoteAddress, output: &mut Vec<u8>) -> TransportResult<()> {

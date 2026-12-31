@@ -43,13 +43,10 @@ fn address_book_for_port(port: u16) -> RouteAddressBook {
     )
 }
 
-fn loopback_remote_address() -> RemoteAddress {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+fn ephemeral_remote_address() -> RemoteAddress {
     RemoteAddress {
         host: "127.0.0.1".to_string(),
-        port,
+        port: 0,
         service: "moirai-route".to_string(),
     }
 }
@@ -199,8 +196,11 @@ fn server_route_resolves_to_remote_endpoint_without_sending() {
 
 #[test]
 fn routed_remote_task_client_executes_selected_server_route() {
-    let server_address = loopback_remote_address();
-    let reply_address = loopback_remote_address();
+    let server = RemoteTaskServer::new(ephemeral_remote_address())
+        .bind()
+        .unwrap();
+    let server_address = server.local_address().clone();
+    let reply_address = ephemeral_remote_address();
     let address_book = address_book_for_port(server_address.port);
     let router = HybridRouter::<ServerRoutePolicy>::new(topology(1));
     let sequence = (0..64)
@@ -211,7 +211,6 @@ fn routed_remote_task_client_executes_selected_server_route() {
             )
         })
         .expect("test topology must produce a server route");
-    let server = RemoteTaskServer::new(server_address);
     let server_thread = std::thread::spawn(move || server.serve_one().unwrap());
     let client = RoutedRemoteTaskClient::<ServerRoutePolicy>::new(address_book, reply_address);
     let task_id = RemoteTaskId::new(41);
@@ -233,12 +232,8 @@ fn routed_remote_task_client_executes_selected_server_route() {
 
 #[test]
 fn routed_process_task_client_executes_selected_process_route() {
-    let server_address = loopback_remote_address();
-    let reply_address = RemoteAddress {
-        host: "127.0.0.1".to_string(),
-        port: 0,
-        service: "moirai-route".to_string(),
-    };
+    let server_address = ephemeral_remote_address();
+    let reply_address = ephemeral_remote_address();
     let router = HybridRouter::<HybridRoutePolicy>::new(topology(0));
     let (sequence, process) = process_route_sequence(&router);
     let task_id = RemoteTaskId::new(53);
@@ -249,7 +244,7 @@ fn routed_process_task_client_executes_selected_process_route() {
             "route::tests::process_route_child_serves_one_remote_task",
             "--nocapture",
         ])
-        .env("MOIRAI_PROCESS_TASK_PORT", server_address.port.to_string())
+        .env("MOIRAI_PROCESS_TASK_PORT", "0")
         .env("MOIRAI_PROCESS_TASK_ID", task_id.get().to_string());
     let endpoint = ProcessEndpoint::new(process, spec, server_address);
     let client = RoutedProcessTaskClient::<HybridRoutePolicy>::new(
@@ -275,6 +270,155 @@ fn routed_process_task_client_executes_selected_process_route() {
     assert_eq!(output.result.output, RemoteTaskOutput::U64(466));
     assert_eq!(output.status.outcome, ProcessOutcome::Succeeded);
     assert_eq!(output.status.code, Some(0));
+}
+
+#[test]
+fn routed_process_task_client_fails_fast_when_child_exits_before_announcing_port() {
+    let server_address = ephemeral_remote_address();
+    let reply_address = ephemeral_remote_address();
+    let router = HybridRouter::<HybridRoutePolicy>::new(topology(0));
+    let (sequence, process) = process_route_sequence(&router);
+    // Invoke the test binary with `--list` so it exits immediately with code 0
+    // without binding or announcing any port.
+    let spec = ProcessSpec::new(std::env::current_exe().unwrap()).args(["--list"]);
+    let endpoint = ProcessEndpoint::new(process, spec, server_address);
+    let client = RoutedProcessTaskClient::<HybridRoutePolicy>::new(
+        vec![endpoint],
+        reply_address,
+        ProcessDropPolicy::TerminateOnDrop,
+        ProcessWaitPolicy::new(1_000, Duration::from_millis(1)),
+    );
+
+    let started = std::time::Instant::now();
+    let result = client.execute_selected::<AsyncTask>(
+        &router,
+        Priority::High,
+        sequence,
+        RemoteTaskId::new(54),
+        RemoteTaskOperation::SumU64(vec![1, 2]),
+    );
+    let elapsed = started.elapsed();
+
+    assert!(matches!(
+        result,
+        Err(super::RoutedProcessTaskError::Transport(
+            crate::TransportError::Closed
+        ))
+    ));
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "parent waited {elapsed:?} instead of failing immediately after child exit"
+    );
+}
+
+#[test]
+fn routed_process_task_client_supports_ephemeral_child_with_explicit_callback_port() {
+    let server_address = ephemeral_remote_address();
+    // Pick an available explicit callback port via a temporary probe listener
+    // so we test the `endpoint.task_server.port == 0` + `reply_to.port != 0`
+    // combination end-to-end.
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let reply_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let reply_address = RemoteAddress {
+        host: "127.0.0.1".to_string(),
+        port: reply_port,
+        service: "moirai-route-callback".to_string(),
+    };
+    let router = HybridRouter::<HybridRoutePolicy>::new(topology(0));
+    let (sequence, process) = process_route_sequence(&router);
+    let task_id = RemoteTaskId::new(55);
+    let spec = ProcessSpec::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "route::tests::process_route_child_serves_one_remote_task",
+            "--nocapture",
+        ])
+        .env("MOIRAI_PROCESS_TASK_PORT", "0")
+        .env("MOIRAI_PROCESS_TASK_ID", task_id.get().to_string());
+    let endpoint = ProcessEndpoint::new(process, spec, server_address);
+    let client = RoutedProcessTaskClient::<HybridRoutePolicy>::new(
+        vec![endpoint],
+        reply_address,
+        ProcessDropPolicy::TerminateOnDrop,
+        ProcessWaitPolicy::new(1_000, Duration::from_millis(1)),
+    );
+
+    let (route, output) = client
+        .execute_selected::<AsyncTask>(
+            &router,
+            Priority::High,
+            sequence,
+            task_id,
+            RemoteTaskOperation::SumU64(vec![100, 200, 300]),
+        )
+        .unwrap();
+
+    assert!(matches!(route, SchedulerRoute::Process(_)));
+    assert_eq!(output.result.task_id, task_id);
+    assert_eq!(output.result.output, RemoteTaskOutput::U64(600));
+    assert_eq!(output.status.outcome, ProcessOutcome::Succeeded);
+    assert_eq!(output.status.code, Some(0));
+}
+
+#[test]
+fn routed_process_task_client_fails_fast_when_child_exits_after_connect_on_callback_port() {
+    let server_address = ephemeral_remote_address();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let reply_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let reply_address = RemoteAddress {
+        host: "127.0.0.1".to_string(),
+        port: reply_port,
+        service: "moirai-route-callback-drop".to_string(),
+    };
+    let router = HybridRouter::<HybridRoutePolicy>::new(topology(0));
+    let (sequence, process) = process_route_sequence(&router);
+    let spec = ProcessSpec::new(std::env::current_exe().unwrap()).args([
+        "--ignored",
+        "--exact",
+        "route::tests::process_route_child_connects_then_exits_without_callback_reply",
+        "--nocapture",
+    ]);
+    let endpoint = ProcessEndpoint::new(process, spec, server_address);
+    let client = RoutedProcessTaskClient::<HybridRoutePolicy>::new(
+        vec![endpoint],
+        reply_address,
+        ProcessDropPolicy::TerminateOnDrop,
+        ProcessWaitPolicy::new(1_000, Duration::from_millis(1)),
+    );
+
+    let started = std::time::Instant::now();
+    let result = client.execute_selected::<AsyncTask>(
+        &router,
+        Priority::High,
+        sequence,
+        RemoteTaskId::new(56),
+        RemoteTaskOperation::SumU64(vec![1, 2]),
+    );
+    let elapsed = started.elapsed();
+
+    assert!(matches!(
+        result,
+        Err(super::RoutedProcessTaskError::Transport(
+            crate::TransportError::Closed
+        ))
+    ));
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "parent waited {elapsed:?} on callback listener after child exited"
+    );
+}
+
+#[test]
+#[ignore]
+fn process_route_child_connects_then_exits_without_callback_reply() {
+    let ready_addr = std::env::var(crate::remote_task::PROCESS_READY_ADDR_ENV)
+        .expect("ready addr must be provided");
+    let mut stream = std::net::TcpStream::connect(ready_addr).expect("connect to parent");
+    let _request = crate::read_network_frame_from_stream(&mut stream).expect("read request");
+    // Exit immediately without dialing the explicit callback `reply_to` port.
 }
 
 #[test]

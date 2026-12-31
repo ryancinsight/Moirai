@@ -186,12 +186,16 @@ impl<'a, T: Unpin> Future for SendFuture<'a, T> {
 
 impl<'a, T> Drop for SendFuture<'a, T> {
     fn drop(&mut self) {
-        let waker = if let Some(id) = self.id
-            && let Ok(mut shared) = self.sender.shared.lock()
-            && let DeregisterOutcome::Forwarded(waker) =
-                shared.send_waiters.deregister_and_forward(id)
-        {
-            Some(waker)
+        let waker = if let Some(id) = self.id {
+            let mut shared = self
+                .sender
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match shared.send_waiters.deregister_and_forward(id) {
+                DeregisterOutcome::Forwarded(waker) => Some(waker),
+                _ => None,
+            }
         } else {
             None
         };
@@ -255,16 +259,24 @@ impl<T> Receiver<T> {
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
-        let mut shared = self
-            .shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        shared.closed = true;
-        let wakers = shared.send_waiters.grant_all(());
-        drop(shared);
+        // Reclaim all unreachable buffered payloads immediately when the sole
+        // receiver drops, dropping them outside the mutex lock so held
+        // resources and nested reply channels (e.g. `oneshot::Sender`) unblock
+        // their waiters without waiting for every `Sender` handle to drop.
+        let (wakers, drained) = {
+            let mut shared = self
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            shared.closed = true;
+            let wakers = shared.send_waiters.grant_all(());
+            let drained = std::mem::take(&mut shared.buffer);
+            (wakers, drained)
+        };
         for waker in wakers {
             waker.wake();
         }
+        drop(drained);
     }
 }
 
@@ -317,9 +329,12 @@ impl<'a, T> Future for RecvFuture<'a, T> {
 
 impl<'a, T> Drop for RecvFuture<'a, T> {
     fn drop(&mut self) {
-        if let Some(id) = self.id
-            && let Ok(mut shared) = self.receiver.shared.lock()
-        {
+        if let Some(id) = self.id {
+            let mut shared = self
+                .receiver
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             shared.recv_waiters.deregister(id);
         }
     }

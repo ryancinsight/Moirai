@@ -141,10 +141,9 @@ impl Process {
             0 => {
                 let mut code = 0;
                 // SAFETY: live signaled process handle and exclusive output.
-                check(
-                    unsafe { ffi::GetExitCodeProcess(self.process.as_raw_handle(), &mut code) },
-                    ProcessError::WaitFailed,
-                )?;
+                let got_code =
+                    unsafe { ffi::GetExitCodeProcess(self.process.as_raw_handle(), &mut code) };
+                check(got_code, ProcessError::WaitFailed)?;
                 Ok(Some(ExitStatus::from_raw(code)))
             }
             258 => Ok(None),
@@ -154,10 +153,8 @@ impl Process {
     pub fn terminate(&mut self) -> ProcessResult<()> {
         // SAFETY: job is owned, includes this child and its descendants, and
         // was created by this provider with termination rights.
-        check(
-            unsafe { ffi::TerminateJobObject(self.job.as_raw_handle(), 1) },
-            ProcessError::TerminateFailed,
-        )
+        let terminated = unsafe { ffi::TerminateJobObject(self.job.as_raw_handle(), 1) };
+        check(terminated, ProcessError::TerminateFailed)
     }
 
     pub fn terminate_timeout(&mut self, timeout: Duration) -> ProcessResult<Option<ExitStatus>> {
@@ -170,21 +167,20 @@ impl Process {
         };
         loop {
             let mut accounting = ffi::BasicAccounting::default();
+            let accounting_len = u32::try_from(size_of::<ffi::BasicAccounting>())
+                .map_err(|_| ProcessError::InvalidSpecification)?;
             // SAFETY: class 1 selects the repr(C) basic accounting structure;
             // the owned job and exact-size exclusive output remain live.
-            check(
-                unsafe {
-                    ffi::QueryInformationJobObject(
-                        self.job.as_raw_handle(),
-                        1,
-                        (&raw mut accounting).cast(),
-                        u32::try_from(size_of::<ffi::BasicAccounting>())
-                            .map_err(|_| ProcessError::InvalidSpecification)?,
-                        null_mut(),
-                    )
-                },
-                ProcessError::WaitFailed,
-            )?;
+            let queried = unsafe {
+                ffi::QueryInformationJobObject(
+                    self.job.as_raw_handle(),
+                    1,
+                    (&raw mut accounting).cast(),
+                    accounting_len,
+                    null_mut(),
+                )
+            };
+            check(queried, ProcessError::WaitFailed)?;
             if accounting.active_processes == 0 {
                 return Ok(Some(status));
             }

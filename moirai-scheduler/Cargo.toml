@@ -1,6 +1,6 @@
 [package]
 name = "moirai-scheduler"
-version = "0.14.0"
+version = "0.14.1"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -15,7 +15,6 @@ description = "Work-stealing scheduler implementation for Moirai concurrency lib
 
 [dependencies]
 moirai-core = { workspace = true }
-mnemosyne = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
@@ -32,7 +31,7 @@ loom = { workspace = true }
 [features]
 default = ["mnemosyne"]
 metrics = ["moirai-core/metrics"]
-mnemosyne = ["dep:mnemosyne", "moirai-core/mnemosyne"]
+mnemosyne = ["moirai-core/mnemosyne"]
 
 [lints]
 workspace = true

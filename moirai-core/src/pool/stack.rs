@@ -72,10 +72,31 @@ unsafe impl<T: Send> Sync for StackNode<T> {}
 /// - Thread-safe: All operations are lock-free
 pub struct LockFreeStack<T> {
     nodes: Box<[StackNode<T>]>,
-    occupied_head: AtomicU64,
-    free_head: AtomicU64,
-    len: AtomicUsize,
+    occupied_head: CacheAligned<AtomicU64>,
+    free_head: CacheAligned<AtomicU64>,
+    len: CacheAligned<AtomicUsize>,
 }
+
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+    use moirai_utils::DESTRUCTIVE_INTERFERENCE_SIZE;
+
+    let sector = DESTRUCTIVE_INTERFERENCE_SIZE;
+    assert!(align_of::<LockFreeStack<u64>>() == sector);
+    assert!(size_of::<LockFreeStack<u64>>() == 4 * sector);
+    let nodes = offset_of!(LockFreeStack<u64>, nodes) / sector;
+    let occupied = offset_of!(LockFreeStack<u64>, occupied_head) / sector;
+    let free = offset_of!(LockFreeStack<u64>, free_head) / sector;
+    let len = offset_of!(LockFreeStack<u64>, len) / sector;
+    assert!(
+        nodes != occupied
+            && nodes != free
+            && nodes != len
+            && occupied != free
+            && occupied != len
+            && free != len
+    );
+};
 
 /// Default slot count for [`LockFreeStack::new`].
 ///
@@ -120,57 +141,55 @@ impl<T> LockFreeStack<T> {
 
         Self {
             nodes: nodes.into_boxed_slice(),
-            occupied_head: AtomicU64::new(
+            occupied_head: CacheAligned::new(AtomicU64::new(
                 PackedState {
                     index: SENTINEL,
                     generation: 0,
                 }
                 .to_u64(),
-            ),
-            free_head: AtomicU64::new(
+            )),
+            free_head: CacheAligned::new(AtomicU64::new(
                 PackedState {
                     index: if capacity > 0 { 0 } else { SENTINEL },
                     generation: 0,
                 }
                 .to_u64(),
-            ),
-            len: AtomicUsize::new(0),
+            )),
+            len: CacheAligned::new(AtomicUsize::new(0)),
         }
     }
 
     #[inline]
     fn push_list(&self, head: &AtomicU64, index: u32) {
+        let mut current_val = head.load(Ordering::Relaxed);
         loop {
-            let current_val = head.load(Ordering::Acquire);
             let state = PackedState::from_u64(current_val);
 
             self.nodes[index as usize]
                 .next
-                .store(state.index, Ordering::Release);
+                .store(state.index, Ordering::Relaxed);
 
             let new_state = PackedState {
                 index,
                 generation: state.generation.wrapping_add(1),
             };
 
-            if head
-                .compare_exchange_weak(
-                    current_val,
-                    new_state.to_u64(),
-                    Ordering::Release,
-                    Ordering::Relaxed,
-                )
-                .is_ok()
-            {
-                break;
+            match head.compare_exchange_weak(
+                current_val,
+                new_state.to_u64(),
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => current_val = actual,
             }
         }
     }
 
     #[inline]
     fn pop_list(&self, head: &AtomicU64) -> Option<u32> {
+        let mut current_val = head.load(Ordering::Acquire);
         loop {
-            let current_val = head.load(Ordering::Acquire);
             let state = PackedState::from_u64(current_val);
             if state.index == SENTINEL {
                 return None;
@@ -178,7 +197,7 @@ impl<T> LockFreeStack<T> {
 
             let next = self.nodes[state.index as usize]
                 .next
-                .load(Ordering::Acquire);
+                .load(Ordering::Relaxed);
 
             let new_state = PackedState {
                 index: next,
@@ -187,17 +206,15 @@ impl<T> LockFreeStack<T> {
 
             // Acquire on success pairs with Release pushes (closing any
             // ABA-wrap ordering edge; logical ABA relies on generation width).
-            // The initial Acquire load is still needed before reading `next`.
-            if head
-                .compare_exchange_weak(
-                    current_val,
-                    new_state.to_u64(),
-                    Ordering::Acquire,
-                    Ordering::Relaxed,
-                )
-                .is_ok()
-            {
-                return Some(state.index);
+            // Acquire on failure refreshes visibility before reloading `next`.
+            match head.compare_exchange_weak(
+                current_val,
+                new_state.to_u64(),
+                Ordering::Acquire,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(state.index),
+                Err(actual) => current_val = actual,
             }
         }
     }
@@ -208,7 +225,7 @@ impl<T> LockFreeStack<T> {
     /// Returns `Err(item)` — handing the value back to the caller — when every
     /// slot is occupied. The item is never silently dropped.
     pub fn push(&self, item: T) -> core::result::Result<(), T> {
-        if let Some(index) = self.pop_list(&self.free_head) {
+        if let Some(index) = self.pop_list(&self.free_head.0) {
             // SAFETY: `index` was exclusively acquired from the free list, so no
             // other thread reads or writes this slot until it is published to
             // the occupied list below.
@@ -217,8 +234,8 @@ impl<T> LockFreeStack<T> {
             }
             // Increment `len` before publishing `index` so a racing `pop`
             // cannot observe the pushed node and wrap `len` to `usize::MAX`.
-            self.len.fetch_add(1, Ordering::Relaxed);
-            self.push_list(&self.occupied_head, index);
+            self.len.0.fetch_add(1, Ordering::Relaxed);
+            self.push_list(&self.occupied_head.0, index);
             Ok(())
         } else {
             Err(item)
@@ -227,12 +244,12 @@ impl<T> LockFreeStack<T> {
 
     /// Pop an item from the stack.
     pub fn pop(&self) -> Option<T> {
-        if let Some(index) = self.pop_list(&self.occupied_head) {
-            self.len.fetch_sub(1, Ordering::Release);
+        if let Some(index) = self.pop_list(&self.occupied_head.0) {
+            self.len.0.fetch_sub(1, Ordering::Relaxed);
             // SAFETY: `index` was exclusively acquired from the occupied list;
             // the slot was initialized by the `push` that published it there.
             let item = unsafe { (*self.nodes[index as usize].data.get()).assume_init_read() };
-            self.push_list(&self.free_head, index);
+            self.push_list(&self.free_head.0, index);
             Some(item)
         } else {
             None
@@ -241,7 +258,7 @@ impl<T> LockFreeStack<T> {
 
     /// Get the current length of the stack.
     pub fn len(&self) -> usize {
-        self.len.load(Ordering::Acquire)
+        self.len.0.load(Ordering::Relaxed)
     }
 
     /// Check if the stack is empty.
