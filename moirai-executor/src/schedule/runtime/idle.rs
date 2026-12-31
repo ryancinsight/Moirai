@@ -47,11 +47,12 @@ impl IdleBitset {
         self.words[word].fetch_or(bit, Ordering::SeqCst);
     }
 
-    /// Mark `id` as no longer parked.
+    /// Mark `id` as no longer parked, returning `true` if the bit was still set
+    /// (i.e. no producer claimed it before the worker cleared it).
     #[inline]
-    pub(super) fn clear(&self, id: usize) {
+    pub(super) fn clear(&self, id: usize) -> bool {
         let (word, bit) = (id / BITS_PER_WORD, 1u64 << (id % BITS_PER_WORD));
-        self.words[word].fetch_and(!bit, Ordering::SeqCst);
+        (self.words[word].fetch_and(!bit, Ordering::SeqCst) & bit) != 0
     }
 
     /// Atomically claim one parked worker, clearing its bit, and return its id.

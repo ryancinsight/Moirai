@@ -27,6 +27,7 @@
 
 use crate::policy::{Decide, ExecutionPolicy};
 use moirai_core::error::ExecutorError;
+use moirai_core::executor::ExecutorControl;
 use moirai_executor::{HybridExecutor, SyncTask, global};
 use std::sync::Mutex;
 
@@ -189,6 +190,9 @@ where
     B: FnOnce() -> RB,
     RA: Send,
 {
+    if executor.worker_count() <= 1 {
+        return (left(), right());
+    }
     // Only the left branch crosses a lane boundary, so only it needs a shared
     // slot. The right branch stays on this thread and is reborrowed by the
     // scope body, which leaves it runnable here if the body returns early.

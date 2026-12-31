@@ -225,8 +225,10 @@ impl SharedMemory {
             }
 
             if libc::ftruncate(fd, mapping_length) < 0 {
+                let error = last_os_error();
                 libc::close(fd);
-                return Err(last_os_error());
+                libc::shm_unlink(c_name.as_ptr());
+                return Err(error);
             }
 
             if let Err(error) = reserve_backing_store(fd, mapping_length) {
@@ -250,8 +252,10 @@ impl SharedMemory {
             );
 
             if ptr == libc::MAP_FAILED {
+                let error = last_os_error();
                 libc::close(fd);
-                return Err(last_os_error());
+                libc::shm_unlink(c_name.as_ptr());
+                return Err(error);
             }
 
             Ok(Self {
@@ -326,8 +330,9 @@ impl SharedMemory {
             );
 
             if ptr == libc::MAP_FAILED {
+                let error = last_os_error();
                 libc::close(fd);
-                return Err(last_os_error());
+                return Err(error);
             }
 
             Ok(Self {

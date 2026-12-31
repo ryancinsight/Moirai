@@ -20,16 +20,11 @@ impl Wake for AsyncTask {
         if self.completed.load(Ordering::Acquire) {
             return;
         }
-        if !self
-            .is_queued
-            // `is_queued` is a linearization flag for enqueue deduplication,
-            // not a publication channel. The queue's per-slot Release/Acquire
-            // sequence publishes the task itself; this RMW only orders the
-            // false -> true transition against `process_pending_tasks`'
-            // corresponding clear. Relaxed is therefore sufficient and avoids
-            // a global ordering edge on every wake.
-            .swap(true, Ordering::Relaxed)
-        {
+        // SeqCst fence forms the waker half of the Dekker handshake with
+        // `process_pending_tasks`: the producer's `ready.store(Release)` cannot
+        // reorder after this `swap(AcqRel)`.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if !self.is_queued.swap(true, Ordering::AcqRel) {
             // The executor may be gone (a reactor or timer thread woke a task
             // after its executor dropped); nothing will poll it then.
             if let Some(run_queue) = self.run_queue.upgrade() {

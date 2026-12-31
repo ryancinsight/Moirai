@@ -275,3 +275,26 @@ fn dropping_an_awaiting_handle_releases_its_waker() {
     assert_eq!(executor.stats().tasks_completed, 1);
     assert_eq!(counter.0.load(Ordering::SeqCst), 0, "no wake after drop");
 }
+
+#[test]
+fn block_on_activates_executor_reactor_and_resets_running_on_panic() {
+    let executor = AsyncExecutor::new().expect("executor must build");
+    let expected = std::ptr::from_ref(executor.reactor()).addr();
+    let observed = executor.block_on(async move {
+        IoReactor::with_current(|reactor| {
+            reactor.is_some_and(|r| std::ptr::from_ref(r).addr() == expected)
+        })
+    });
+    assert!(observed, "block_on must activate its own reactor");
+    assert!(!executor.running.load(Ordering::Relaxed));
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        executor.block_on(async {
+            panic!("block_on panic check");
+        });
+    }));
+    // `spawn` contains task panics inside the task future, or unwinds; either
+    // way `running` must be cleared once `block_on` exits.
+    let _ = panicked;
+    assert!(!executor.running.load(Ordering::Relaxed));
+}

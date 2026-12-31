@@ -14,17 +14,19 @@
 //! completes after the job has returned from the handle, so the cursor lock
 //! is already released. No cycle with the cursor lock is possible.
 
-use std::future::poll_fn;
+use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Poll, Waker};
+use std::task::{Context, Poll, Waker};
 
 #[derive(Default)]
 struct Counters {
     issued: u64,
     completed: u64,
+    next_waiter_id: u64,
     /// Observers waiting for `completed` to reach their target.
-    waiters: Vec<(u64, Waker)>,
+    waiters: Vec<(u64, u64, Waker)>,
 }
 
 /// Counts the stream operations a handle has queued and finished.
@@ -35,6 +37,56 @@ pub(super) struct Fence {
 
 /// One queued stream operation; completes the fence entry on drop.
 pub(super) struct Ticket(Arc<Fence>);
+
+struct SettledFuture<'a> {
+    fence: &'a Fence,
+    target: u64,
+    waiter_id: Option<u64>,
+}
+
+impl Future for SettledFuture<'_> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut counters = self
+            .fence
+            .counters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if counters.completed >= self.target {
+            if let Some(id) = self.waiter_id.take() {
+                counters.waiters.retain(|(wid, _, _)| *wid != id);
+            }
+            return Poll::Ready(());
+        }
+        if let Some(id) = self.waiter_id
+            && let Some((_, _, waker)) = counters.waiters.iter_mut().find(|(wid, _, _)| *wid == id)
+        {
+            if !waker.will_wake(cx.waker()) {
+                *waker = cx.waker().clone();
+            }
+            return Poll::Pending;
+        }
+        let id = counters.next_waiter_id;
+        counters.next_waiter_id = counters.next_waiter_id.wrapping_add(1);
+        counters.waiters.push((id, self.target, cx.waker().clone()));
+        self.waiter_id = Some(id);
+        Poll::Pending
+    }
+}
+
+impl Drop for SettledFuture<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.waiter_id.take() {
+            let mut counters = self
+                .fence
+                .counters
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            counters.waiters.retain(|(wid, _, _)| *wid != id);
+        }
+    }
+}
 
 impl Fence {
     /// Record a stream operation about to be queued.
@@ -53,20 +105,11 @@ impl Fence {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .issued;
-        poll_fn(|cx| {
-            let mut counters = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
-            if counters.completed >= target {
-                return Poll::Ready(());
-            }
-            if !counters
-                .waiters
-                .iter()
-                .any(|(waiting_for, waker)| *waiting_for == target && waker.will_wake(cx.waker()))
-            {
-                counters.waiters.push((target, cx.waker().clone()));
-            }
-            Poll::Pending
-        })
+        SettledFuture {
+            fence: self,
+            target,
+            waiter_id: None,
+        }
         .await;
     }
 }
@@ -89,13 +132,70 @@ impl Drop for Ticket {
             let (due, waiting): (Vec<_>, Vec<_>) = counters
                 .waiters
                 .drain(..)
-                .partition(|(target, _)| *target <= completed);
+                .partition(|(_, target, _)| *target <= completed);
             counters.waiters = waiting;
-            due.into_iter().map(|(_, waker)| waker).collect()
+            due.into_iter().map(|(_, _, waker)| waker).collect()
         };
         for waker in due {
             // One observer's panicking waker must not strand the others.
             let _contained = catch_unwind(AssertUnwindSafe(|| waker.wake()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::Wake;
+
+    struct NoopWaker(AtomicUsize);
+    impl Wake for NoopWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn dropped_settled_future_releases_waker_and_replaces_on_migration() {
+        let fence = Arc::new(Fence::default());
+        let _ticket = fence.issue();
+        let w1 = Arc::new(NoopWaker(AtomicUsize::new(0)));
+        let w2 = Arc::new(NoopWaker(AtomicUsize::new(0)));
+        let waker1 = Waker::from(Arc::clone(&w1));
+        let waker2 = Waker::from(Arc::clone(&w2));
+
+        {
+            let mut fut = std::pin::pin!(fence.settled());
+            let mut cx1 = Context::from_waker(&waker1);
+            assert!(fut.as_mut().poll(&mut cx1).is_pending());
+            assert_eq!(Arc::strong_count(&w1), 3);
+
+            // Migrating to a second waker must replace in place, not append.
+            let mut cx2 = Context::from_waker(&waker2);
+            assert!(fut.as_mut().poll(&mut cx2).is_pending());
+            assert_eq!(Arc::strong_count(&w1), 2);
+            assert_eq!(Arc::strong_count(&w2), 3);
+            assert_eq!(
+                fence
+                    .counters
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .waiters
+                    .len(),
+                1
+            );
+        }
+
+        // Dropping the pending future must immediately release its waker.
+        assert_eq!(Arc::strong_count(&w2), 2);
+        assert!(
+            fence
+                .counters
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .waiters
+                .is_empty()
+        );
     }
 }
