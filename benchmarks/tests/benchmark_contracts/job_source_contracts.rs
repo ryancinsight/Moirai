@@ -45,7 +45,7 @@ fn scheduler_scope_buffers_inline_scheduled_jobs() {
     let source = read_benchmark("../moirai-executor/src/schedule/runtime/mod.rs");
 
     for required in [
-        "jobs: RefCell<Vec<ScheduledJob>>",
+        "jobs: RefCell<PendingJobs>",
         "self.state().register_task()",
         "let complete = move |succeeded: bool|",
         "ScheduledJob::new_scoped_with_completion(task, complete)",

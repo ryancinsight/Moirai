@@ -214,10 +214,11 @@ impl<T: Send + Sync + 'static> ParallelIterator for VecParIter<T> {
         // that only deallocates raw storage after every shard has completed or
         // dropped. Each shard owns a strictly disjoint initialized range and
         // moves/drops its elements directly with zero intermediate Vec copies.
-        let mut data = std::mem::ManuallyDrop::new(self.data);
+        let mut data = self.data;
         let len = data.len();
         let cap = data.capacity();
         let base = data.as_mut_ptr();
+        std::mem::forget(data);
         let _guard = OwnedVecBufferGuard { base, cap };
         let shard = OwnedSliceShard {
             ptr: base,
@@ -237,7 +238,7 @@ struct OwnedVecBufferGuard<T> {
 
 impl<T> Drop for OwnedVecBufferGuard<T> {
     fn drop(&mut self) {
-        // SAFETY: `base` and `cap` came from a `ManuallyDrop<Vec<T>>`, every
+        // SAFETY: `base` and `cap` came from a forgotten `Vec<T>`, every
         // child `OwnedSliceShard` has finished or dropped before this root
         // guard drops, and length 0 releases only the allocation (no element
         // double-drop).

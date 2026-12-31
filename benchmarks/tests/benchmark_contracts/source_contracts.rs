@@ -413,8 +413,8 @@ fn work_class_routing_stays_zero_sized_and_static() {
         // SeqCst completion epoch: `is_quiescent` brackets its counter loads
         // with these counters (loom_join_snapshot). A Relaxed increment lets a
         // joiner miss a child admitted by a finishing job.
-        "completed_tasks.fetch_add(1, Ordering::SeqCst)",
-        "failed_tasks.fetch_add(1, Ordering::SeqCst)",
+        "completed_counter.fetch_add(1, Ordering::SeqCst)",
+        "failed_counter.fetch_add(1, Ordering::SeqCst)",
         // SeqCst, not AcqRel: this decrement is one half of the join()
         // quiescence Dekker handshake closed in 4d790a9 ("Close join()
         // quiescence lost-wakeup (AcqRel -> SeqCst)"), loom-verified by
