@@ -361,14 +361,23 @@ impl Reactor for EpollReactor {
         let Some(current) = registrations.get(fd) else {
             return Ok(());
         };
-        self.update_epoll_interest(
+        let result = self.update_epoll_interest(
             libc::EPOLL_CTL_DEL,
             fd,
             current.interest,
             current.generation,
-        )?;
-        registrations.remove(fd);
-        Ok(())
+        );
+        match result {
+            Ok(()) => {
+                registrations.remove(fd);
+                Ok(())
+            }
+            Err(error) if registration_is_absent(&error) => {
+                registrations.remove(fd);
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn poll_events(&self, timeout: Option<Duration>) -> io::Result<Vec<Event>> {

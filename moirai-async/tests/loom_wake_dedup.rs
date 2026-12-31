@@ -84,3 +84,39 @@ fn dequeue_clear_and_wake_swap_never_duplicate_or_lose_entry() {
         );
     });
 }
+
+#[test]
+fn readiness_release_acquire_with_seqcst_fences_never_loses_wakeup() {
+    loom::model(|| {
+        let ready = Arc::new(AtomicBool::new(false));
+        let is_queued = Arc::new(AtomicBool::new(true));
+        let enqueued = Arc::new(AtomicBool::new(false));
+
+        let c_ready = Arc::clone(&ready);
+        let c_queued = Arc::clone(&is_queued);
+        let consumer = thread::spawn(move || {
+            c_queued.store(false, Ordering::Release);
+            loom::sync::atomic::fence(Ordering::SeqCst);
+            c_ready.load(Ordering::Acquire)
+        });
+
+        let w_ready = Arc::clone(&ready);
+        let w_queued = Arc::clone(&is_queued);
+        let w_enqueued = Arc::clone(&enqueued);
+        let waker = thread::spawn(move || {
+            w_ready.store(true, Ordering::Release);
+            loom::sync::atomic::fence(Ordering::SeqCst);
+            if !w_queued.swap(true, Ordering::AcqRel) {
+                w_enqueued.store(true, Ordering::SeqCst);
+            }
+        });
+
+        let saw_ready = consumer.join().unwrap();
+        waker.join().unwrap();
+        let did_enqueue = enqueued.load(Ordering::SeqCst);
+        assert!(
+            saw_ready || did_enqueue,
+            "lost wakeup: consumer saw ready=false and waker did not re-enqueue"
+        );
+    });
+}

@@ -75,7 +75,7 @@ impl IoReactor {
             .registered_fds
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        self.platform_reactor.unregister_fd(fd)?;
+        let result = self.platform_reactor.unregister_fd(fd);
         let key = FdKey::from(fd);
         #[cfg(windows)]
         self.platform_generations
@@ -86,6 +86,6 @@ impl IoReactor {
         let displaced = fds.remove(&key);
         drop(fds);
         drop(displaced);
-        Ok(())
+        result
     }
 }

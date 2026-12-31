@@ -178,14 +178,14 @@ pub(crate) fn read_network_frame_from_stream(stream: &mut impl Read) -> Transpor
     Ok(data)
 }
 
-fn socket_address(address: &RemoteAddress) -> String {
-    format!("{}:{}", address.host, address.port)
+fn socket_address(address: &RemoteAddress) -> (&str, u16) {
+    (address.host.as_str(), address.port)
 }
 
 fn connect_network_stream(address: &RemoteAddress) -> TransportResult<TcpStream> {
     let socket = socket_address(address);
     for attempt in 0..NETWORK_CONNECT_ATTEMPTS {
-        match TcpStream::connect(&socket) {
+        match TcpStream::connect(socket) {
             Ok(stream) => {
                 // Bound writes so a peer whose receive buffer fills (and never
                 // drains) cannot block the sender indefinitely.
@@ -202,4 +202,19 @@ fn connect_network_stream(address: &RemoteAddress) -> TransportResult<TcpStream>
     }
 
     Err(TransportError::Closed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn socket_address_preserves_bare_ipv6_literal() {
+        let addr = RemoteAddress {
+            host: "::1".to_string(),
+            port: 0,
+            service: "test".to_string(),
+        };
+        assert_eq!(socket_address(&addr), ("::1", 0));
+    }
 }

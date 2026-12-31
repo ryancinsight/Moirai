@@ -146,12 +146,11 @@ impl AsyncExecutor {
     /// Process all pending tasks.
     pub(crate) fn process_pending_tasks(&self) {
         while let Some(task) = self.run_queue.try_dequeue() {
-            // `is_queued` only linearizes enqueue deduplication. The queue's
-            // slot sequence already publishes the task with Release/Acquire;
-            // this clear pairs with the waker's atomic RMW solely to choose
-            // whether a wake owns a new queue entry, so it needs no global
-            // ordering edge.
-            task.is_queued.store(false, Ordering::Relaxed);
+            // Release + SeqCst fence forms the consumer half of the Dekker
+            // handshake with `AsyncTask::wake_by_ref`: this clear cannot sink
+            // below the future's `ready.load(Acquire)` inside `poll`.
+            task.is_queued.store(false, Ordering::Release);
+            std::sync::atomic::fence(Ordering::SeqCst);
 
             let waker = Waker::from(Arc::clone(&task));
             let mut context = Context::from_waker(&waker);
@@ -227,32 +226,43 @@ impl AsyncExecutor {
         let mut cx = Context::from_waker(Waker::noop());
         let mut pin_handle = std::pin::pin!(handle);
 
-        // Relaxed on both stores: `block_on` drives the loop on this thread and
-        // never reads the flag, so neither store carries a happens-before
-        // obligation. They exist so an observer (`stop`, diagnostics) sees the
-        // executor as busy for the duration; coherence at Relaxed is all that
-        // needs.
-        self.running.store(true, Ordering::Relaxed);
-
-        loop {
-            self.process_pending_tasks();
-
-            match pin_handle.as_mut().poll(&mut cx) {
-                Poll::Ready(result) => {
-                    self.running.store(false, Ordering::Relaxed);
-                    return result;
-                }
-                Poll::Pending => {}
-            }
-
-            if self.run_queue.is_empty() {
-                self.reactor.run_iteration(None).ok();
-            } else {
-                self.reactor
-                    .run_iteration(Some(std::time::Duration::from_millis(0)))
-                    .ok();
+        struct RunningGuard<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for RunningGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Relaxed);
             }
         }
+
+        // Relaxed on both stores: `block_on` drives the loop on this thread and
+        // never reads the flag, so neither store carries a happens-before
+        // obligation. The guard ensures `running` resets even if `poll` panics.
+        self.running.store(true, Ordering::Relaxed);
+        let _running_guard = RunningGuard(&self.running);
+
+        self.reactor.with_active(|| {
+            loop {
+                self.process_pending_tasks();
+
+                match pin_handle.as_mut().poll(&mut cx) {
+                    Poll::Ready(result) => return result,
+                    Poll::Pending => {}
+                }
+
+                let timeout = if self.run_queue.is_empty() {
+                    None
+                } else {
+                    Some(std::time::Duration::from_millis(0))
+                };
+                if let Err(error) = self.reactor.run_iteration(timeout) {
+                    match error.kind() {
+                        std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock => {
+                            continue;
+                        }
+                        _ => panic!("async executor reactor failed during block_on: {error}"),
+                    }
+                }
+            }
+        })
     }
 
     /// Get access to the underlying I/O reactor for advanced operations.

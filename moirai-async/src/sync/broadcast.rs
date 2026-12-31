@@ -203,8 +203,9 @@ impl<T: Clone> BroadcastReceiver<T> {
             .expect("invariant: unread offset is bounded by the message queue length");
         let found = state.messages.get(offset).map(|(seq, message)| {
             debug_assert_eq!(*seq, self.position + 1, "broadcast sequences must be dense");
+            let cloned = message.clone();
             self.position = *seq;
-            message.clone()
+            cloned
         });
         if let Some(message) = found {
             if let Some(subscriber) = state.subscribers.get_mut(self.id) {
@@ -267,8 +268,9 @@ impl<T: Clone> BroadcastReceiver<T> {
             .expect("invariant: unread offset is bounded by the message queue length");
         let found_msg = state.messages.get(offset).map(|(seq, message)| {
             debug_assert_eq!(*seq, self.position + 1, "broadcast sequences must be dense");
+            let cloned = message.clone();
             self.position = *seq;
-            (*seq, message.clone())
+            (*seq, cloned)
         });
 
         if let Some((_, message)) = found_msg {
@@ -295,9 +297,11 @@ impl<T: Clone> Clone for BroadcastReceiver<T> {
 
 impl<T> Drop for BroadcastReceiver<T> {
     fn drop(&mut self) {
-        if let Ok(mut state) = self.state.lock() {
-            state.subscribers.remove(self.id);
-        }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.subscribers.remove(self.id);
     }
 }
 
@@ -321,11 +325,14 @@ impl<'a, T> Drop for BroadcastRecv<'a, T> {
         // (and retain until overwritten). This mirrors `WatchChanged::drop`. The
         // future holds `&mut BroadcastReceiver`, so it is the unique registrant
         // for this receiver id — clearing here cannot drop another future's waker.
-        if let Ok(mut state) = self.receiver.state.lock() {
-            let id = self.receiver.id;
-            if let Some(subscriber) = state.subscribers.get_mut(id) {
-                subscriber.waker = None;
-            }
+        let mut state = self
+            .receiver
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = self.receiver.id;
+        if let Some(subscriber) = state.subscribers.get_mut(id) {
+            subscriber.waker = None;
         }
     }
 }
@@ -439,5 +446,45 @@ mod tests {
             vec![(3, 30)],
             "the next send must retain only the new unread message"
         );
+    }
+
+    #[test]
+    fn panicking_clone_does_not_skip_message_or_leak_subscriber_on_drop() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::sync::atomic::AtomicBool;
+
+        struct PanicOnce {
+            value: u32,
+            armed: Arc<AtomicBool>,
+        }
+        impl Clone for PanicOnce {
+            fn clone(&self) -> Self {
+                if self.armed.swap(false, Ordering::SeqCst) {
+                    panic!("clone boom");
+                }
+                Self {
+                    value: self.value,
+                    armed: Arc::clone(&self.armed),
+                }
+            }
+        }
+
+        let armed = Arc::new(AtomicBool::new(true));
+        let (tx, mut rx) = Broadcast::<PanicOnce>::new(4);
+        tx.send(PanicOnce {
+            value: 99,
+            armed: Arc::clone(&armed),
+        })
+        .expect("send must succeed");
+
+        assert!(catch_unwind(AssertUnwindSafe(|| rx.try_recv())).is_err());
+        // Message must not be skipped after the panicking clone.
+        let got = rx
+            .try_recv()
+            .expect("retry must deliver undelivered message");
+        assert_eq!(got.value, 99);
+        // Dropping receiver after mutex poisoning must still decrement count.
+        drop(rx);
+        assert_eq!(tx.receiver_count(), 0);
     }
 }

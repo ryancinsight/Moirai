@@ -4,10 +4,8 @@
 //! across different iterator implementations, following DRY and SOLID principles.
 
 use std::marker::PhantomData;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
-
-static PROCESS_PARALLELISM: OnceLock<usize> = OnceLock::new();
 
 /// Finishes a global-executor indexed fan-out made with
 /// `for_each_indexed_or_inline`.
@@ -48,15 +46,11 @@ pub(crate) fn fan_out_chunks(count: usize, run_chunk: &(dyn Fn(usize) + Sync)) {
     );
 }
 
-/// Returns the process-available parallelism count without discovering machine
-/// topology that iterator chunk planning does not consume.
-///
-/// The count is fixed on first use, matching the process-global executor's
-/// lifetime. This also keeps Linux cgroup discovery—which allocates temporary
-/// path and read buffers—out of every iterator construction.
+/// Returns the process-available parallelism count derived once via
+/// `moirai_core::logical_parallelism()`.
 #[inline]
 pub(crate) fn process_parallelism() -> usize {
-    *PROCESS_PARALLELISM.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from))
+    moirai_core::executor::logical_parallelism()
 }
 
 /// A pointer wrapper shared across worker threads for zero-copy fan-out.
