@@ -1242,7 +1242,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "aequitas",
  "criterion",
@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "aequitas",
  "bytemuck",
@@ -1338,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "criterion",
  "loom",
@@ -1363,7 +1363,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "http",
  "httparse",
@@ -1378,7 +1378,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-iter"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "criterion",
  "futures",
@@ -1408,7 +1408,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-pal"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-parallel"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "criterion",
  "melinoe",
@@ -1459,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-quic"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "futures",
  "moirai-async",
@@ -1505,7 +1505,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "criterion",
  "loom",
@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-sync"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "criterion",
  "libc",
@@ -1552,7 +1552,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-tls"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "futures-rustls",
  "moirai-async",
@@ -1565,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-transport"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "bytemuck",
  "criterion",
