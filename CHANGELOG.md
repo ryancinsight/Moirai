@@ -5,7 +5,16 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## Moirai providers 0.15.0 and moirai-gpu 0.14.0
+
+### Migration
+
+- Upgrade `moirai-core`, `moirai-pal`, `moirai-async`, `moirai-scheduler`,
+  `moirai-executor`, `moirai-transport` and `moirai-parallel` together to
+  `0.15` wherever used. An older scheduler can pull in a second core and
+  memory provider. Cargo treats these pre-1.0 minor lines as incompatible.
+- Use `moirai-gpu` 0.14 for the typed SRAM planner. This release covers the
+  packages above. The runtime facade and QUIC have separate release gates.
 
 ### Changed
 
@@ -18,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use the same Aequitas line. Published Moirai 0.14.0 core and async packages
   use Aequitas 0.12.
 
-## moirai-parallel — Unreleased
+### moirai-parallel 0.15.0
 
 ### Fixed
 
@@ -30,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `wasm32-wasip1-threads` also runs in line on a stable compiler, which cannot
   tell it from `wasm32-wasip1`.
 
-## moirai-executor 0.14.2 — Unreleased
+### moirai-executor 0.15.0
 
 ### Changed
 
