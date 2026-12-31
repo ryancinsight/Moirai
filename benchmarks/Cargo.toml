@@ -17,7 +17,7 @@ moirai-scheduler = { path = "../moirai-scheduler", version = "0.15.0" }
 moirai-sync = { path = "../moirai-sync", version = "0.14.0" }
 moirai-transport = { path = "../moirai-transport", version = "0.15.0", features = ["scheduler-routes"] }
 moirai-utils = { path = "../moirai-utils", version = "0.14.0" }
-moirai-iter = { path = "../moirai-iter", version = "0.14.0" }
+moirai-iter = { path = "../moirai-iter", version = "0.15.0" }
 moirai-async = { path = "../moirai-async", version = "0.15.0" }
 moirai-metrics = { path = "../moirai-metrics", version = "0.14.0" }
 mnemosyne = { workspace = true }

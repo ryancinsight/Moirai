@@ -77,6 +77,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             "moirai-transport": "0.15.0",
             "moirai-parallel": "0.15.0",
             "moirai-gpu": "0.14.0",
+            "moirai-iter": "0.15.0",
         }
         selector = json.dumps(expected, separators=(",", ":"))
         self.assertIn(f"      cohort-json: '{selector}'", pending.splitlines())
