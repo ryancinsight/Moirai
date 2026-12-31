@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - Unreleased
+
 ### Added
 
 - Monomorphized `PartitionPolicy` plan drivers (`{try_,}par_partition_{for_each,map,read_for_each,read_map}_with_plan`) in `melinoe_ext`, single-shard fast paths, `ParChunks::get_unchecked_chunk_with_start`, and `melinoe::GuardedCell` on `Lane::Caller.tasks`.
@@ -15,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking (0.15.0 / 0.13.0 cohort bump per SemVer & ADR 0068)**: `moirai-core` adds `IpcError::Closed` to `IpcError` and moves its `aequitas` (`0.12 -> 0.14.4`) and `mnemosyne-memory` (`0.12 -> 0.17.1`) dependency lines; the 15-crate workspace cohort (`moirai-core`, `moirai-pal`, `moirai-scheduler`, `moirai-async`, `moirai-executor`, `moirai-parallel`, `moirai-transport`, `moirai-tls`, `moirai-http`, `moirai-sync`, `moirai-iter`, `moirai-metrics`, `moirai-utils`, `moirai-gpu`, `moirai-runtime`) advances to `0.15.0`, and `moirai-quic` advances to `0.13.0`.
 - In `moirai_gpu::TilePlanInput`, wrap the per-tile demand in `TileBytes::new`
   and the per-core capacity in `SramCapacityBytes::new`. Use
   `SramCapacityBytes::UNKNOWN` for missing readings. Both types are

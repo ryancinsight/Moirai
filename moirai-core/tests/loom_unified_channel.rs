@@ -110,11 +110,19 @@ impl<T> ModelUnifiedChannel<T> {
             let prev = self.overflow_gate.fetch_add(1, Ordering::AcqRel);
             let guard = FastSenderGuard(&self.overflow_gate);
             if (prev & OVERFLOW_ACTIVE) == 0 {
+                if self.is_closed.load(Ordering::Acquire) {
+                    return Err(message);
+                }
                 let res = self.ring_buffer.try_enqueue(message);
                 drop(guard);
                 match res {
                     Ok(()) => return Ok(()),
-                    Err(msg) => message = msg,
+                    Err(msg) => {
+                        if self.max_pool_size == 0 {
+                            return Err(msg);
+                        }
+                        message = msg;
+                    }
                 }
             } else {
                 drop(guard);
@@ -123,6 +131,9 @@ impl<T> ModelUnifiedChannel<T> {
 
         let overflow = self.overflow_queue.lock().unwrap();
         if self.is_closed.load(Ordering::Acquire) {
+            return Err(message);
+        }
+        if self.max_pool_size == 0 {
             return Err(message);
         }
 
@@ -347,18 +358,50 @@ fn try_send_racing_close_and_drain_accounts_for_all_items_and_clears_gate() {
         let send_res = t_prod.join().unwrap();
         match send_res {
             Ok(()) => {
-                // Accepted before close became visible; either already drained
-                // by `close_and_drain` or still sitting in ring (if fast-path
-                // ran before `close_and_drain` acquired the gate).
-                while let Some(rem) = ch.recv() {
-                    accounted.push(rem);
-                }
+                // Any fast-path send that succeeded must have serialized before
+                // `close_and_drain` drained the ring; nothing may remain
+                // stranded after `close_and_drain` returns.
             }
             Err(rejected) => accounted.push(rejected),
         }
 
+        assert_eq!(
+            ch.recv(),
+            None,
+            "no item may remain stranded in ring/overflow after close_and_drain"
+        );
         accounted.sort_unstable();
         assert_eq!(accounted, vec![1, 2, 3]);
+        assert_eq!(ch.overflow_gate.load(Ordering::Acquire), 0);
+        assert_eq!(ch.overflow_count.load(Ordering::Acquire), 0);
+    });
+}
+
+#[test]
+fn non_pooling_try_send_racing_close_and_drain_leaves_zero_stranded_items() {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(3);
+    builder.check(|| {
+        // Bounded-only channel (`max_pool_size == 0`) with 1 free slot: race
+        // fast-path `try_send(2)` against final receiver `close_and_drain()`.
+        let ch = Arc::new(ModelUnifiedChannel::new(2, 0));
+        assert!(ch.try_send(1usize).is_ok());
+
+        let ch_prod = Arc::clone(&ch);
+        let t_prod = thread::spawn(move || ch_prod.try_send(2));
+
+        let mut accounted = ch.close_and_drain();
+        if let Err(rejected) = t_prod.join().unwrap() {
+            accounted.push(rejected);
+        }
+
+        assert_eq!(
+            ch.recv(),
+            None,
+            "bounded non-pooling channel must not strand items after close_and_drain"
+        );
+        accounted.sort_unstable();
+        assert_eq!(accounted, vec![1, 2]);
         assert_eq!(ch.overflow_gate.load(Ordering::Acquire), 0);
         assert_eq!(ch.overflow_count.load(Ordering::Acquire), 0);
     });

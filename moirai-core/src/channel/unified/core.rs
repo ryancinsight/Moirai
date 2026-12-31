@@ -133,25 +133,19 @@ impl<T> UnifiedChannel<T> {
             return Err((message, ChannelError::Closed));
         }
 
-        // When overflow pooling is disabled, `overflow_queue` can never hold
-        // items, so bypass the overflow gate completely on the hot path.
-        if !self.config.enable_pooling || self.config.max_pool_size == 0 {
-            return match self.ring_buffer.try_enqueue(message) {
-                Ok(()) => {
-                    self.stats.record_send();
-                    Ok(())
-                }
-                Err(msg) => Err((msg, ChannelError::Full)),
-            };
-        }
-
         // Fast path: enter the lock-free ring only when `OVERFLOW_ACTIVE` is
-        // clear, registering in `overflow_gate` so a concurrent slow-path
-        // sender cannot publish to `overflow_queue` until our enqueue finishes.
+        // clear, registering in `overflow_gate` so neither a concurrent
+        // slow-path overflow transition nor `close_and_drain()` can race past
+        // our enqueue. Re-checking `is_closed` after `fetch_add(1, AcqRel)`
+        // closes the window where `close_and_drain()` completed and cleared
+        // `OVERFLOW_ACTIVE` between the initial `is_closed` load and entry.
         if (self.overflow_gate.load(Ordering::Acquire) & OVERFLOW_ACTIVE) == 0 {
             let prev = self.overflow_gate.fetch_add(1, Ordering::AcqRel);
             let guard = FastSenderGuard(&self.overflow_gate);
             if (prev & OVERFLOW_ACTIVE) == 0 {
+                if self.is_closed.load(Ordering::Acquire) {
+                    return Err((message, ChannelError::Closed));
+                }
                 let result = self.ring_buffer.try_enqueue(message);
                 drop(guard);
                 match result {
@@ -160,6 +154,9 @@ impl<T> UnifiedChannel<T> {
                         return Ok(());
                     }
                     Err(msg) => {
+                        if !self.config.enable_pooling || self.config.max_pool_size == 0 {
+                            return Err((msg, ChannelError::Full));
+                        }
                         message = msg;
                     }
                 }
@@ -168,13 +165,18 @@ impl<T> UnifiedChannel<T> {
             }
         }
 
-        // Fallback: serialize overflow transition under `overflow_queue`'s lock.
+        // Fallback: serialize overflow transition under `overflow_queue`'s lock
+        // (also reached if `OVERFLOW_ACTIVE` was raised by `close_and_drain()`).
         let overflow = self
             .overflow_queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.is_closed.load(Ordering::Acquire) {
             return Err((message, ChannelError::Closed));
+        }
+        if !self.config.enable_pooling || self.config.max_pool_size == 0 {
+            drop(overflow);
+            return Err((message, ChannelError::Full));
         }
 
         // Block any new fast-path ring enqueues and wait for in-flight ones
@@ -389,7 +391,9 @@ impl<T> UnifiedChannel<T> {
 
     /// Check if buffer is empty
     pub fn is_empty(&self) -> bool {
-        self.ring_buffer.is_empty() && self.overflow_count.load(Ordering::Acquire) == 0
+        self.overflow_count.load(Ordering::Acquire) == 0
+            && self.ring_buffer.is_empty()
+            && self.overflow_count.load(Ordering::Acquire) == 0
     }
 
     /// Get buffer capacity
