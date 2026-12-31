@@ -104,9 +104,11 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             initialized = run(["git", "init", "--bare", str(provider)], cwd=root)
             self.assertEqual(initialized.returncode, 0, initialized.stderr)
 
+            # A detached maintenance process can repack the temporary
+            # repository during cleanup. Skip it for these short-lived fetches.
             fetched = run(
                 [
-                    "git", "-C", str(provider), "fetch", "--depth=1",
+                    "git", "-C", str(provider), "fetch", "--no-auto-maintenance", "--depth=1",
                     "--no-tags", ATLAS, caller_pin.group(1),
                 ],
                 cwd=root,
@@ -145,7 +147,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
 
             action_fetch = run(
                 [
-                    "git", "-C", str(provider), "fetch", "--depth=1",
+                    "git", "-C", str(provider), "fetch", "--no-auto-maintenance", "--depth=1",
                     "--no-tags", ATLAS, action_pin.group(1),
                 ],
                 cwd=root,
