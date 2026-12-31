@@ -1,14 +1,16 @@
-"""Executable contract for Moirai's unarmed Rust release workflow."""
+"""Executable contract for Moirai's scoped Rust release workflow."""
 
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -59,15 +61,27 @@ def run(
 
 
 class RustReleaseWorkflowTests(unittest.TestCase):
-    def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
+    def test_pending_publisher_receives_only_metrics_0141(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         pending = yaml_block(text, "publish-pending:", 2)
         self.assertIn(
             "uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@",
             pending,
         )
-        self.assertRegex(pending, r"(?m)^      cohort-json: '\{\}'$")
-        self.assertEqual(text.count("cohort-json: '{}'"), 1)
+        # Only Metrics is admitted; the runtime facade and other unpublished
+        # workspace packages retain their separate qualification gates.
+        expected = {"moirai-metrics": "0.14.1"}
+        selector = json.dumps(expected, separators=(",", ":"))
+        self.assertIn(f"      cohort-json: '{selector}'", pending.splitlines())
+        self.assertEqual(len(re.findall(r"(?m)^ +cohort-json:", text)), 1)
+        for name, version in expected.items():
+            manifest = tomllib.loads(
+                (ROOT / name / "Cargo.toml").read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                (manifest["package"]["name"], manifest["package"]["version"]),
+                (name, version),
+            )
 
         manual = yaml_block(text, "publish:", 2)
         self.assertIn("github.event_name == 'workflow_dispatch'", manual)

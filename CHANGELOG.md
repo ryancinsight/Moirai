@@ -52,6 +52,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scheduler's wait lock was held; with two workers it was made about 1.8 times
   per region.
 
+## moirai-metrics 0.14.1
+
+### Breaking from published 0.13.0
+
+- Metric registration and Prometheus export now reject colliding or reserved
+  names; the infallible entry points panic rather than accepting duplicate
+  families. Migrate to the new `try_counter`, `try_gauge`, `try_histogram`
+  and `try_export` APIs for recoverable errors (#773).
+- The incompatible 0.14 line is required despite the patch suffix:
+  0.14.0 was never published. Both 0.13.0 and 0.14.1 have no Cargo features.
+
+### Changed
+
+- Registered metric lookups use one shared read lock and allocate nothing.
+  The crate no longer has normal dependencies on Core or Utils.
+
 ## [0.14.0] - Unreleased
 
 ### Migration from 0.13
