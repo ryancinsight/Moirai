@@ -1,14 +1,7 @@
+use eunomia::{Tol, assert_close};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::{Histogram, Metrics, MetricsCollector, MetricsSnapshot, PrometheusExporter};
-
-fn assert_close(actual: f64, expected: f64) {
-    let tolerance = f64::EPSILON * 16.0 * expected.abs().max(1.0);
-    assert!(
-        (actual - expected).abs() <= tolerance,
-        "actual {actual} expected {expected} tolerance {tolerance}"
-    );
-}
 
 #[test]
 fn metrics_handles_share_named_storage() {
@@ -51,8 +44,8 @@ fn histogram_stats_are_value_semantic() {
     assert_eq!(stats.sum, 7.0);
     assert_eq!(stats.min, 1.0);
     assert_eq!(stats.max, 4.0);
-    assert_close(stats.mean, 7.0 / 3.0);
-    assert_close(stats.stddev, (14.0_f64 / 9.0).sqrt());
+    assert_close!(stats.mean, 7.0 / 3.0, Tol::eps_scaled(16.0));
+    assert_close!(stats.stddev, (14.0_f64 / 9.0).sqrt(), Tol::eps_scaled(16.0));
 
     assert!(histogram.try_record(f64::NAN).is_err());
     assert_eq!(histogram.stats(), stats);

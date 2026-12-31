@@ -642,11 +642,24 @@ dependencies = [
 
 [[package]]
 name = "eunomia"
-version = "0.14.1"
+version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "620c451f2d519bc3fe36957d1dd0f94ddf2e65bf08dd4ede4bc99406bbe5e21e"
+checksum = "4450ce466b9c619c3fed31a250e873599da48ab9f2f5b6cafa700afd42a2dc4f"
 dependencies = [
+ "bytemuck",
+ "eunomia-derive",
  "libm",
+]
+
+[[package]]
+name = "eunomia-derive"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c0baccb8bedf25deccfd8c2a51f6f87ec266f5e055d37d151c23507d9f0f963"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1386,9 +1399,10 @@ dependencies = [
 
 [[package]]
 name = "moirai-metrics"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "criterion",
+ "eunomia",
  "proptest",
 ]
 
