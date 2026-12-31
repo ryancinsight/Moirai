@@ -13,7 +13,7 @@ Modules: `task`, `executor`, `scheduler`, `error`, `channel`, `communication`,
 
 ```toml
 [dependencies]
-moirai-core = "0.14"
+moirai-core = "0.15"
 ```
 
 ```rust

@@ -201,6 +201,9 @@ fn dropped_write_all_is_one_job_written_in_full() {
     let owned = super::TestEntry::create("write-all-once.bin");
     let path = &owned.path;
     let mut file = block_on(File::create(&path)).expect("create must succeed");
+    // File creation replies before its worker retires the admission slot.
+    // Exclude that job from the write's disposal count.
+    owned.scope.settle();
     let hooks = pool().hooks();
     let baseline = hooks.progress();
     let payload: Vec<u8> = (0..=255_u8).cycle().take(1 << 20).collect();
@@ -210,7 +213,9 @@ fn dropped_write_all_is_one_job_written_in_full() {
     hooks.set_gate_closed(false);
     block_on(file.flush()).expect("the abandoned write_all must succeed");
 
-    let progress = hooks.wait_until(|progress| progress.disposed == baseline.disposed + 1);
+    owned.scope.settle();
+    let progress = hooks.progress();
+    assert_eq!(progress.disposed - baseline.disposed, 1);
     assert_eq!(
         progress.started - baseline.started,
         1,

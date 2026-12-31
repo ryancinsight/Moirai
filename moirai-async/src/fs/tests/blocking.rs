@@ -235,6 +235,9 @@ fn write_queued_when_its_file_drops_still_lands() {
     let owned = super::TestEntry::create("queued-write.bin");
     let path = &owned.path;
     let mut file = block_on(File::create(&path)).expect("create must succeed");
+    // File creation replies before its worker retires the admission slot.
+    // Exclude that job from the write's disposal count.
+    owned.scope.settle();
     let hooks = pool().hooks();
     let baseline = hooks.progress();
 
@@ -253,7 +256,9 @@ fn write_queued_when_its_file_drops_still_lands() {
             operation
         })
         .collect();
-    hooks.wait_until(|progress| progress.started == baseline.started + crate::fs::FS_WORKERS);
+    let held_progress =
+        hooks.wait_until(|progress| progress.started == baseline.started + crate::fs::FS_WORKERS);
+    assert_eq!(held_progress.live, crate::fs::FS_WORKERS);
     {
         let mut write = Box::pin(file.write(b"kept"));
         let waker = futures::task::noop_waker();
@@ -270,7 +275,8 @@ fn write_queued_when_its_file_drops_still_lands() {
         .for_each(|operation| block_on(operation).expect("metadata must succeed"));
 
     let settled = crate::fs::FS_WORKERS + 1;
-    hooks.wait_until(|progress| progress.disposed == baseline.disposed + settled);
+    owned.scope.settle();
+    assert_eq!(hooks.progress().disposed - baseline.disposed, settled);
     assert_eq!(
         std::fs::read(path).expect("read back must succeed"),
         b"kept",
