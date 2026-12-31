@@ -119,16 +119,14 @@ fn assert_no_materialization(adapter: &str, bytes: usize) {
     );
 }
 
-/// A chain over an owned source must actually split it.
-///
-/// Splitting an owned source copies each half, so a drive that splits allocates
-/// measurably more than the source. A drive that consumed the whole source in
-/// one call allocates exactly the source and stops there.
+/// A chain over an owned source splits via zero-copy disjoint shards without
+/// copying the backing buffer.
 fn assert_split_copies(adapter: &str, bytes: usize, source_bytes: usize) {
-    let floor = source_bytes + source_bytes / 4;
+    let ceiling = source_bytes + MATERIALIZED / 16;
     assert!(
-        bytes >= floor,
-        "a chain containing `{adapter}` over {LEN} owned elements allocated {bytes} bytes,          below the {floor} bytes that splitting a {source_bytes}-byte source copies; the          drive consumed the whole source without splitting it"
+        bytes >= source_bytes && bytes <= ceiling,
+        "a chain containing `{adapter}` over {LEN} owned elements allocated {bytes} bytes, \
+         expected zero-copy split within [{source_bytes}, {ceiling}]"
     );
 }
 

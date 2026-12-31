@@ -11,6 +11,11 @@ where
     P: DequeReclaimPolicy,
 {
     pub(super) fn steal(&self) -> StealResult<T> {
+        let t_cur = self.top.load(Ordering::Relaxed);
+        let b_cur = self.bottom.load(Ordering::Acquire);
+        if b_cur.wrapping_sub(t_cur) <= 0 {
+            return StealResult::Empty;
+        }
         let _access = self.enter_steal_access();
         let _guard = self.reclaim.enter();
         self.steal_within_access()
@@ -79,6 +84,11 @@ where
     }
 
     pub(super) fn steal_batch(&self) -> StealResult<StolenBatch<T>> {
+        let t_cur = self.top.load(Ordering::Relaxed);
+        let b_cur = self.bottom.load(Ordering::Acquire);
+        if b_cur.wrapping_sub(t_cur) <= 0 {
+            return StealResult::Empty;
+        }
         let mut items: [MaybeUninit<T>; MAX_BATCH_STEAL] =
             [const { MaybeUninit::uninit() }; MAX_BATCH_STEAL];
         let mut count = 0;

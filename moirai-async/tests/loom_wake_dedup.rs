@@ -120,3 +120,48 @@ fn readiness_release_acquire_with_seqcst_fences_never_loses_wakeup() {
         );
     });
 }
+
+#[test]
+fn reactor_parked_dekker_handshake_never_loses_wakeup() {
+    loom::model(|| {
+        let queue_non_empty = Arc::new(AtomicBool::new(false));
+        let reactor_parked = Arc::new(AtomicBool::new(false));
+        let woke_reactor = Arc::new(AtomicBool::new(false));
+
+        let e_queue = Arc::clone(&queue_non_empty);
+        let e_parked = Arc::clone(&reactor_parked);
+        let executor = thread::spawn(move || {
+            e_parked.store(true, Ordering::Release);
+            loom::sync::atomic::fence(Ordering::SeqCst);
+            let saw_work = e_queue.load(Ordering::Acquire);
+            // Only clear `reactor_parked` here if we did NOT enter the blocking
+            // wait. In production, when `saw_work` is false the executor stays
+            // inside `reactor.run_iteration(None)` with `reactor_parked == true`
+            // until woken, and only clears it after returning (where it
+            // re-drains `run_queue`).
+            if saw_work {
+                e_parked.store(false, Ordering::Release);
+            }
+            saw_work
+        });
+
+        let w_queue = Arc::clone(&queue_non_empty);
+        let w_parked = Arc::clone(&reactor_parked);
+        let w_woke = Arc::clone(&woke_reactor);
+        let waker = thread::spawn(move || {
+            w_queue.store(true, Ordering::Release);
+            loom::sync::atomic::fence(Ordering::SeqCst);
+            if w_parked.load(Ordering::Acquire) {
+                w_woke.store(true, Ordering::SeqCst);
+            }
+        });
+
+        let saw_work = executor.join().unwrap();
+        waker.join().unwrap();
+        let did_wake = woke_reactor.load(Ordering::SeqCst);
+        assert!(
+            saw_work || did_wake,
+            "lost wakeup: executor parked without seeing work and waker did not wake reactor"
+        );
+    });
+}

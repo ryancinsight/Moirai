@@ -176,14 +176,32 @@ impl WorkerQueueOwner {
                 return Some(job);
             }
         }
+        let mut chosen: Option<(usize, ScheduledJob)> = None;
         while let Some((priority, job)) = self.shared.injector.try_dequeue() {
-            self.local_queues[priority.index()].push(job);
-        }
-        for &index in &PRIORITY_POP_ORDER {
-            if let Some(job) = self.local_queues[index].pop() {
-                self.shared.len.fetch_sub(1, Ordering::Relaxed);
-                return Some(job);
+            let plane = priority.index();
+            if let Some((best_plane, _)) = &chosen {
+                if PRIORITY_POP_ORDER
+                    .iter()
+                    .position(|&p| p == plane)
+                    .unwrap_or(PRIORITY_LEVELS)
+                    < PRIORITY_POP_ORDER
+                        .iter()
+                        .position(|&p| p == *best_plane)
+                        .unwrap_or(PRIORITY_LEVELS)
+                {
+                    if let Some((old_plane, old_job)) = chosen.replace((plane, job)) {
+                        self.local_queues[old_plane].push(old_job);
+                    }
+                } else {
+                    self.local_queues[plane].push(job);
+                }
+            } else {
+                chosen = Some((plane, job));
             }
+        }
+        if let Some((_, job)) = chosen {
+            self.shared.len.fetch_sub(1, Ordering::Relaxed);
+            return Some(job);
         }
         None
     }

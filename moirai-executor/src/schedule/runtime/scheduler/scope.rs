@@ -2,7 +2,6 @@
 
 use std::{
     marker::PhantomData,
-    mem,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::NonNull,
     sync::atomic::Ordering,
@@ -99,19 +98,22 @@ where
     /// executes the second branch locally. The scope still waits for every
     /// flushed job before returning, so borrowed data cannot escape.
     pub fn flush(&self) -> ExecutorResult<()> {
-        // Single-job streaming flushes reuse the registration buffer.
         // Release the borrow before admission, which can execute user code.
-        let mut pending = self.jobs.borrow_mut();
-        if pending.len() == 1 {
-            let job = pending.pop().expect("one registered job");
-            drop(pending);
-            return self.schedule_single(job);
-        }
-        if pending.is_empty() {
-            return Ok(());
-        }
-        let jobs = mem::take(&mut *pending);
-        drop(pending);
+        let pending = self.jobs.borrow_mut().take_all();
+        let jobs = match pending {
+            super::super::types::PendingJobs::Empty => return Ok(()),
+            super::super::types::PendingJobs::One(job) => return self.schedule_single(job),
+            super::super::types::PendingJobs::Many(mut jobs) => {
+                if jobs.is_empty() {
+                    return Ok(());
+                }
+                if jobs.len() == 1 {
+                    let job = jobs.pop().expect("one registered job");
+                    return self.schedule_single(job);
+                }
+                jobs
+            }
+        };
 
         let worker_count = self.scheduler.worker_count();
         let chunk_count = jobs.len().min(worker_count.max(1));
@@ -350,7 +352,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             priority,
             lifo_polls: std::cell::Cell::new(0),
             locality_hint,
-            jobs: std::cell::RefCell::new(Vec::new()),
+            jobs: std::cell::RefCell::new(super::super::types::PendingJobs::new()),
             _scope: PhantomData,
             _class: PhantomData,
         };

@@ -102,7 +102,7 @@ fn stale_waker_after_completion_does_not_repoll() {
     executor.process_pending_tasks();
     assert_eq!(executor.stats().tasks_completed, 1);
     assert_eq!(polls.load(Ordering::SeqCst), 1);
-    assert!(executor.run_queue.is_empty());
+    assert!(executor.shared.run_queue.is_empty());
 
     captured_waker
         .lock()
@@ -111,7 +111,7 @@ fn stale_waker_after_completion_does_not_repoll() {
         .expect("the completed future must capture its executor waker")
         .wake();
     assert!(
-        executor.run_queue.is_empty(),
+        executor.shared.run_queue.is_empty(),
         "a stale wake must not requeue a completed task"
     );
 
@@ -160,11 +160,12 @@ fn completion_under_lock_blocks_a_concurrent_polling_thread() {
     // Take the queued task, hold its future lock, and put it back so the
     // other thread dequeues the same task while the lock is held.
     let task = executor
+        .shared
         .run_queue
         .try_dequeue()
         .expect("spawned task must be queued");
     let guard = task.future_lock.lock().unwrap();
-    executor.run_queue.enqueue(Arc::clone(&task));
+    executor.shared.run_queue.enqueue(Arc::clone(&task));
 
     let barrier = Arc::new(Barrier::new(2));
     let poller = {
