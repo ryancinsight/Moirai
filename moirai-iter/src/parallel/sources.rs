@@ -270,11 +270,11 @@ impl<T> OwnedSliceShard<T> {
         let ptr = self.ptr;
         let len = self.len;
         std::mem::forget(self);
-        // SAFETY: `mid <= len` keeps `right_ptr` inside or one-past the same
-        // allocation (and ZSTs stay on the dangling/base pointer without offset).
         let right_ptr = if std::mem::size_of::<T>() == 0 {
             ptr
         } else {
+            // SAFETY: `mid <= len` keeps `right_ptr` inside or one-past the
+            // same allocation.
             unsafe { ptr.add(mid) }
         };
         (
@@ -342,10 +342,13 @@ impl<T> Iterator for OwnedSliceShardIter<T> {
         }
         let offset = self.index;
         self.index += 1;
-        // SAFETY: `offset < self.shard.len`; `Drop` skips already-read elements.
         let item = if std::mem::size_of::<T>() == 0 {
+            // SAFETY: ZST element read from valid aligned pointer; `Drop` skips
+            // already-read elements.
             unsafe { std::ptr::read(self.shard.ptr) }
         } else {
+            // SAFETY: `offset < self.shard.len`; `Drop` skips already-read
+            // elements.
             unsafe { std::ptr::read(self.shard.ptr.add(offset)) }
         };
         Some(item)
