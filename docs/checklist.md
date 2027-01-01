@@ -5,6 +5,11 @@ workspace manifest and changelog. The [backlog](../backlog.md) owns active work.
 This checklist records the evidence needed to close a release checkpoint.
 The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
+**Executor patch target 0.15.3**
+
+- [x] [patch] #1074 verify per-chunk flags and release on failure.
+- [ ] [patch] #1074 verify the hosted build and registry consumer.
+
 **Target Version**: 0.15.0 for Core, PAL, Async, Scheduler, Executor,
 Parallel, Transport and Iterator. GPU advances separately to 0.14.0 in the
 same release. Runtime, QUIC, WebView and the Python wheel remain outside

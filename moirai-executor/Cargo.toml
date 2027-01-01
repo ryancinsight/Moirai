@@ -1,6 +1,6 @@
 [package]
 name = "moirai-executor"
-version = "0.15.2"
+version = "0.15.3"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -23,6 +23,8 @@ melinoe = { workspace = true, features = ["std"] }
 themis = { workspace = true }
 
 [dev-dependencies]
+tracing.workspace = true
+tracing-subscriber.workspace = true
 criterion = { workspace = true }
 proptest = { workspace = true }
 

@@ -346,7 +346,7 @@ fn close_window() {
 pub(super) struct CounterSnapshot {
     allocations: usize,
     #[cfg(feature = "mnemosyne")]
-    peak: isize,
+    pub(super) peak: isize,
     #[cfg(feature = "mnemosyne")]
     retained: isize,
     #[cfg(feature = "mnemosyne")]

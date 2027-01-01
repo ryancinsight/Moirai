@@ -22,27 +22,21 @@ fn completed_chunks_transfer_the_original_allocation() {
 
     // SAFETY: the two writers receive disjoint ranges within the five-slot
     // allocation, and both writers finish before the allocation is moved.
-    let first_end = unsafe {
+    unsafe {
         let mut writer = ChunkWriter::new(values, 0..3);
         writer.push(10);
         writer.push(11);
         writer.push(12);
-        writer.finish()
+        writer.finish(&mut *completed);
     };
     // SAFETY: this range is disjoint from the first writer and remains
     // within the same live five-slot allocation.
-    let second_end = unsafe {
+    unsafe {
         let mut writer = ChunkWriter::new(values, 3..5);
         writer.push(13);
         writer.push(14);
-        writer.finish()
+        writer.finish(&mut *completed.add(1));
     };
-    // SAFETY: both indices belong to the live two-slot completion array;
-    // each range is published exactly once after its writer finishes.
-    unsafe {
-        completed.write(first_end);
-        completed.add(1).write(second_end);
-    }
 
     let result = output.into_vec();
     assert_eq!(result.as_ptr(), values.cast::<i32>());
@@ -79,18 +73,13 @@ fn mapper_panic_drops_current_prefix_and_completed_peers_once() {
 
     // SAFETY: the first writer exclusively owns the first three live slots
     // and initializes the complete range before publishing it.
-    let completed_end = unsafe {
+    unsafe {
         let mut writer = ChunkWriter::new(values, 0..3);
         writer.push(Tracked(&drops));
         writer.push(Tracked(&drops));
         writer.push(Tracked(&drops));
-        writer.finish()
+        writer.finish(&mut *completed);
     };
-    // SAFETY: index zero is a live completion slot and the first range is
-    // fully initialized.
-    unsafe {
-        completed.write(completed_end);
-    }
 
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: the second writer exclusively owns the final three live
@@ -126,17 +115,13 @@ fn zero_sized_outputs_retain_their_logical_length() {
 
     // SAFETY: the writer exclusively owns the full logical range of the
     // live zero-sized allocation and initializes every logical slot.
-    let completed_end = unsafe {
+    unsafe {
         let mut writer = ChunkWriter::new(values, 0..3);
         writer.push(());
         writer.push(());
         writer.push(());
-        writer.finish()
+        writer.finish(&mut *completed);
     };
-    // SAFETY: index zero is the sole live completion slot.
-    unsafe {
-        completed.write(completed_end);
-    }
 
     assert_eq!(output.into_vec(), [(), (), ()]);
 }
@@ -202,4 +187,48 @@ fn borrowed_chunks_reject_invalid_lengths_and_duplicate_writes() {
     assert!(message.contains("invariant: the chunk is unpublished"));
     drop(output);
     assert_eq!(drops.load(Ordering::Relaxed), 6);
+}
+
+#[test]
+fn disjoint_writers_leave_a_hole_and_drop_only_published_ranges() {
+    use moirai_core::memory::CACHE_LINE_SIZE;
+    let _trace = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_test_writer()
+            .with_span_events(tracing_subscriber::fmt::format::FmtSpan::FULL)
+            .finish(),
+    );
+    for count in [CACHE_LINE_SIZE, CACHE_LINE_SIZE + 1] {
+        let len = count * 2 - 1;
+        let missing = count / 2;
+        let drops = tracing::info_span!("arrange")
+            .in_scope(|| (0..len).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>());
+        let mut output = MapOutput::new(len, size(2));
+        let chunks = output.chunks();
+        let act = tracing::info_span!("act", count).entered();
+        std::thread::scope(|scope| {
+            for parity in 0..2 {
+                let chunks = &chunks;
+                let drops = &drops;
+                scope.spawn(move || {
+                    for i in (parity..count).step_by(2).filter(|&i| i != missing) {
+                        let range = 2 * i..(2 * i + 2).min(len);
+                        // SAFETY: each parity visits each of its own indices
+                        // at most once and the scope joins both before handoff.
+                        unsafe {
+                            chunks.write_chunk(i, drops[range].iter().map(Tracked));
+                        }
+                    }
+                });
+            }
+        });
+        let result = std::panic::catch_unwind(|| output.into_vec());
+        drop(act);
+        let _assert = tracing::info_span!("assert").entered();
+        assert!(result.is_err());
+        for (i, slot) in drops.iter().enumerate() {
+            assert_eq!(slot.load(Ordering::Relaxed), usize::from(i / 2 != missing));
+        }
+    }
 }

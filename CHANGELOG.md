@@ -25,6 +25,14 @@ The first breaking theme after the 0.15 provider release (see
   `hybrid::map_output`), so the collector's behaviour and tests are
   unchanged.
 
+## moirai-executor 0.15.3 — Unreleased
+
+### Changed
+
+- [patch] #1074 store ordered map completion as one byte per chunk.
+  Small maps keep flags inline. Core allocates larger tables through
+  Mnemosyne by default. The caller receives the original output vector.
+
 ## moirai-core 0.15.4 — Unreleased
 
 ### Fixed

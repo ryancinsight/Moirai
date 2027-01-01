@@ -1,5 +1,14 @@
 # Moirai gap audit
 
+## Ordered map completion [patch]
+
+At 80f0d49a, the public map with one more chunk than a cache line holds
+registered no direct Mnemosyne allocation. End indices duplicated the
+partition geometry in a host vector. Executor 0.15.3 uses inline flags
+through one line and one Core region above it (#1074). Each writer
+publishes a single byte after fully initializing its range. The result
+retains the original Vec allocator. Recheck the published consumer.
+
 ## Core 0.15.4 — POSIX ownership tests [patch]
 
 On macOS at bedbc950 both permissive-mode fixtures stopped at fchmod

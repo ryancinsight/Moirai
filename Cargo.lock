@@ -1341,7 +1341,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.15.2"
+version = "0.15.3"
 dependencies = [
  "criterion",
  "loom",
@@ -1353,6 +1353,8 @@ dependencies = [
  "moirai-utils",
  "proptest",
  "themis-topology",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
