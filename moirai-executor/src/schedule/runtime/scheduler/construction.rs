@@ -276,6 +276,15 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             shutdown_wait_registration: OnceLock::new(),
             lifetime_owner: OnceLock::new(),
         });
+        // Darwin's pthread primitives acquire backing storage on first use.
+        // Initialize the shared wait lock before any worker can publish a
+        // completion. Shutdown also needs the blocking lane admission lock.
+        #[cfg(target_vendor = "apple")]
+        {
+            drop(lock_mutex(&inner.wait_lock));
+            drop(lock_mutex(&inner.blocking_lane_init));
+            inner.wait_signal.notify_all();
+        }
         let scheduler = Self { inner };
 
         #[cfg(test)]

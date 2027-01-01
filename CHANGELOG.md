@@ -131,6 +131,15 @@ removal.
   behind the `rustls-compat` feature in 0.21.0, as the roadmap has it, not
   0.15.0.
 
+## moirai-executor 0.15.5 — Unreleased
+
+### Fixed
+
+- Executor accounts for both worker queue regions at construction, growth
+  and final release (#1100). Apple schedulers initialize the shared wait
+  primitives and blocking admission lock before launching workers, moving
+  first-use allocations out of indexed completion and shutdown (#1101).
+
 ## moirai-core 0.15.4 — Unreleased
 
 ### Fixed

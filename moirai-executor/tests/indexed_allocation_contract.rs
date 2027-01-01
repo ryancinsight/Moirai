@@ -8,9 +8,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(not(miri))]
 #[path = "indexed_allocation_contract/allocation_ledger.rs"]
 mod allocation_ledger;
+#[cfg(all(not(miri), feature = "mnemosyne"))]
+#[path = "indexed_allocation_contract/worker_regions.rs"]
+mod worker_regions;
 
-/// Serializes the two tests: both drive the same global counting state, and
-/// the plain `cargo test` harness runs tests as threads of one process.
+/// Serializes scheduler tests that share process-wide counting state.
+/// The plain `cargo test` harness runs tests as threads of one process.
 static HARNESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(all(not(miri), feature = "mnemosyne"))]
@@ -101,26 +104,11 @@ fn probe_scheduler_capacity(
         "construction must retain one partition-sized global injector per worker"
     );
 
-    let local_buffer_bytes = capacity * core::mem::size_of::<LocalQueueProbe>();
-    assert_eq!(
-        construction.direct.total_blocks(),
-        workers * LOCAL_QUEUE_PLANES,
-        "construction must retain four direct local-queue buffers per worker"
-    );
-    // Only the default priority starts at the requested capacity.
-    // At the minimum all four planes fall into the same size bucket.
     let minimum = DequeCapacity::<LocalQueueProbe>::minimum().get();
-    let minimum_bytes = minimum * core::mem::size_of::<LocalQueueProbe>();
-    let secondary = workers * (LOCAL_QUEUE_PLANES - 1);
-    if capacity == minimum {
-        assert_eq!(
-            construction.direct.block_count(minimum_bytes),
-            workers + secondary
-        );
-    } else {
-        assert_eq!(construction.direct.block_count(local_buffer_bytes), workers);
-        assert_eq!(construction.direct.block_count(minimum_bytes), secondary);
-    }
+    let planes = (0..workers).flat_map(|_| {
+        std::iter::once(capacity).chain(std::iter::repeat_n(minimum, LOCAL_QUEUE_PLANES - 1))
+    });
+    worker_regions::assert_live(&construction.direct, planes);
 
     let first_label = format!("first fan-out capacity {capacity}");
     let ((), first) = allocation_ledger::footprint_window(&first_label, || {
@@ -188,23 +176,7 @@ fn probe_first_growth(capacity: usize) {
         sum,
         LOCAL_QUEUE_GROWTH_ITEMS * (LOCAL_QUEUE_GROWTH_ITEMS + 1) / 2
     );
-    assert_eq!(growth.direct.allocations(), growth_capacities.len());
-    let expected_retained = growth_capacities.iter().fold(0usize, |total, slots| {
-        total + slots * core::mem::size_of::<LocalQueueProbe>()
-    });
-    assert_eq!(
-        growth.direct.retained(),
-        isize::try_from(expected_retained).expect("growth footprint must fit isize")
-    );
-    for grown_capacity in &growth_capacities {
-        assert_eq!(
-            growth
-                .direct
-                .block_count(grown_capacity * core::mem::size_of::<LocalQueueProbe>()),
-            1,
-            "each doubling step must retain one direct queue buffer"
-        );
-    }
+    worker_regions::assert_live(&growth.direct, growth_capacities.iter().copied());
 
     let warm_label = format!("warm queue capacity {capacity}");
     let (sum, warm) = allocation_ledger::footprint_window(&warm_label, || {
@@ -230,8 +202,8 @@ fn probe_first_growth(capacity: usize) {
     );
     assert_eq!(
         lifecycle.direct.allocations(),
-        growth_capacities.len() + 1,
-        "full lifecycle must allocate the initial and each grown direct buffer"
+        worker_regions::REGIONS_PER_PLANE * (growth_capacities.len() + 1),
+        "each generation needs both its payload and its state region"
     );
     assert_eq!(
         lifecycle.direct.retained(),
