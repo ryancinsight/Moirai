@@ -167,16 +167,29 @@ impl BlockingPool {
 
     fn serve(&self) {
         loop {
-            // Holding the lock across `recv` makes idle workers queue on the
-            // mutex; exactly one waits in the channel at a time.
-            let next = self
-                .queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .recv();
+            // Fast non-blocking check first so active bursts execute without
+            // allocator maintenance overhead. When the queue is empty, drop the
+            // queue lock and run throttled Mnemosyne quiescent maintenance
+            // before parking inside `recv`.
+            let next = {
+                let guard = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                match guard.try_recv() {
+                    Ok(job) => Ok(job),
+                    Err(mpsc::TryRecvError::Disconnected) => Err(mpsc::RecvError),
+                    Err(mpsc::TryRecvError::Empty) => {
+                        drop(guard);
+                        moirai_core::memory::quiescent_maintenance_throttled();
+                        self.queue
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .recv()
+                    }
+                }
+            };
             let Ok(job) = next else {
                 // The pool owns its sender for the process lifetime; a closed
                 // channel means the process is tearing down.
+                moirai_core::memory::flush_thread_allocator_stats();
                 return;
             };
             // A panic in one job is contained here, so a worker never exits

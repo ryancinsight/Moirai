@@ -55,12 +55,25 @@ fn transport_payload_regions_define_mnemosyne_handoff_boundary() {
         );
     }
 
-    assert!(
-        moirai_manifest.contains(
-            "mnemosyne = [\"dep:mnemosyne\", \"moirai-core/mnemosyne\", \"moirai-executor/mnemosyne\"]"
-        ),
-        "top-level Moirai feature must retain Mnemosyne provider forwarding"
-    );
+    let mnemosyne_feature_start = moirai_manifest
+        .find("mnemosyne = [")
+        .expect("top-level Moirai manifest must declare the mnemosyne feature");
+    let mnemosyne_feature_end = moirai_manifest[mnemosyne_feature_start..]
+        .find(']')
+        .expect("mnemosyne feature array must close");
+    let mnemosyne_feature =
+        &moirai_manifest[mnemosyne_feature_start..=mnemosyne_feature_start + mnemosyne_feature_end];
+    for required in [
+        "\"dep:mnemosyne\"",
+        "\"moirai-core/mnemosyne\"",
+        "\"moirai-executor/mnemosyne\"",
+        "\"moirai-scheduler/mnemosyne\"",
+    ] {
+        assert!(
+            mnemosyne_feature.contains(required),
+            "top-level Moirai feature must retain Mnemosyne provider forwarding for {required}"
+        );
+    }
 
     for prohibited in ["#[global_allocator]", "static ALLOC: mnemosyne::Mnemosyne"] {
         assert!(

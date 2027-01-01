@@ -17,7 +17,10 @@ use moirai_executor::schedule::{
 };
 use moirai_transport::{
     process::{ProcessDropPolicy, ProcessOutcome, ProcessSpec, ProcessWaitPolicy},
-    remote_task::{RemoteTaskId, RemoteTaskOperation, RemoteTaskOutput, RemoteTaskServer},
+    remote_task::{
+        BoundedRemoteTaskServer, RemoteTaskId, RemoteTaskOperation, RemoteTaskOutput,
+        RemoteTaskQueueCapacity, RemoteTaskRequestLimit, RemoteTaskServer, RemoteTaskWorkerCount,
+    },
     route::{
         ProcessEndpoint, RouteAddressBook, RouteNamespace, RouteService, RoutedProcessTaskClient,
         RoutedRemoteTaskClient, ServerEndpoint,
@@ -40,13 +43,10 @@ fn topology(servers: usize) -> RouteTopology {
     )
 }
 
-fn loopback_remote_address(service: &'static str) -> RemoteAddress {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+fn ephemeral_remote_address(service: &'static str) -> RemoteAddress {
     RemoteAddress {
         host: "127.0.0.1".to_string(),
-        port,
+        port: 0,
         service: service.to_string(),
     }
 }
@@ -90,12 +90,15 @@ fn process_route_sequence(
 }
 
 fn run_server_route_once(iteration: u64) {
-    let server_address = loopback_remote_address("moirai-routed-server-bench");
-    let reply_address = loopback_remote_address("moirai-routed-server-reply");
+    let server_address = ephemeral_remote_address("moirai-routed-server-bench");
+    let reply_address = ephemeral_remote_address("moirai-routed-server-reply");
     let router = HybridRouter::<ServerRoutePolicy>::new(topology(1));
     let sequence = server_route_sequence(&router);
     let task_id = RemoteTaskId::new(10_000 + iteration);
-    let server = RemoteTaskServer::new(server_address.clone());
+    let server = RemoteTaskServer::new(server_address.clone())
+        .bind()
+        .unwrap();
+    let server_address = server.local_address().clone();
     let server_thread = std::thread::spawn(move || server.serve_one().unwrap());
     let client = RoutedRemoteTaskClient::<ServerRoutePolicy>::new(
         address_book_for(&server_address),
@@ -121,8 +124,8 @@ fn run_server_route_once(iteration: u64) {
 }
 
 fn run_process_route_once(iteration: u64) {
-    let server_address = loopback_remote_address("moirai-routed-process-bench");
-    let reply_address = loopback_remote_address("moirai-routed-process-reply");
+    let server_address = ephemeral_remote_address("moirai-routed-process-bench");
+    let reply_address = ephemeral_remote_address("moirai-routed-process-reply");
     let router = HybridRouter::<HybridRoutePolicy>::new(topology(0));
     let (sequence, process) = process_route_sequence(&router);
     let task_id = RemoteTaskId::new(20_000 + iteration);
@@ -159,12 +162,15 @@ fn run_process_route_once(iteration: u64) {
 }
 
 fn run_public_server_route_once(runtime: &Moirai, iteration: u64) {
-    let server_address = loopback_remote_address("moirai-public-routed-server-bench");
-    let reply_address = loopback_remote_address("moirai-public-routed-server-reply");
+    let server_address = ephemeral_remote_address("moirai-public-routed-server-bench");
+    let reply_address = ephemeral_remote_address("moirai-public-routed-server-reply");
     let router = HybridRouter::<ServerRoutePolicy>::new(topology(1));
     let sequence = server_route_sequence(&router);
     let task_id = RemoteTaskId::new(30_000 + iteration);
-    let server = RemoteTaskServer::new(server_address.clone());
+    let server = RemoteTaskServer::new(server_address.clone())
+        .bind()
+        .unwrap();
+    let server_address = server.local_address().clone();
     let server_thread = std::thread::spawn(move || server.serve_one().unwrap());
     let target = RoutedServerTarget::new(address_book_for(&server_address), reply_address);
     let task = FixedRemoteTask::new(
@@ -192,8 +198,8 @@ fn run_public_server_route_once(runtime: &Moirai, iteration: u64) {
 }
 
 fn run_public_process_route_once(runtime: &Moirai, iteration: u64) {
-    let server_address = loopback_remote_address("moirai-public-routed-process-bench");
-    let reply_address = loopback_remote_address("moirai-public-routed-process-reply");
+    let server_address = ephemeral_remote_address("moirai-public-routed-process-bench");
+    let reply_address = ephemeral_remote_address("moirai-public-routed-process-reply");
     let router = HybridRouter::<HybridRoutePolicy>::new(topology(0));
     let (sequence, process) = process_route_sequence(&router);
     let task_id = RemoteTaskId::new(40_000 + iteration);
@@ -284,6 +290,107 @@ fn benchmark_routed_execution(c: &mut Criterion) {
             start.elapsed()
         });
     });
+
+    group.bench_function(BenchmarkId::new("server_route_session_sum_u64", 1), |b| {
+        b.iter_custom(|iterations| {
+            let server = RemoteTaskServer::new(ephemeral_remote_address(
+                "moirai-routed-server-session-bench",
+            ))
+            .bind()
+            .unwrap();
+            let server_address = server.local_address().clone();
+            let reply_address = ephemeral_remote_address("moirai-routed-server-session-reply");
+            let router = HybridRouter::<ServerRoutePolicy>::new(topology(1));
+            let sequence = server_route_sequence(&router);
+            let limit = usize::try_from(iterations).expect("iterations fit in usize");
+            let server_thread = std::thread::spawn(move || {
+                server
+                    .serve_session(RemoteTaskRequestLimit::new(limit))
+                    .unwrap()
+            });
+            let client = RoutedRemoteTaskClient::<ServerRoutePolicy>::new(
+                address_book_for(&server_address),
+                reply_address,
+            );
+            let (route, mut session) = client
+                .connect_selected_session::<AsyncTask>(&router, Priority::Critical, sequence)
+                .unwrap();
+            assert!(matches!(route, SchedulerRoute::Server(_)));
+
+            let start = Instant::now();
+            for iteration in 0..iterations {
+                let task_id = RemoteTaskId::new(50_000 + iteration);
+                let result = session
+                    .execute(
+                        task_id,
+                        RemoteTaskOperation::SumU64(vec![13, 21, 34, black_box(iteration)]),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    result.output,
+                    RemoteTaskOutput::U64(68u64.wrapping_add(iteration))
+                );
+            }
+            let elapsed = start.elapsed();
+            drop(session);
+            let stats = server_thread.join().unwrap();
+            assert_eq!(stats.completed, limit);
+            elapsed
+        });
+    });
+
+    group.bench_function(
+        BenchmarkId::new("bounded_server_route_sessions_sum_u64", 1),
+        |b| {
+            b.iter_custom(|iterations| {
+                let server = BoundedRemoteTaskServer::new(
+                    ephemeral_remote_address("moirai-bounded-server-session-bench"),
+                    RemoteTaskQueueCapacity::new(4),
+                    RemoteTaskWorkerCount::new(2),
+                )
+                .bind()
+                .unwrap();
+                let server_address = server.local_address().clone();
+                let reply_address = ephemeral_remote_address("moirai-bounded-server-session-reply");
+                let router = HybridRouter::<ServerRoutePolicy>::new(topology(1));
+                let sequence = server_route_sequence(&router);
+                let limit = usize::try_from(iterations).expect("iterations fit in usize");
+                let server_thread = std::thread::spawn(move || {
+                    server
+                        .serve_sessions(RemoteTaskRequestLimit::new(limit))
+                        .unwrap()
+                });
+                let client = RoutedRemoteTaskClient::<ServerRoutePolicy>::new(
+                    address_book_for(&server_address),
+                    reply_address,
+                );
+                let (route, mut session) = client
+                    .connect_selected_session::<AsyncTask>(&router, Priority::Critical, sequence)
+                    .unwrap();
+                assert!(matches!(route, SchedulerRoute::Server(_)));
+
+                let start = Instant::now();
+                for iteration in 0..iterations {
+                    let task_id = RemoteTaskId::new(60_000 + iteration);
+                    let result = session
+                        .execute(
+                            task_id,
+                            RemoteTaskOperation::SumU64(vec![13, 21, 34, black_box(iteration)]),
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        result.output,
+                        RemoteTaskOutput::U64(68u64.wrapping_add(iteration))
+                    );
+                }
+                let elapsed = start.elapsed();
+                drop(session);
+                let stats = server_thread.join().unwrap();
+                assert_eq!(stats.completed, limit);
+                elapsed
+            });
+        },
+    );
 
     group.finish();
     public_runtime.shutdown();

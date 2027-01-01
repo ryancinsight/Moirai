@@ -251,11 +251,16 @@ impl<'a, T> Drop for WatchChanged<'a, T> {
         // subscriber slot would be called by the next `send()` on a
         // now-deallocated task allocation — a use-after-free of the waker.
         // Clear it here so the sender only wakes live futures. Recovery
-        // (not `if let Ok`) so the slot is cleared even on a poisoned mutex.
-        let mut state = lock_state(&self.receiver.state);
-        if let Some(subscriber) = state.subscribers.get_mut(self.receiver.id) {
-            subscriber.waker = None;
-        }
+        // (not `if let Ok`) so the slot is cleared even on a poisoned mutex,
+        // and drop the removed waker outside the lock.
+        let stale_waker = {
+            let mut state = lock_state(&self.receiver.state);
+            state
+                .subscribers
+                .get_mut(self.receiver.id)
+                .and_then(|subscriber| subscriber.waker.take())
+        };
+        drop(stale_waker);
     }
 }
 

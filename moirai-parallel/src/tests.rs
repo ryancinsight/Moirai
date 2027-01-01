@@ -714,3 +714,166 @@ fn join_runs_each_branch_exactly_once() {
         assert_eq!(right_ran.load(Ordering::Relaxed), 1);
     }
 }
+
+#[test]
+fn test_par_partition_with_plan_supports_static_zst_and_runtime_policies() {
+    use super::policy::{Parallel, Sequential};
+    use melinoe::sync::{AvailableParallelism, FixedChunk, FixedParts, PartitionPlan};
+    use melinoe::{MelinoeCell, brand_scope};
+
+    let data: Vec<usize> = (0..10).collect();
+
+    let fixed_chunk = super::melinoe_ext::par_partition_read_map_with_plan::<Parallel, _, _, _>(
+        &data,
+        FixedChunk::<3>,
+        |_, shard| shard.iter().sum::<usize>(),
+    );
+    let seq_fixed_chunk = super::melinoe_ext::par_partition_read_map_with_plan::<Sequential, _, _, _>(
+        &data,
+        FixedChunk::<3>,
+        |_, shard| shard.iter().sum::<usize>(),
+    );
+    assert_eq!(fixed_chunk, vec![3, 12, 21, 9]);
+    assert_eq!(seq_fixed_chunk, fixed_chunk);
+
+    let fixed_parts = super::melinoe_ext::par_partition_read_map_with_plan::<Sequential, _, _, _>(
+        &data,
+        FixedParts::<4>,
+        |_, shard| shard.iter().sum::<usize>(),
+    );
+    let runtime_parts =
+        super::melinoe_ext::try_par_partition_read_map_with_plan::<Parallel, _, _, _>(
+            &data,
+            PartitionPlan::parts(4),
+            |_, shard| shard.iter().sum::<usize>(),
+        )
+        .expect("read map with runtime plan");
+    assert_eq!(fixed_parts.iter().sum::<usize>(), 45);
+    assert_eq!(fixed_parts.len(), 4);
+    assert_eq!(runtime_parts, fixed_parts);
+
+    let avail_sum = AtomicUsize::new(0);
+    super::melinoe_ext::par_partition_read_for_each_with_plan::<Parallel, _, _>(
+        &data,
+        AvailableParallelism,
+        |_, shard| {
+            avail_sum.fetch_add(shard.iter().sum::<usize>(), Ordering::Relaxed);
+        },
+    );
+    assert_eq!(avail_sum.load(Ordering::Relaxed), 45);
+
+    // Non-empty zero-valued policies clamp to 1 per PartitionPolicy contract.
+    let zero_chunk = super::melinoe_ext::par_partition_read_map_with_plan::<Parallel, _, _, _>(
+        &data[..3],
+        FixedChunk::<0>,
+        |start, shard| (start, shard.len()),
+    );
+    assert_eq!(zero_chunk, vec![(0, 1), (1, 1), (2, 1)]);
+
+    let zero_parts = super::melinoe_ext::par_partition_read_map_with_plan::<Parallel, _, _, _>(
+        &data[..3],
+        FixedParts::<0>,
+        |start, shard| (start, shard.len()),
+    );
+    assert_eq!(zero_parts, vec![(0, 3)]);
+
+    // Empty slice short-circuits without invoking `f`.
+    assert!(
+        super::melinoe_ext::par_partition_read_map_with_plan::<Parallel, _, _, _>(
+            &[] as &[usize],
+            FixedParts::<0>,
+            |_, _| panic!("empty slice must not invoke callback"),
+        )
+        .is_empty()
+    );
+    super::melinoe_ext::try_par_partition_read_for_each_with_plan::<Parallel, _, _>(
+        &[] as &[usize],
+        FixedChunk::<3>,
+        |_, _| panic!("empty slice must not invoke callback"),
+    )
+    .expect("empty read for_each succeeds");
+
+    brand_scope(|token| {
+        let mut cells: Vec<MelinoeCell<'_, usize>> = (0..10).map(MelinoeCell::new).collect();
+        let shard_sums = super::melinoe_ext::par_partition_map_with_plan::<Parallel, _, _, _>(
+            &mut cells,
+            FixedChunk::<4>,
+            |start, mut shard| {
+                let mut sum = 0;
+                for (offset, slot) in shard.iter_mut().enumerate() {
+                    *slot = start + offset + 1;
+                    sum += *slot;
+                }
+                sum
+            },
+        );
+        assert_eq!(shard_sums, vec![10, 26, 19]);
+
+        super::melinoe_ext::par_partition_for_each_with_plan::<Parallel, _, _>(
+            &mut cells,
+            FixedParts::<3>,
+            |_, mut shard| {
+                for slot in shard.iter_mut() {
+                    *slot *= 2;
+                }
+            },
+        );
+        let snap = token.share();
+        let total: usize = cells.iter().map(|c| *c.borrow(snap)).sum();
+        assert_eq!(total, 110);
+
+        // Single-shard fast path bypasses pool dispatch and runs inline.
+        let mut single_cell = [MelinoeCell::new(7usize)];
+        super::melinoe_ext::try_par_partition_for_each_with_plan::<Parallel, _, _>(
+            &mut single_cell,
+            AvailableParallelism,
+            |start, mut shard| {
+                assert_eq!(start, 0);
+                shard.as_mut_slice()[0] += 5;
+            },
+        )
+        .expect("single-shard for_each succeeds");
+        assert_eq!(*single_cell[0].borrow(token.share()), 12);
+
+        let single_map = super::melinoe_ext::try_par_partition_map_with_plan::<Parallel, _, _, _>(
+            &mut single_cell,
+            FixedChunk::<8>,
+            |start, shard| (start, shard.as_slice()[0]),
+        )
+        .expect("single-shard map succeeds");
+        assert_eq!(single_map, vec![(0, 12)]);
+
+        // Empty mutable region short-circuits.
+        let mut empty: [MelinoeCell<'_, usize>; 0] = [];
+        assert!(
+            super::melinoe_ext::par_partition_map_with_plan::<Parallel, _, _, _>(
+                &mut empty,
+                FixedChunk::<0>,
+                |_, _| panic!("empty cells must not invoke callback"),
+            )
+            .is_empty()
+        );
+    });
+}
+
+#[test]
+#[should_panic(expected = "chunk_size must be greater than zero")]
+fn test_try_par_partition_for_each_with_policy_panics_on_zero_chunk() {
+    let mut cells: [melinoe::MelinoeCell<'_, usize>; 0] = [];
+    let _ = super::melinoe_ext::try_par_partition_for_each_with_policy::<Parallel, _, _>(
+        &mut cells,
+        0,
+        |_, _| {},
+    );
+}
+
+#[test]
+#[should_panic(expected = "chunk_size must be greater than zero")]
+fn test_try_par_partition_map_with_policy_panics_on_zero_chunk() {
+    let mut cells: [melinoe::MelinoeCell<'_, usize>; 0] = [];
+    let _ = super::melinoe_ext::try_par_partition_map_with_policy::<Parallel, _, _, _>(
+        &mut cells,
+        0,
+        |_, _| 0usize,
+    );
+}

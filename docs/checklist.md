@@ -10,6 +10,12 @@ Parallel, Transport and Iterator. GPU advances separately to 0.14.0 in the
 same release. Runtime, QUIC, WebView and the Python wheel remain outside
 this release.
 
+### Pending cross-platform work (#1016)
+
+- [ ] Qualify Melinoe and Mnemosyne against published versions with the required APIs.
+- [ ] Reconcile the next breaking Core release for `IpcError::Closed` and its consumers.
+- [ ] Regenerate registry locks and pass standalone platform and release checks.
+
 ### Core 0.15.4 [patch]
 
 - [x] [patch] Verify exact modes, public admission and cleanup under four inherited masks (#1055).

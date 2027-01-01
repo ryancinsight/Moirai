@@ -185,13 +185,10 @@ mod tests {
         )
     }
 
-    fn loopback_remote_address(service: &'static str) -> RemoteAddress {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+    fn ephemeral_remote_address(service: &'static str) -> RemoteAddress {
         RemoteAddress {
             host: "127.0.0.1".to_string(),
-            port,
+            port: 0,
             service: service.to_string(),
         }
     }
@@ -237,12 +234,14 @@ mod tests {
     #[test]
     fn public_facade_executes_fixed_capability_server_route() {
         let runtime = Moirai::new().unwrap();
-        let server_address = loopback_remote_address("public-routed-server");
-        let reply_address = loopback_remote_address("public-routed-reply");
+        let server = RemoteTaskServer::new(ephemeral_remote_address("public-routed-server"))
+            .bind()
+            .unwrap();
+        let server_address = server.local_address().clone();
+        let reply_address = ephemeral_remote_address("public-routed-reply");
         let router = HybridRouter::<ServerRoutePolicy>::new(topology(1));
         let sequence = server_route_sequence(&router);
         let task_id = RemoteTaskId::new(70);
-        let server = RemoteTaskServer::new(server_address.clone());
         let server_thread = std::thread::spawn(move || server.serve_one().unwrap());
         let target = RoutedServerTarget::new(address_book_for(&server_address), reply_address);
         let task = FixedRemoteTask::new(
@@ -270,8 +269,8 @@ mod tests {
     #[test]
     fn public_facade_executes_fixed_capability_process_route() {
         let runtime = Moirai::new().unwrap();
-        let server_address = loopback_remote_address("public-routed-process");
-        let reply_address = loopback_remote_address("public-routed-process-reply");
+        let server_address = ephemeral_remote_address("public-routed-process");
+        let reply_address = ephemeral_remote_address("public-routed-process-reply");
         let router = HybridRouter::<HybridRoutePolicy>::new(topology(0));
         let (sequence, process) = process_route_sequence(&router);
         let task_id = RemoteTaskId::new(71);

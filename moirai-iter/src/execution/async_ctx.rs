@@ -99,18 +99,18 @@ impl AsyncContext {
 ///
 /// Each lane pulls the next unclaimed batch until none are left, so a slow
 /// batch delays only its own lane. Results land in one slot per batch and are
-/// joined in batch order afterwards. The batch split is keyed by the item type
-/// and the slots and join by the result type; the caller's per-item loop
-/// arrives as one `dyn` call per batch.
-fn map_batches_on_blocking_lane<T, R>(
+/// joined in batch order afterwards, with static dispatch over `F`.
+#[inline]
+fn map_batches_on_blocking_lane<T, R, F>(
     items: Vec<T>,
     batch_size: usize,
     lanes: usize,
-    map_batch: &(dyn Fn(Vec<T>) -> Vec<R> + Sync),
+    map_batch: &F,
 ) -> Vec<R>
 where
     T: Send,
     R: Send,
+    F: Fn(Vec<T>) -> Vec<R> + Sync,
 {
     let item_count = items.len();
     concat_chunks(
@@ -122,17 +122,21 @@ where
 /// Run `run_batch` once for every index in `0..batch_count`, on up to `lanes`
 /// blocking-lane jobs and then on the caller.
 ///
-/// Non-generic, so the claiming loop and the scheduling code exist once
-/// whatever the item types. Each lane claims the next unclaimed index until
-/// none are left. The caller's final run drains whatever the executor did
-/// not: everything when it refused the scope before the body ran, or the rest
-/// when it stopped scheduling partway (for example, failing to start the
-/// blocking lane). It returns at once when the lanes already took every batch.
+/// Generic over `F` so the per-batch callback dispatches statically with zero
+/// trait-object indirection. Each lane claims the next unclaimed index until
+/// none are left. The caller's final run drains whatever the executor did not:
+/// everything when it refused the scope before the body ran, or the rest when
+/// it stopped scheduling partway (for example, failing to start the blocking
+/// lane). It returns at once when the lanes already took every batch.
 ///
 /// # Panics
 ///
 /// Panics if a lane panicked, after every other batch has run.
-pub(super) fn run_lanes(batch_count: usize, lanes: usize, run_batch: &(dyn Fn(usize) + Sync)) {
+#[inline]
+pub(super) fn run_lanes<F>(batch_count: usize, lanes: usize, run_batch: F)
+where
+    F: Fn(usize) + Sync,
+{
     // Relaxed suffices: the counter only hands out distinct indices. A lane's
     // batch data reaches the caller through the scope's join, which waits for
     // every job before the caller drains the rest and reads the results.

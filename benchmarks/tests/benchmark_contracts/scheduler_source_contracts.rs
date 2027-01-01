@@ -140,8 +140,9 @@ fn public_scheduler_task_surface_uses_scheduled_task_erasure() {
         "states: States",
         "region: Region<AtomicIsize>",
         "ptr: NonNull<T>",
-        "mnemosyne::Mnemosyne.alloc(layout)",
-        "mnemosyne::Mnemosyne.dealloc(self.ptr.as_ptr().cast(), layout)",
+        "use moirai_core::memory::{alloc_raw, dealloc_raw};",
+        "alloc_raw(layout)",
+        "dealloc_raw(self.ptr.as_ptr().cast(), layout)",
         "unsafe fn write(&self, index: isize, item: T)",
         "unsafe fn read(&self, index: isize) -> T",
         "unsafe fn copy_slot_to(&self, target: &Self, index: isize)",
@@ -173,6 +174,19 @@ fn public_scheduler_task_surface_uses_scheduled_task_erasure() {
         assert!(
             scheduler_source.contains(required),
             "moirai-scheduler work-stealing deque surface must retain {required}"
+        );
+    }
+
+    let allocator = read_benchmark("../moirai-core/src/memory/allocator.rs");
+    for required in [
+        "mnemosyne::Mnemosyne.alloc(layout)",
+        "mnemosyne::Mnemosyne.dealloc(ptr, layout)",
+        "host_alloc::alloc(layout)",
+        "host_alloc::dealloc(ptr, layout)",
+    ] {
+        assert!(
+            allocator.contains(required),
+            "Core must retain matching deque allocation and release through {required}"
         );
     }
 

@@ -47,7 +47,7 @@ moirai-core = { path = "moirai-core", version = "0.15.1" }
 moirai-executor = { path = "moirai-executor", version = "0.15.1" }
 moirai-scheduler = { path = "moirai-scheduler", version = "0.15.1" }
 moirai-transport = { path = "moirai-transport", version = "0.15.1" }
-moirai-sync = { path = "moirai-sync", version = "0.14.1" }
+moirai-sync = { path = "moirai-sync", version = "0.15.0" }
 moirai-async = { path = "moirai-async", version = "0.15.1" }
 moirai-async-macros = { path = "moirai-async-macros", version = "0.13.0" }
 moirai-pal = { path = "moirai-pal", version = "0.15.1" }
@@ -58,14 +58,14 @@ moirai-tls = { path = "moirai-tls", version = "0.15.0" }
 moirai-crypto = { path = "moirai-crypto", version = "0.13.0" }
 moirai-http = { path = "moirai-http", version = "0.15.0" }
 moirai-quic = { path = "moirai-quic", version = "0.13.0" }
-moirai-metrics = { path = "moirai-metrics", version = "0.14.1" }
-moirai-utils = { path = "moirai-utils", version = "0.14.1", default-features = false }
-moirai-gpu = { path = "moirai-gpu", version = "0.14.1" }
-melinoe = { version = "0.10.2", default-features = false }
+moirai-metrics = { path = "moirai-metrics", version = "0.15.0" }
+moirai-utils = { path = "moirai-utils", version = "0.15.0", default-features = false }
+moirai-gpu = { path = "moirai-gpu", version = "0.15.0" }
+melinoe = { version = "0.11.0", default-features = false }
 themis = { package = "themis-topology", version = "0.11.6", default-features = false, features = ["std"] }
 # Kernel resource budget vocabulary for the GPU occupancy planner (atlas ADR 0002).
-mnemosyne-core = { version = "0.9.0", package = "mnemosyne-memory-core", default-features = false }
-mnemosyne = { version = "0.17.0", package = "mnemosyne-memory", default-features = false }
+mnemosyne-core = { version = "0.9.1", package = "mnemosyne-memory-core", default-features = false }
+mnemosyne = { version = "0.17.1", package = "mnemosyne-memory", default-features = false }
 
 # Network stack (ADR-015): sans-I/O, runtime-agnostic, NOT tokio-coupled.
 # Pure-Rust crypto via moirai-crypto (RustCrypto backend) — no ring, no aws-lc-rs,

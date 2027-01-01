@@ -289,11 +289,49 @@ impl<T: Clone> Clone for BroadcastReceiver<T> {
 
 impl<T> Drop for BroadcastReceiver<T> {
     fn drop(&mut self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.subscribers.remove(self.id);
+        // Reclaim messages no longer needed by any remaining receiver (or all
+        // buffered messages when the last receiver drops) so payloads/handles
+        // are not retained indefinitely until the next `send()`. Evicted values
+        // drop outside the mutex lock to avoid re-entrancy or lock-held drop
+        // hazards.
+        let mut first_evicted: Option<T> = None;
+        let mut extra_evicted: Vec<T> = Vec::new();
+        let stale_waker;
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            stale_waker = state
+                .subscribers
+                .get_mut(self.id)
+                .and_then(|slot| slot.waker.take());
+            state.subscribers.remove(self.id);
+            let min_position = state
+                .subscribers
+                .cursors()
+                .copied()
+                .min()
+                .unwrap_or(state.sequence);
+            while state
+                .messages
+                .front()
+                .is_some_and(|(seq, _)| *seq <= min_position)
+            {
+                if let Some((_, value)) = state.messages.pop_front()
+                    && std::mem::needs_drop::<T>()
+                {
+                    if first_evicted.is_none() {
+                        first_evicted = Some(value);
+                    } else {
+                        extra_evicted.push(value);
+                    }
+                }
+            }
+        }
+        drop(stale_waker);
+        drop(first_evicted);
+        drop(extra_evicted);
     }
 }
 
@@ -317,15 +355,20 @@ impl<'a, T> Drop for BroadcastRecv<'a, T> {
         // (and retain until overwritten). This mirrors `WatchChanged::drop`. The
         // future holds `&mut BroadcastReceiver`, so it is the unique registrant
         // for this receiver id — clearing here cannot drop another future's waker.
-        let mut state = self
-            .receiver
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let id = self.receiver.id;
-        if let Some(subscriber) = state.subscribers.get_mut(id) {
-            subscriber.waker = None;
-        }
+        // Drop any removed waker outside the lock to prevent re-entrancy hazards.
+        let stale_waker = {
+            let mut state = self
+                .receiver
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let id = self.receiver.id;
+            state
+                .subscribers
+                .get_mut(id)
+                .and_then(|subscriber| subscriber.waker.take())
+        };
+        drop(stale_waker);
     }
 }
 
@@ -438,6 +481,45 @@ mod tests {
             vec![(3, 30)],
             "the next send must retain only the new unread message"
         );
+    }
+
+    #[test]
+    fn dropping_lagging_or_last_receiver_reclaims_unneeded_messages_immediately() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        #[derive(Clone)]
+        struct DropTracker(Arc<AtomicUsize>);
+        impl Drop for DropTracker {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        let (tx, mut fast) = Broadcast::<DropTracker>::new(8);
+        let slow = fast.resubscribe();
+
+        tx.send(DropTracker(Arc::clone(&drops))).unwrap();
+        tx.send(DropTracker(Arc::clone(&drops))).unwrap();
+        // `fast` reads the first message while `slow` holds the retention floor at 0.
+        let got = fast.try_recv().unwrap();
+        drop(got);
+        assert_eq!(drops.load(Ordering::Acquire), 1); // only the cloned copy dropped
+
+        // Dropping `slow` advances min_position to 1, immediately reclaiming seq 1.
+        drop(slow);
+        assert_eq!(
+            drops.load(Ordering::Acquire),
+            2,
+            "dropping the lagging receiver must immediately drop seq 1 from the ring"
+        );
+
+        // Dropping `fast` (the last receiver) immediately reclaims seq 2 too.
+        drop(fast);
+        assert_eq!(
+            drops.load(Ordering::Acquire),
+            3,
+            "dropping the final receiver must immediately drop all remaining buffered messages"
+        );
+        assert!(tx.state.lock().unwrap().messages.is_empty());
     }
 
     #[test]

@@ -24,6 +24,7 @@ themis = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
+mnemosyne = { workspace = true, features = ["counting-ledger"] }
 proptest = { workspace = true }
 
 [[bench]]
@@ -42,7 +43,11 @@ metrics = ["moirai-core/metrics"]
 # Unstable benchmark-attribution probes; not covered by semver.
 registry-diagnostics = []
 scheduler-diagnostics = []
-mnemosyne = ["dep:mnemosyne"]
+mnemosyne = [
+    "dep:mnemosyne",
+    "moirai-core/mnemosyne",
+    "moirai-scheduler/mnemosyne",
+]
 
 [lints]
 workspace = true

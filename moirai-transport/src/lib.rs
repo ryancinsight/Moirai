@@ -46,7 +46,15 @@ pub use moirai_core::channel::{
 };
 #[cfg(feature = "network")]
 pub use network::TcpTransport;
+#[cfg(test)]
+pub(crate) use network::accept_network_stream_timeout;
+#[cfg(feature = "scheduler-routes")]
+pub(crate) use network::{AcceptWaitError, accept_nonblocking_listener_timeout_status};
 pub(crate) use network::{NETWORK_IO_TIMEOUT, read_network_frame_from_stream};
+pub(crate) use network::{
+    NETWORK_LENGTH_PREFIX_BYTES, accept_nonblocking_listener_timeout, connect_network_stream,
+    read_network_frame_into, write_network_frame_to_stream, write_prefixed_network_frame,
+};
 pub use network::{NetworkListener, NetworkTransport};
 pub use router::{MessageRouter, RemoteAddress};
 // The canonical typed cross-boundary channel: rkyv-style archive serialization

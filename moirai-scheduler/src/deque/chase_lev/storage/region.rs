@@ -4,10 +4,7 @@
 //! States owns its initialized atomics.
 use std::{alloc::Layout, ptr::NonNull};
 
-// Loom explores the index protocol, not allocator TLS destructors. Use the
-// process allocator for both halves of a model run and in minimal builds.
-#[cfg(all(feature = "mnemosyne", not(loom)))]
-use std::alloc::GlobalAlloc;
+use moirai_core::memory::{alloc_raw, dealloc_raw};
 
 pub(super) struct Region<T> {
     ptr: NonNull<T>,
@@ -28,16 +25,7 @@ impl<T> Region<T> {
         } else {
             // SAFETY: the checked array layout is nonempty. Drop selects
             // the same allocator and reconstructs this exact layout.
-            let raw = unsafe {
-                #[cfg(all(feature = "mnemosyne", not(loom)))]
-                {
-                    mnemosyne::Mnemosyne.alloc(layout)
-                }
-                #[cfg(any(not(feature = "mnemosyne"), loom))]
-                {
-                    std::alloc::alloc(layout)
-                }
-            };
+            let raw = unsafe { alloc_raw(layout) };
             NonNull::new(raw.cast()).unwrap_or_else(|| std::alloc::handle_alloc_error(layout))
         };
         Self {
@@ -62,12 +50,7 @@ impl<T> Drop for Region<T> {
         if layout.size() != 0 {
             // SAFETY: this unique owner retains its original nonempty region
             // until all slot accesses or initialized-state drops have ended.
-            unsafe {
-                #[cfg(all(feature = "mnemosyne", not(loom)))]
-                mnemosyne::Mnemosyne.dealloc(self.ptr.as_ptr().cast(), layout);
-                #[cfg(any(not(feature = "mnemosyne"), loom))]
-                std::alloc::dealloc(self.ptr.as_ptr().cast(), layout);
-            }
+            unsafe { dealloc_raw(self.ptr.as_ptr().cast(), layout) };
         }
     }
 }

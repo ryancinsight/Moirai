@@ -16,7 +16,7 @@ categories = ["concurrency"]
 [dependencies]
 moirai-core = { workspace = true }
 moirai-executor = { workspace = true }
-melinoe = { workspace = true }
+melinoe = { workspace = true, features = ["std"] }
 
 # No cargo features: prior phantom features (`parallel`, `mnemosyne-memory`)
 # gated zero cfg sites and were removed.
@@ -24,6 +24,7 @@ melinoe = { workspace = true }
 # None of these builds for WebAssembly, where only the example below is wanted.
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 criterion = { workspace = true }
+mnemosyne = { workspace = true }
 proptest = { workspace = true }
 rayon = "1.8"
 

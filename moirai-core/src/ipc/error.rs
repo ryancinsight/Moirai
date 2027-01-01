@@ -15,6 +15,8 @@ pub enum IpcError {
     NotFound,
     /// Permission denied
     PermissionDenied,
+    /// The shared queue has been closed and drained
+    Closed,
 }
 
 impl fmt::Display for IpcError {
@@ -26,6 +28,7 @@ impl fmt::Display for IpcError {
             IpcError::EndpointInUse => write!(f, "Queue endpoint already in use"),
             IpcError::NotFound => write!(f, "Resource not found"),
             IpcError::PermissionDenied => write!(f, "Permission denied"),
+            IpcError::Closed => write!(f, "Shared queue closed"),
         }
     }
 }

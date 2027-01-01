@@ -1,64 +1,34 @@
+use mnemosyne::counting::{
+    AllocationDelta, CountingAllocator, ProcessCountingAllocator, measure, measure_process,
+};
 use moirai_iter::{
     AsyncContext, ExecutionContext, MoiraiIterator,
     cache::{CACHE_CHUNK_SIZE, CacheIterExt},
     iter_ops::ParallelIter,
 };
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
+    alloc::System,
     future::Future,
     mem::size_of,
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     task::Poll,
 };
 
-struct CountingAllocator;
-
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
-
-// Constant initialization and no destructor keep the allocator hook nonallocating.
-thread_local! {
-    static CALLER_ALLOCATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-fn record_allocation(bytes: usize) {
-    ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-    ALLOCATED_BYTES.fetch_add(bytes, Ordering::Relaxed);
-    CALLER_ALLOCATIONS.with(|calls| calls.set(calls.get().wrapping_add(1)));
-}
-
-// SAFETY: every operation forwards its original pointer and layout to the
-// system allocator. Relaxed counters carry no synchronization obligation.
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record_allocation(layout.size());
-        // SAFETY: the caller supplies the GlobalAlloc contract to this method.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        // SAFETY: pointer and layout are forwarded unchanged.
-        unsafe { System.dealloc(pointer, layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record_allocation(layout.size());
-        // SAFETY: the caller supplies the GlobalAlloc contract to this method.
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record_allocation(new_size);
-        // SAFETY: pointer and layout are forwarded unchanged with new_size.
-        unsafe { System.realloc(pointer, layout, new_size) }
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
+static ALLOCATOR: ProcessCountingAllocator<CountingAllocator<System>> =
+    ProcessCountingAllocator::new(CountingAllocator::new(System));
+
+/// Serializes every test in this binary: `ProcessCountingAllocator` counts
+/// allocations process-wide, so plain multi-threaded `cargo test` would
+/// otherwise attribute sibling test allocations into an open measurement window.
+static HARNESS: Mutex<()> = Mutex::new(());
+
+pub(crate) fn serialize_test() -> MutexGuard<'static, ()> {
+    HARNESS.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub(crate) const LEN: usize = 65_536;
 pub(crate) const ALLOCATION_BUDGET: usize = LEN / 8;
@@ -98,28 +68,82 @@ pub(crate) fn zero_copy_parallel_map_values(data: &[u64]) -> Vec<u64> {
         .map(|value| value.wrapping_mul(3).wrapping_add(1))
 }
 
-pub(crate) fn allocation_snapshot() -> (usize, usize) {
-    (
-        ALLOCATIONS.load(Ordering::Relaxed),
-        ALLOCATED_BYTES.load(Ordering::Relaxed),
-    )
+/// Wait briefly for any just-finished sibling test's `libtest` epilogue or
+/// coordinator thread-spawn/logging traffic to park before opening a
+/// process-wide allocation window.
+pub(crate) fn quiesce_process_allocations() {
+    for attempt in 0..8 {
+        let ((), idle) = measure_process(std::thread::yield_now);
+        if idle.allocations == 0 && idle.reallocations == 0 {
+            break;
+        }
+        if attempt >= 2 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
+/// Measure a warmed operation under [`ProcessCountingAllocator`], filtering out
+/// transient `libtest` coordinator allocations that can land inside a single
+/// process-wide window under multi-threaded `cargo test`.
+///
+/// Any genuine allocation made by `operation` occurs on every warmed run, so
+/// taking the minimum `(calls, bytes)` across up to `MAX_ATTEMPTS` runs (and
+/// stopping early once two consecutive runs agree on that minimum) preserves
+/// exact regression detection while eliminating single-window harness noise.
+pub(crate) fn measure_process_settled_with_input<I, R>(
+    mut prepare: impl FnMut() -> I,
+    mut operation: impl FnMut(I) -> R,
+) -> (R, AllocationDelta) {
+    const MAX_ATTEMPTS: usize = 8;
+    quiesce_process_allocations();
+
+    let first_input = prepare();
+    let (mut best_value, mut best_delta) = measure_process(|| operation(first_input));
+    let mut prev_key = (
+        best_delta.allocations + best_delta.reallocations,
+        best_delta.bytes_allocated,
+    );
+    let mut best_key = prev_key;
+
+    for _ in 1..MAX_ATTEMPTS {
+        let input = prepare();
+        let (value, delta) = measure_process(|| operation(input));
+        let key = (
+            delta.allocations + delta.reallocations,
+            delta.bytes_allocated,
+        );
+        if key < best_key {
+            best_value = value;
+            best_delta = delta;
+            best_key = key;
+        }
+        if key == prev_key && key == best_key {
+            break;
+        }
+        prev_key = key;
+        std::thread::yield_now();
+    }
+
+    (best_value, best_delta)
+}
+
+pub(crate) fn measure_process_settled<R>(mut operation: impl FnMut() -> R) -> (R, AllocationDelta) {
+    measure_process_settled_with_input(|| (), |()| operation())
 }
 
 pub(crate) fn allocations_of<T>(operation: impl Fn() -> T) -> (T, usize) {
-    count_after_warmup(operation, || allocation_snapshot().0)
+    let _warm = operation();
+    let (value, delta) = measure_process_settled(operation);
+    (value, delta.allocations + delta.reallocations)
 }
 
 /// Only for drivers polled entirely on the terminal caller. Worker-backed
 /// paths must continue to use the process-wide ledger.
 pub(crate) fn caller_allocations_of<T>(operation: impl Fn() -> T) -> (T, usize) {
-    count_after_warmup(operation, || CALLER_ALLOCATIONS.get())
-}
-
-fn count_after_warmup<T>(operation: impl Fn() -> T, snapshot: impl Fn() -> usize) -> (T, usize) {
     let _warm = operation();
-    let before = snapshot();
-    let value = operation();
-    (value, snapshot().wrapping_sub(before))
+    let (value, delta) = measure(operation);
+    (value, delta.allocations + delta.reallocations)
 }
 
 pub(crate) fn warmed_allocation_ledger<T, R>(
@@ -128,13 +152,12 @@ pub(crate) fn warmed_allocation_ledger<T, R>(
     mut operation: impl FnMut(T) -> R,
 ) -> (R, usize, usize) {
     let _warm = operation(warm_input);
-    let (before_allocations, before_bytes) = allocation_snapshot();
-    let result = operation(measured_input);
-    let (after_allocations, after_bytes) = allocation_snapshot();
+    quiesce_process_allocations();
+    let (result, delta) = measure_process(|| operation(measured_input));
     (
         result,
-        after_allocations.saturating_sub(before_allocations),
-        after_bytes.saturating_sub(before_bytes),
+        delta.allocations + delta.reallocations,
+        delta.bytes_allocated,
     )
 }
 

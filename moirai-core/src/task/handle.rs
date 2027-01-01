@@ -119,8 +119,8 @@ impl<T> TaskResultSlot<T> {
     /// Returns `None` only when this consumer already took the result (a
     /// borrowed await); only the consumer moves `READY` to `TAKEN`, so a
     /// completed slot either hands the result over here or was taken earlier.
-    /// The spin-then-park wait reads only the state word and the waiter, so it
-    /// runs in [`block_until_completed`], generated once rather than per `T`;
+    /// The spin-then-park wait runs in [`block_until_completed`], monomorphized
+    /// for direct inline atomic loads with an out-of-line cold park slow path;
     /// this method keeps only the take.
     ///
     /// # Safety
@@ -132,7 +132,7 @@ impl<T> TaskResultSlot<T> {
         P: ResultWaitPolicy,
     {
         // SAFETY: forwarded from this method's contract.
-        unsafe { block_until_completed::<P>(&self.cell) };
+        unsafe { block_until_completed::<P, _>(&self.cell) };
         self.try_take_ready()
     }
 
@@ -167,13 +167,12 @@ impl<T> TaskResultSlot<T> {
     }
 }
 
-// ── Value-free blocking wait ─────────────────────────────────────────────────
+// ── Monomorphized blocking wait ──────────────────────────────────────────────
 //
-// Waiting for completion reads only the cell's state word and installs only a
-// waiter; neither touches the result. The cell's field offsets still depend on
-// `T`, so the wait reaches them through one `dyn` view of the cell instead of
-// being a `TaskResultSlot<T>` method: the spin-then-park loop is generated once,
-// and each result type keeps only two forwarding shims and its take.
+// `block_until_completed` and the waiter-registration helpers are generic over
+// `C: CompletionWait` so the hot spin loop compiles to direct inline atomic
+// loads with zero vtable indirection per iteration, while the cold parking path
+// stays out of line.
 
 /// The value-free view of a blocking result cell.
 #[cfg(feature = "std")]
@@ -209,7 +208,8 @@ impl<T> CompletionWait for ResultCell<Result<T, TaskError>, TaskWaiter, CacheAli
 ///
 /// The caller is the cell's only consumer.
 #[cfg(feature = "std")]
-unsafe fn register_current_thread(cell: &dyn CompletionWait) {
+#[inline]
+unsafe fn register_current_thread<C: CompletionWait>(cell: &C) {
     // SAFETY: forwarded from this function's contract.
     unsafe { cell.register_owned(TaskWaiter::Thread(thread::current())) };
 }
@@ -223,9 +223,27 @@ unsafe fn register_current_thread(cell: &dyn CompletionWait) {
 ///
 /// The caller is the cell's only consumer.
 #[cfg(feature = "std")]
-unsafe fn register_waker(cell: &dyn CompletionWait, waker: &Waker) {
+#[inline]
+unsafe fn register_waker<C: CompletionWait>(cell: &C, waker: &Waker) {
     // SAFETY: forwarded from this function's contract.
     unsafe { cell.register_owned(TaskWaiter::Waker(waker.clone())) };
+}
+
+/// Cold slow path: register the current thread and park until `cell` completes.
+///
+/// # Safety
+///
+/// The caller is the cell's only consumer.
+#[cfg(feature = "std")]
+#[cold]
+#[inline(never)]
+unsafe fn park_until_completed<C: CompletionWait>(cell: &C) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe { register_current_thread(cell) };
+
+    while !cell.is_completed() {
+        thread::park();
+    }
 }
 
 /// Spin up to `P::SPIN_ATTEMPTS`, then register this thread and park until the
@@ -241,7 +259,8 @@ unsafe fn register_waker(cell: &dyn CompletionWait, waker: &Waker) {
 ///
 /// The caller is the cell's only consumer.
 #[cfg(feature = "std")]
-unsafe fn block_until_completed<P: ResultWaitPolicy>(cell: &dyn CompletionWait) {
+#[inline]
+unsafe fn block_until_completed<P: ResultWaitPolicy, C: CompletionWait>(cell: &C) {
     if cell.is_completed() {
         return;
     }
@@ -254,11 +273,7 @@ unsafe fn block_until_completed<P: ResultWaitPolicy>(cell: &dyn CompletionWait) 
     }
 
     // SAFETY: forwarded from this function's contract.
-    unsafe { register_current_thread(cell) };
-
-    while !cell.is_completed() {
-        thread::park();
-    }
+    unsafe { park_until_completed(cell) };
 }
 
 // ── Diagnostic helpers (feature = "result-diagnostics") ──────────────────────
@@ -288,7 +303,7 @@ pub fn diagnostic_result_slot_ready_take() -> usize {
 #[cfg(all(feature = "std", feature = "result-diagnostics"))]
 pub fn diagnostic_result_slot_spin_miss() -> usize {
     let slot = TaskResultSlot::<usize>::new();
-    let cell: &dyn CompletionWait = &slot.cell;
+    let cell = &slot.cell;
     let mut misses = 0usize;
     for _ in 0..BlockingResultWait::SPIN_ATTEMPTS {
         if !cell.is_completed() {

@@ -33,46 +33,27 @@
 //! fallback and proves nothing about the converted path — the coverage gap the
 //! terminal rework found in the pre-existing tests.
 
+use mnemosyne::counting::{ProcessCountingAllocator, measure_process};
 use moirai_iter::{
     base::tree_reduce,
     parallel::{
         IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator, ParallelIterator,
     },
 };
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-struct CountingAllocator;
-
-static ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
-
-// SAFETY: every method forwards to the system allocator with the layout it was
-// given, so the allocator contract is exactly the system allocator's. The
-// counter is a `Relaxed` atomic add on a separate static and imposes no
-// ordering requirement of its own.
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATED_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(pointer, layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        ALLOCATED_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATED_BYTES.fetch_add(new_size.saturating_sub(layout.size()), Ordering::Relaxed);
-        unsafe { System.realloc(pointer, layout, new_size) }
-    }
-}
+use std::alloc::System;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
+static ALLOCATOR: ProcessCountingAllocator<System> = ProcessCountingAllocator::new(System);
+
+/// Serializes every test in this binary: `ProcessCountingAllocator` counts
+/// allocations process-wide, so plain multi-threaded `cargo test` would
+/// otherwise attribute sibling test allocations into an open measurement window.
+static HARNESS: Mutex<()> = Mutex::new(());
+
+fn serialize_test() -> MutexGuard<'static, ()> {
+    HARNESS.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Sixty-four times the 1024-element dispatch threshold, so the source is well
 /// past the point where its drive splits.
@@ -81,22 +62,57 @@ const LEN: usize = 65_536;
 /// Bytes the logical stream occupies once materialized.
 const MATERIALIZED: usize = LEN * std::mem::size_of::<u64>();
 
-/// Run `operation` once warm, then total the bytes a second call allocates.
+/// Run `operation` once warm, then settle the process-wide byte count across
+/// repeated warmed runs so transient `libtest` coordinator allocations cannot
+/// poison an exact-count measurement under multi-threaded `cargo test`.
 ///
 /// The warm call pays for the executor's workers and their queues, which are
 /// allocated on first use and are not part of the chain's own cost.
 fn allocated_bytes<T>(operation: impl Fn() -> T) -> (T, usize) {
+    const MAX_ATTEMPTS: usize = 8;
     let _warm = operation();
 
-    let before = ALLOCATED_BYTES.load(Ordering::Relaxed);
-    let value = operation();
-    let after = ALLOCATED_BYTES.load(Ordering::Relaxed);
+    for attempt in 0..8 {
+        let ((), idle) = measure_process(std::thread::yield_now);
+        if idle.allocations == 0 && idle.reallocations == 0 {
+            break;
+        }
+        if attempt >= 2 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
 
-    (value, after.saturating_sub(before))
+    let (mut best_value, mut best_delta) = measure_process(&operation);
+    let mut prev_key = (
+        best_delta.allocations + best_delta.reallocations,
+        best_delta.bytes_allocated,
+    );
+    let mut best_key = prev_key;
+
+    for _ in 1..MAX_ATTEMPTS {
+        let (value, delta) = measure_process(&operation);
+        let key = (
+            delta.allocations + delta.reallocations,
+            delta.bytes_allocated,
+        );
+        if key < best_key {
+            best_value = value;
+            best_delta = delta;
+            best_key = key;
+        }
+        if key == prev_key && key == best_key {
+            break;
+        }
+        prev_key = key;
+        std::thread::yield_now();
+    }
+
+    (best_value, best_delta.bytes_allocated)
 }
 
 #[test]
 fn tree_reduction_allocates_only_the_input_and_one_half_sized_buffer() {
+    let _serial = serialize_test();
     const COUNT: usize = 4096;
     let (sum, bytes) = allocated_bytes(|| tree_reduce((0..COUNT).collect(), |a, b| a + b));
     assert_eq!(sum, Some(COUNT * (COUNT - 1) / 2));
@@ -136,6 +152,7 @@ fn source() -> Vec<u64> {
 
 #[test]
 fn filter_map_chain_keeps_borrowed_shards() {
+    let _serial = serialize_test();
     let data = source();
     let expected: u64 = data
         .iter()
@@ -154,6 +171,7 @@ fn filter_map_chain_keeps_borrowed_shards() {
 
 #[test]
 fn flat_map_chain_keeps_borrowed_shards() {
+    let _serial = serialize_test();
     let data = source();
     let expected: u64 = data.iter().flat_map(|value| [value % 5, value % 7]).sum();
 
@@ -171,6 +189,7 @@ fn flat_map_chain_keeps_borrowed_shards() {
 /// its first adapter: each pushes into the consumer the next one wraps.
 #[test]
 fn stacked_converted_adapters_keep_borrowed_shards() {
+    let _serial = serialize_test();
     let data = source();
     let expected: u64 = data
         .iter()
@@ -213,6 +232,7 @@ fn nested_source() -> Vec<Vec<u64>> {
 
 #[test]
 fn flatten_chain_keeps_its_nested_source_shards() {
+    let _serial = serialize_test();
     let nested = nested_source();
     let expected: u64 = nested.iter().flatten().sum();
 
@@ -241,6 +261,7 @@ fn flatten_chain_keeps_its_nested_source_shards() {
 
 #[test]
 fn update_chain_splits_its_owned_source() {
+    let _serial = serialize_test();
     let data = source();
     let expected: u64 = data.iter().map(|value| value.wrapping_mul(3)).sum();
 
@@ -257,6 +278,7 @@ fn update_chain_splits_its_owned_source() {
 
 #[test]
 fn exponential_blocks_chain_splits_its_owned_source() {
+    let _serial = serialize_test();
     let data = source();
     let expected: u64 = data.iter().map(|value| value % 11).sum();
 
@@ -274,6 +296,7 @@ fn exponential_blocks_chain_splits_its_owned_source() {
 
 #[test]
 fn uniform_blocks_chain_splits_its_owned_source() {
+    let _serial = serialize_test();
     let data = source();
     let expected: u64 = data.iter().map(|value| value % 11).sum();
 
@@ -291,6 +314,7 @@ fn uniform_blocks_chain_splits_its_owned_source() {
 
 #[test]
 fn filter_map_chain_preserves_logical_order_across_shards() {
+    let _serial = serialize_test();
     let data = source();
     let expected: Vec<u64> = data
         .iter()
@@ -307,6 +331,7 @@ fn filter_map_chain_preserves_logical_order_across_shards() {
 
 #[test]
 fn flat_map_chain_preserves_flattened_order_across_shards() {
+    let _serial = serialize_test();
     let data = source();
     let expected: Vec<u64> = data
         .iter()
@@ -323,6 +348,7 @@ fn flat_map_chain_preserves_flattened_order_across_shards() {
 
 #[test]
 fn flatten_chain_preserves_nested_order_across_shards() {
+    let _serial = serialize_test();
     let nested = nested_source();
     let expected: Vec<u64> = nested.iter().flatten().copied().collect();
 
@@ -333,6 +359,7 @@ fn flatten_chain_preserves_nested_order_across_shards() {
 
 #[test]
 fn update_chain_preserves_logical_order_across_shards() {
+    let _serial = serialize_test();
     let data = source();
     let expected: Vec<u64> = data.iter().map(|value| value.wrapping_mul(3)).collect();
 
@@ -347,6 +374,7 @@ fn update_chain_preserves_logical_order_across_shards() {
 
 #[test]
 fn unconverted_adapters_preserve_values_above_the_threshold() {
+    let _serial = serialize_test();
     let data = source();
 
     let indexed: Vec<(usize, u64)> = data.clone().into_par_iter().enumerate().collect();

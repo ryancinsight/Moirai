@@ -955,3 +955,42 @@ fn test_sharded_resource_pool_retries_reservation_when_drained_before_eviction()
         .expect("recycled item must be retained after concurrent drain");
     assert_eq!(retained.id, 2);
 }
+
+#[test]
+fn test_sharded_resource_pool_occupancy_bitmap_edge_bins_and_eviction() {
+    // 1 active shard so every recycle/take/eviction hits shard 0 deterministically.
+    let pool = ShardedResourcePool::<TestResource>::from_bytes(1, u64::MAX);
+
+    // Topmost bin (u64::MAX -> bin 63) and lowest bin (0 -> bin 0) round-trip.
+    pool.recycle(TestResource {
+        id: 1,
+        size: u64::MAX,
+    });
+    assert_eq!(pool.take_at_least_bytes(u64::MAX).map(|r| r.id), Some(1));
+    assert!(pool.take_at_least_bytes(1).is_none());
+
+    pool.recycle(TestResource { id: 2, size: 0 });
+    assert!(pool.take_at_least_bytes(1).is_none());
+    assert_eq!(pool.take_at_least_bytes(0).map(|r| r.id), Some(2));
+    assert!(pool.take_at_least_bytes(0).is_none());
+
+    // Multi-item same bin keeps bit set until the final element is removed,
+    // and requests larger than the highest populated bin miss cleanly.
+    // `max_buffers = 8` across 4 active shards gives shard 0 a 2-buffer cap.
+    let multi = ShardedResourcePool::<TestResource>::from_bytes(8, 16_384);
+    multi.recycle_on_shard(TestResource { id: 10, size: 300 }, 0);
+    multi.recycle_on_shard(TestResource { id: 11, size: 500 }, 0);
+    // Request in same bin (bin 9: 257..=512) that only matches the larger entry.
+    assert_eq!(multi.take_at_least_bytes(400).map(|r| r.id), Some(11));
+    // Smaller entry remains reachable in bin 9; larger request misses.
+    assert!(multi.take_at_least_bytes(400).is_none());
+    assert_eq!(multi.take_at_least_bytes(257).map(|r| r.id), Some(10));
+    assert!(multi.take_at_least_bytes(1).is_none());
+
+    // Eviction clears the evicted bin's occupancy bit and sets the new bin's bit.
+    let evict = ShardedResourcePool::<TestResource>::from_bytes(1, 4096);
+    evict.recycle_on_shard(TestResource { id: 20, size: 64 }, 0);
+    evict.recycle_on_shard(TestResource { id: 21, size: 2048 }, 0);
+    assert_eq!(evict.take_at_least_bytes(64).map(|r| r.id), Some(21));
+    assert!(evict.take_at_least_bytes(1).is_none());
+}

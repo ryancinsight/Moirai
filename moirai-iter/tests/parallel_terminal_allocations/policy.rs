@@ -1,5 +1,5 @@
 //! Check caller-local storage independent of scheduler and harness activity.
-use super::support::{LEN, caller_allocations_of};
+use super::support::{LEN, caller_allocations_of, serialize_test};
 use futures::{StreamExt, executor::block_on, stream};
 use moirai_iter::stream::{Inline, Local, Stage};
 use std::num::NonZeroUsize;
@@ -7,6 +7,7 @@ use tracing::info_span;
 
 #[test]
 fn inline_allocates_nothing_and_local_reuses_a_fixed_window() {
+    let _serial = serialize_test();
     let subscriber = tracing_subscriber::fmt()
         .with_test_writer()
         .with_span_events(tracing_subscriber::fmt::format::FmtSpan::FULL)
@@ -54,6 +55,7 @@ fn inline_allocates_nothing_and_local_reuses_a_fixed_window() {
 /// but gate correctness on the closed form, independent of machine speed.
 #[test]
 fn scheduled_and_extension_have_equal_work_and_report_dispatch_costs() {
+    let _serial = serialize_test();
     use super::support::warmed_allocation_ledger;
     use moirai_iter::stream::{ConcurrentStreamExt, Scheduled};
     use std::time::Instant;

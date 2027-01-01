@@ -37,6 +37,9 @@ impl ScopedAffinityGuard {
             let target = ThreadAffinity::from_processors(entry.processors.iter().copied()).ok()?;
             bind_current_thread_to(&target).ok()
         })();
+        if change.is_some() {
+            moirai_core::memory::refresh_thread_locality();
+        }
         Self {
             change,
             _not_send: PhantomData,
@@ -70,6 +73,7 @@ impl Drop for ScopedAffinityGuard {
     fn drop(&mut self) {
         if let Some(change) = &self.change {
             let _ = bind_current_thread_to(change.previous());
+            moirai_core::memory::refresh_thread_locality();
         }
     }
 }

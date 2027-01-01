@@ -104,6 +104,14 @@ removal.
 
 ## Workspace — Unreleased
 
+- Add duplex RPC, persistent sessions and reverse channels in Transport.
+- Close named IPC queues without creating missing segments. Exhaustive
+  matches on `IpcError` must handle the new `Closed` variant.
+- Add single-allocation async tasks and wake outstanding handles on abort.
+- Use Melinoe for scoped job storage and partition plan execution. Refresh
+  Mnemosyne thread locality on affinity changes and maintain idle workers.
+- Add the native Windows gate and models for pool, channel, stack and worker races.
+
 - [patch] Take `proptest` 1.12 (rand 0.10), and the matching `getrandom` 0.4
   `wasm_js` dev-dependency for `moirai-pal`'s browser tests, so the
   workspace no longer builds `getrandom` 0.3. `getrandom` 0.2 remains only

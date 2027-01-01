@@ -1,5 +1,6 @@
 //! Result slots for scoped indexed reductions.
 
+use moirai_utils::CachePad;
 use std::{
     cell::UnsafeCell,
     mem::MaybeUninit,
@@ -10,7 +11,11 @@ pub(crate) struct ReduceSlots<T> {
     slots: Box<[ReduceSlot<T>]>,
 }
 
+/// One worker's reduction result slot, isolated to its own destructive-
+/// interference sector so concurrent worker completions never false-share
+/// a cache line.
 struct ReduceSlot<T> {
+    _sector: CachePad,
     value: UnsafeCell<MaybeUninit<T>>,
     initialized: AtomicBool,
 }
@@ -58,6 +63,7 @@ impl<T> Drop for ReduceSlots<T> {
 impl<T> ReduceSlot<T> {
     fn new() -> Self {
         Self {
+            _sector: CachePad::new(()),
             value: UnsafeCell::new(MaybeUninit::uninit()),
             initialized: AtomicBool::new(false),
         }

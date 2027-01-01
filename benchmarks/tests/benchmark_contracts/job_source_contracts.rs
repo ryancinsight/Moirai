@@ -45,11 +45,11 @@ fn scheduler_scope_buffers_inline_scheduled_jobs() {
     let source = read_benchmark("../moirai-executor/src/schedule/runtime/mod.rs");
 
     for required in [
-        "jobs: RefCell<PendingJobs>",
+        "jobs: melinoe::GuardedCell<ScopeJobs>",
         "self.state().register_task()",
         "let complete = move |succeeded: bool|",
         "ScheduledJob::new_scoped_with_completion(task, complete)",
-        "self.jobs.borrow_mut().push(job)",
+        ".enter(|jobs| jobs.push(job))",
         "fn schedule_single(&self, job: ScheduledJob)",
         "let spread_start = self",
         ".then(|| self.scheduler.select_worker::<C>(self.priority, None))",

@@ -31,6 +31,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 futures = "0.3"
 criterion = { workspace = true }
+mnemosyne = { workspace = true, features = ["counting-process"] }
 proptest = { workspace = true }
 moirai-async.workspace = true
 

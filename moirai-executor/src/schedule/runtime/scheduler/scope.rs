@@ -14,7 +14,9 @@ use moirai_core::{
 
 use super::super::super::{class::WorkClass, job::ScheduledJob};
 use super::super::scope_state::{SchedulerScopeState, ScopedTaskCompletion};
-use super::super::types::{SchedulerScope, ThreadScheduler, get_current_worker_id};
+use super::super::types::{
+    FlushAction, SchedulerScope, ScopeJobs, ThreadScheduler, get_current_worker_id,
+};
 use super::super::worker::{execute_job, lock_mutex, next_shared_job};
 
 impl<'scope, C, const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
@@ -34,8 +36,8 @@ where
     /// allocation fails.
     pub fn reserve_jobs(&self, additional: usize) -> ExecutorResult<()> {
         self.jobs
-            .borrow_mut()
-            .try_reserve_exact(additional)
+            .enter(|jobs| jobs.try_reserve_exact(additional))
+            .expect("invariant: scheduler scope jobs cannot re-enter")
             .map_err(|_| {
                 ExecutorError::SpawnFailed(moirai_core::error::TaskError::ResourceExhausted)
             })
@@ -64,7 +66,9 @@ where
         // job and drops unscheduled buffered jobs before borrowed scope data
         // can expire.
         let job = unsafe { ScheduledJob::new_scoped_with_completion(task, complete) };
-        self.jobs.borrow_mut().push(job);
+        self.jobs
+            .enter(|jobs| jobs.push(job))
+            .expect("invariant: scheduler scope jobs cannot re-enter");
         Ok(())
     }
 
@@ -98,21 +102,17 @@ where
     /// executes the second branch locally. The scope still waits for every
     /// flushed job before returning, so borrowed data cannot escape.
     pub fn flush(&self) -> ExecutorResult<()> {
-        // Release the borrow before admission, which can execute user code.
-        let pending = self.jobs.borrow_mut().take_all();
-        let jobs = match pending {
-            super::super::types::PendingJobs::Empty => return Ok(()),
-            super::super::types::PendingJobs::One(job) => return self.schedule_single(job),
-            super::super::types::PendingJobs::Many(mut jobs) => {
-                if jobs.is_empty() {
-                    return Ok(());
-                }
-                if jobs.len() == 1 {
-                    let job = jobs.pop().expect("one registered job");
-                    return self.schedule_single(job);
-                }
-                jobs
-            }
+        // Single-job scopes stay inline in `ScopeJobs::Single` with zero heap
+        // allocation; streaming single-job flushes also reuse any existing batch
+        // buffer. Release the guard before admission, which can execute user code.
+        let action = self
+            .jobs
+            .enter(ScopeJobs::take_for_flush)
+            .expect("invariant: scheduler scope jobs cannot re-enter");
+        let jobs = match action {
+            FlushAction::Empty => return Ok(()),
+            FlushAction::Single(job) => return self.schedule_single(job),
+            FlushAction::Batch(jobs) => jobs,
         };
 
         let worker_count = self.scheduler.worker_count();
@@ -122,20 +122,27 @@ where
             .locality_hint
             .is_none()
             .then(|| self.scheduler.select_worker::<C>(self.priority, None));
+
+        // When every worker receives at most one job, dispatch each `ScheduledJob`
+        // directly without allocating single-element chunk vectors or wrapping
+        // jobs in a second trampoline.
+        if chunk_size == 1 {
+            for (chunk_index, job) in jobs.into_iter().enumerate() {
+                let locality_hint = self.locality_hint.or_else(|| {
+                    spread_start.map(|start| start.wrapping_add(chunk_index) % worker_count)
+                });
+                self.schedule_job(job, locality_hint)?;
+            }
+            return Ok(());
+        }
+
         let mut pending_jobs = jobs.into_iter();
 
         for chunk_index in 0..chunk_count {
-            let mut chunk = Vec::with_capacity(chunk_size);
-            for _ in 0..chunk_size {
-                if let Some(job) = pending_jobs.next() {
-                    chunk.push(job);
-                }
-            }
-
-            if chunk.is_empty() {
+            let remaining = pending_jobs.len();
+            if remaining == 0 {
                 break;
             }
-
             // Select the unhinted batch base once, then distribute physical
             // batches across distinct workers. Re-running selection after each
             // admission lets a fast first batch change pending/active state and
@@ -144,6 +151,19 @@ where
             let locality_hint = self.locality_hint.or_else(|| {
                 spread_start.map(|start| start.wrapping_add(chunk_index) % worker_count)
             });
+            if remaining == 1 {
+                if let Some(job) = pending_jobs.next() {
+                    self.schedule_job(job, locality_hint)?;
+                }
+                break;
+            }
+            let take = remaining.min(chunk_size);
+            let mut chunk = Vec::with_capacity(take);
+            for _ in 0..take {
+                if let Some(job) = pending_jobs.next() {
+                    chunk.push(job);
+                }
+            }
             self.schedule_chunk(chunk, locality_hint)?;
         }
 
@@ -352,7 +372,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             priority,
             lifo_polls: std::cell::Cell::new(0),
             locality_hint,
-            jobs: std::cell::RefCell::new(super::super::types::PendingJobs::new()),
+            jobs: melinoe::GuardedCell::new(ScopeJobs::new()),
             _scope: PhantomData,
             _class: PhantomData,
         };

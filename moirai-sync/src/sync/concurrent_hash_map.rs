@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, hash_map::Entry, hash_map::RandomState};
 use std::fmt;
 use std::hash::{BuildHasher, Hash};
 use std::sync::RwLock;
@@ -33,12 +32,12 @@ impl fmt::Display for SegmentPoisoned {
 
 impl std::error::Error for SegmentPoisoned {}
 
-type Segment<K, V, S> = CacheAligned<RwLock<HashMap<K, V, S>>>;
+type MapSegment<K, V, S> = CacheAligned<RwLock<HashMap<K, V, S>>>;
 
 /// Concurrent hash map with segment-based locking for scalability.
 /// This provides better scalability than a single mutex-protected HashMap.
 pub struct ConcurrentHashMap<K, V, S = RandomState> {
-    pub(crate) segments: Box<[Segment<K, V, S>]>,
+    pub(crate) segments: Box<[MapSegment<K, V, S>]>,
     pub(crate) hasher: S,
 }
 
@@ -128,11 +127,18 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentHashMap<K, V, S> {
             }
         }
 
-        // Phase 2: Slow-path with write lock
+        // Phase 2: Slow-path with write lock (single bucket probe via Entry)
         let mut shard = self.segments[idx]
             .write()
             .map_err(|_| SegmentPoisoned { segment: idx })?;
-        Ok(shard.entry(key).or_insert_with(default).clone())
+        match shard.entry(key) {
+            Entry::Occupied(entry) => Ok(entry.get().clone()),
+            Entry::Vacant(entry) => {
+                let value = default();
+                entry.insert(value.clone());
+                Ok(value)
+            }
+        }
     }
 
     /// Get a value by key.

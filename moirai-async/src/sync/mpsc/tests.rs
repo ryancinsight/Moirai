@@ -198,3 +198,39 @@ fn max_capacity_channel_does_not_panic() {
     tx.try_send(7).expect("send succeeds");
     assert_eq!(rx.try_recv(), Some(7));
 }
+
+#[test]
+fn dropping_receiver_immediately_reclaims_buffered_items_and_unblocks_nested_oneshot() {
+    use crate::sync::oneshot;
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    struct DropCounter(Arc<AtomicUsize>);
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let (tx, rx) = channel(4);
+    let (reply_tx, mut reply_rx) = oneshot::channel::<u32>();
+    assert!(
+        tx.try_send((DropCounter(Arc::clone(&drops)), Some(reply_tx)))
+            .is_ok()
+    );
+    assert!(tx.try_send((DropCounter(Arc::clone(&drops)), None)).is_ok());
+
+    let reply_wakes = Arc::new(AtomicUsize::new(0));
+    let reply_waker = Waker::from(Arc::new(CountingWake(Arc::clone(&reply_wakes))));
+    let mut reply_cx = Context::from_waker(&reply_waker);
+    assert!(reply_rx.poll_recv(&mut reply_cx).is_pending());
+
+    // Dropping the sole receiver while `tx` stays alive must immediately drop
+    // all unreachable buffered messages outside the mutex lock, waking any
+    // caller awaiting a nested `oneshot` reply instead of deadlocking.
+    drop(rx);
+    assert_eq!(drops.load(Ordering::Relaxed), 2);
+    assert_eq!(reply_wakes.load(Ordering::Acquire), 1);
+    assert_eq!(reply_rx.poll_recv(&mut reply_cx), Poll::Ready(Err(())));
+    assert!(tx.is_closed());
+    drop(tx);
+}

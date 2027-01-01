@@ -7,7 +7,7 @@
 //! chunk list), so moving work behind the erased calls cannot add an
 //! allocation unnoticed.
 
-use super::support::allocations_of;
+use super::support::{allocations_of, serialize_test};
 use moirai_iter::parallel::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use moirai_iter::{AsyncContext, ParallelContext, iter_ops::ParallelIter};
 
@@ -27,6 +27,7 @@ fn lane_count() -> usize {
 
 #[test]
 fn split_drive_allocates_only_the_split_half_and_scope_job() {
+    let _serial = serialize_test();
     // The input, the moved right half, and the scope's one job.
     let (sum, owned) = allocations_of(|| {
         input()
@@ -68,6 +69,7 @@ fn split_drive_allocates_only_the_split_half_and_scope_job() {
 
 #[test]
 fn parallel_context_allocates_chunks_one_slot_vector_and_the_output() {
+    let _serial = serialize_test();
     let context = ParallelContext::with_chunk_size(CHUNK);
     // The input, the chunk list, one vector per chunk and the slot vector.
     let fixed = 1 + 1 + CHUNKS + 1;
@@ -91,6 +93,7 @@ fn parallel_context_allocates_chunks_one_slot_vector_and_the_output() {
 
 #[test]
 fn async_context_allocates_batches_one_slot_vector_the_output_and_lane_jobs() {
+    let _serial = serialize_test();
     let context = AsyncContext::with_batch_size(CHUNK);
     // As the parallel context, plus at most one job per lane and the scope.
     let ceiling = 1 + 1 + CHUNKS + 1 + 1 + lane_count() + 1;
@@ -105,6 +108,7 @@ fn async_context_allocates_batches_one_slot_vector_the_output_and_lane_jobs() {
 
 #[test]
 fn parallel_iter_reduce_allocates_only_the_result_slots() {
+    let _serial = serialize_test();
     // The input and, on the chunked path, one slot vector. Identities are
     // cloned on the lanes and chunks found by index, so neither a per-call
     // identity vector nor a chunk list is allocated.

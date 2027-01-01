@@ -114,6 +114,11 @@ impl<C> SubscriberRegistry<C> {
         self.entries.get_mut(&id)
     }
 
+    /// Cursors of the live receivers, for reclamation on receiver removal.
+    pub(crate) fn cursors(&self) -> impl Iterator<Item = &C> {
+        self.entries.values().map(|subscriber| &subscriber.cursor)
+    }
+
     /// Number of registered subscribers.
     pub(crate) fn len(&self) -> usize {
         self.entries.len()

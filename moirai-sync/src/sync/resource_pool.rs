@@ -10,6 +10,10 @@ use crate::sync::spin_lock::SpinLock;
 const SHARD_COUNT: usize = 4;
 const BIN_COUNT: usize = 64;
 
+melinoe::thread_cached! {
+    mod thread_hash: u64;
+}
+
 /// A resource with a queryable byte size or capacity.
 pub trait SizeBounded {
     /// The size or capacity of the resource in bytes.
@@ -270,26 +274,11 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
         if self.active_shards == 1 {
             return 0;
         }
-        thread_local! {
-            // clippy 1.97.0 false positive: initialiser is already
-            // `const { Cell::new(0) }`. Retire when toolchain advances
-            // past the regression (ATLAS-MNEMOSYNE-CI-1).
-            #[allow(clippy::missing_const_for_thread_local)]
-            static THREAD_HASH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-        }
-        let hash = THREAD_HASH.with(|cell| {
-            let cached = cell.get();
-            if cached != 0 {
-                cached
-            } else {
-                let thread_id = std::thread::current().id();
-                let mut hasher = DefaultHasher::new();
-                thread_id.hash(&mut hasher);
-                let computed = hasher.finish();
-                let non_zero = if computed == 0 { 1 } else { computed };
-                cell.set(non_zero);
-                non_zero
-            }
+        let hash = thread_hash::get_or_init(|| {
+            let thread_id = std::thread::current().id();
+            let mut hasher = DefaultHasher::new();
+            thread_id.hash(&mut hasher);
+            hasher.finish()
         });
         if self.active_shards.is_power_of_two() {
             #[allow(clippy::cast_possible_truncation)]

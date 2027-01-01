@@ -115,12 +115,15 @@ impl WorkerQueues {
         priority: Priority,
         job: ScheduledJob,
     ) -> Option<ScheduledJob> {
+        // Increment the advisory relaxed counter before enqueuing so concurrent
+        // batch steals cannot underflow `len` past 0 before the producer adds 1.
+        self.len.fetch_add(1, Ordering::Relaxed);
         match self.injector.try_enqueue((priority, job)) {
-            Ok(()) => {
-                self.len.fetch_add(1, Ordering::Relaxed);
-                None
+            Ok(()) => None,
+            Err((_priority, job)) => {
+                self.len.fetch_sub(1, Ordering::Relaxed);
+                Some(job)
             }
-            Err((_priority, job)) => Some(job),
         }
     }
 

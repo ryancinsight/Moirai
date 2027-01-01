@@ -24,12 +24,10 @@ impl<'a> Attributes<'a> {
         let mut storage = vec![0; size.div_ceil(size_of::<usize>())];
         // SAFETY: pointer-aligned allocation covers the probed size and is
         // retained until DeleteProcThreadAttributeList.
-        check(
-            unsafe {
-                ffi::InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 2, 0, &mut size)
-            },
-            ProcessError::SpawnFailed,
-        )?;
+        let init_ok = unsafe {
+            ffi::InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 2, 0, &mut size)
+        };
+        check(init_ok, ProcessError::SpawnFailed)?;
         let mut list = Self {
             storage,
             _values: PhantomData,
@@ -44,20 +42,18 @@ impl<'a> Attributes<'a> {
     fn insert(&mut self, kind: usize, values: &'a [*mut c_void]) -> ProcessResult<()> {
         // SAFETY: initialized attribute list, recognized handle-array key, and
         // borrowed values remain alive until list destruction by its lifetime.
-        check(
-            unsafe {
-                ffi::UpdateProcThreadAttribute(
-                    self.pointer(),
-                    0,
-                    kind,
-                    values.as_ptr().cast(),
-                    size_of_val(values),
-                    null_mut(),
-                    null_mut(),
-                )
-            },
-            ProcessError::SpawnFailed,
-        )
+        let updated = unsafe {
+            ffi::UpdateProcThreadAttribute(
+                self.pointer(),
+                0,
+                kind,
+                values.as_ptr().cast(),
+                size_of_val(values),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        check(updated, ProcessError::SpawnFailed)
     }
 }
 impl Drop for Attributes<'_> {

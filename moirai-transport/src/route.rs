@@ -11,7 +11,9 @@ use crate::{
         archive_transport_payload,
     },
     process::{ManagedProcessId, ProcessError, ProcessSpec, ProcessStatus},
-    remote_task::{RemoteTaskClient, RemoteTaskId, RemoteTaskOperation, RemoteTaskResult},
+    remote_task::{
+        RemoteTaskClient, RemoteTaskId, RemoteTaskOperation, RemoteTaskResult, RemoteTaskSession,
+    },
     safe_channel::{ArchiveSerialize, ArchiveView, ArchivedMessage},
 };
 use moirai_core::Priority;
@@ -396,6 +398,33 @@ impl<P: RoutePolicy> RoutedRemoteTaskClient<P> {
             reply_to,
             _policy: PhantomData,
         }
+    }
+
+    /// Open a persistent bidirectional session against an already selected
+    /// server route for repeated task execution without per-call handshakes.
+    pub fn connect_session(&self, route: SchedulerRoute) -> TransportResult<RemoteTaskSession> {
+        let resolution = self.address_book.resolve(route);
+        let Address::Remote(server) = resolution.address() else {
+            return Err(TransportError::Closed);
+        };
+
+        RemoteTaskClient::new(server.clone(), self.reply_to.clone()).connect_session()
+    }
+
+    /// Select a scheduler route and open a persistent bidirectional session
+    /// against the resolved server endpoint.
+    pub fn connect_selected_session<C>(
+        &self,
+        router: &moirai_executor::schedule::HybridRouter<P>,
+        priority: Priority,
+        sequence: usize,
+    ) -> TransportResult<(SchedulerRoute, RemoteTaskSession)>
+    where
+        C: WorkClass,
+    {
+        let route = router.select::<C>(priority, sequence);
+        let session = self.connect_session(route)?;
+        Ok((route, session))
     }
 
     /// Execute a remote task against an already selected scheduler route.

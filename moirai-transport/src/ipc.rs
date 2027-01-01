@@ -78,6 +78,35 @@ impl IpcTransport {
         }
     }
 
+    /// Close the shared-memory queue addressed by `address` bidirectionally so
+    /// peers observe [`TransportError::Closed`] once buffered frames drain.
+    ///
+    /// Does not create a new OS shared-memory segment if none currently exists
+    /// under `address`.
+    ///
+    /// # Errors
+    /// Returns [`TransportError::Closed`] when `address` is not an
+    /// [`Address::Local`] or no live segment exists at `address`.
+    pub fn close(&self, address: &Address) -> TransportResult<()> {
+        let Address::Local(name) = address else {
+            return Err(TransportError::Closed);
+        };
+        let segments = self
+            .segments
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(queue) = segments.get(name).cloned() {
+            drop(segments);
+            crate::lock_mutex(&queue).close();
+            return Ok(());
+        }
+        drop(segments);
+        let queue = SharedQueue::<IpcFrame>::open(name, IPC_QUEUE_CAPACITY)
+            .map_err(|_| TransportError::Closed)?;
+        queue.close();
+        Ok(())
+    }
+
     /// Attach to the segment `name`, creating it when no live segment holds the
     /// name.
     ///
@@ -227,5 +256,42 @@ mod tests {
         assert_eq!(ipc.send(&remote, vec![1]), Err(TransportError::Closed));
         assert!(!ipc.supports(&remote));
         assert!(ipc.supports(&addr));
+    }
+
+    #[test]
+    fn ipc_transport_close_drains_buffered_frames_then_signals_closed() {
+        let sender = IpcTransport::new();
+        let receiver = IpcTransport::new();
+        let addr = Address::Local("/moirai_ipc_transport_close".to_string());
+
+        sender.send(&addr, b"final frame".to_vec()).expect("send");
+        sender.close(&addr).expect("close");
+
+        assert_eq!(
+            sender.send(&addr, b"rejected".to_vec()),
+            Err(TransportError::Closed)
+        );
+        assert_eq!(receiver.recv(&addr).expect("drain"), b"final frame");
+        assert_eq!(receiver.recv(&addr), Err(TransportError::Closed));
+    }
+
+    #[test]
+    fn ipc_transport_close_does_not_create_orphan_segment_and_closes_existing_by_name() {
+        let closer = IpcTransport::new();
+        let missing = Address::Local("/moirai_ipc_missing_close".to_string());
+        assert_eq!(closer.close(&missing), Err(TransportError::Closed));
+
+        // After failing to close a missing segment, creating it must still succeed cleanly.
+        let sender = IpcTransport::new();
+        sender
+            .send(&missing, b"alive".to_vec())
+            .expect("create and send");
+
+        // Closing from a separate unattached `IpcTransport` closes the live segment.
+        closer.close(&missing).expect("close existing segment");
+        assert_eq!(
+            sender.send(&missing, b"after-close".to_vec()),
+            Err(TransportError::Closed)
+        );
     }
 }

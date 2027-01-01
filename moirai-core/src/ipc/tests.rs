@@ -539,3 +539,31 @@ fn layout_total_rejects_every_invalid_input() {
         "data fits but adding the header overflows"
     );
 }
+
+#[test]
+fn shared_queue_close_drains_buffered_items_and_signals_both_peers() {
+    let name = segment_name();
+    let mut sender = SharedQueue::<u32>::create(&name, 4).expect("create");
+    let mut receiver = SharedQueue::<u32>::open(&name, 4).expect("open");
+
+    assert!(!sender.is_closed());
+    assert!(!sender.has_sender());
+    assert!(!sender.has_receiver());
+
+    sender.send(10).expect("send 10");
+    sender.send(20).expect("send 20");
+    assert!(receiver.has_sender());
+
+    sender.close();
+    assert!(sender.is_closed());
+    assert!(receiver.is_closed());
+
+    // Further sends fail immediately with Closed returning the value.
+    assert_eq!(sender.send(30), Err(SendError::Closed(30)));
+
+    // Buffered values drain in FIFO order before Closed is reported.
+    assert_eq!(receiver.recv(), Ok(Some(10)));
+    assert!(sender.has_receiver());
+    assert_eq!(receiver.recv(), Ok(Some(20)));
+    assert_eq!(receiver.recv(), Err(IpcError::Closed));
+}

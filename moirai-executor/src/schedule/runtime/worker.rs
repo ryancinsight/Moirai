@@ -63,6 +63,9 @@ pub(super) fn worker_loop<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT
     if let Some(pin) = pin {
         let outcome = pin.bind();
         let refused = outcome.is_err();
+        if !refused {
+            moirai_core::memory::refresh_thread_locality();
+        }
         let _ = inner.workers[worker_id].placement.set(outcome);
         if refused {
             return;
@@ -101,6 +104,8 @@ pub(super) fn worker_loop<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT
 
         wait_for_work(&inner, worker_id);
     }
+
+    moirai_core::memory::flush_thread_allocator_stats();
 }
 
 fn drain_after_idle_hook_failure<const BLOCKING_QUEUE_CAPACITY: usize>(
@@ -124,46 +129,9 @@ fn drain_after_idle_hook_failure<const BLOCKING_QUEUE_CAPACITY: usize>(
     }
 }
 
-#[cfg(feature = "mnemosyne")]
-melinoe::thread_cached! {
-    mod last_maintenance_time: std::time::Instant;
-}
-
 #[inline]
 fn run_idle_memory_maintenance() {
-    #[cfg(feature = "mnemosyne")]
-    {
-        use mnemosyne::{LocalAllocatorSelector, MemoryBackendWrapper};
-        if <MemoryBackendWrapper as LocalAllocatorSelector<MemoryBackendWrapper>>::get_allocator_ptr_raw().is_null() {
-            return;
-        }
-
-        let now = std::time::Instant::now();
-        let should_run = if let Some(last) = last_maintenance_time::get() {
-            if now.duration_since(last) >= std::time::Duration::from_millis(500) {
-                last_maintenance_time::set(now);
-                true
-            } else {
-                false
-            }
-        } else {
-            last_maintenance_time::set(now);
-            true
-        };
-
-        if should_run {
-            let _ =
-                <MemoryBackendWrapper as LocalAllocatorSelector<MemoryBackendWrapper>>::with_allocator(
-                    // SAFETY: the selector hands this closure the allocator
-                    // instance registered for this worker thread; the sweep
-                    // requires exactly that exclusive per-thread allocator
-                    // view for its duration.
-                    |alloc| unsafe {
-                        alloc.periodic_defragmentation_sweep();
-                    },
-                );
-        }
-    }
+    moirai_core::memory::quiescent_maintenance_throttled();
 }
 
 pub(super) fn next_job<const BLOCKING_QUEUE_CAPACITY: usize>(
@@ -320,22 +288,20 @@ fn steal_shared_job<const BLOCKING_QUEUE_CAPACITY: usize>(
     None
 }
 
+melinoe::thread_cached! {
+    mod steal_rng: u64 = 0;
+}
+
 /// Thread-local xorshift64 producing a randomized starting victim index.
 ///
 /// Seeded lazily from the per-thread RNG cell's own address (stable and unique
 /// per worker thread, forced non-zero), so it needs no shared atomic on the hot
 /// path -- the seed source is contention-free by construction.
 fn next_steal_start() -> usize {
-    use std::cell::Cell;
-    std::thread_local! {
-        // clippy 1.97.0 FP: already const. ATLAS-MNEMOSYNE-CI-1.
-        #[allow(clippy::missing_const_for_thread_local)]
-        static RNG: Cell<u64> = const { Cell::new(0) };
-    }
-    RNG.with(|cell| {
+    steal_rng::with_cell(|cell| {
         let mut x = cell.get();
         if x == 0 {
-            x = (cell as *const Cell<u64> as u64) | 1;
+            x = (cell as *const std::cell::Cell<u64> as u64) | 1;
         }
         x ^= x << 13;
         x ^= x >> 7;
@@ -560,4 +526,24 @@ pub(super) fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_steal_start;
+
+    #[test]
+    fn next_steal_start_advances_and_isolates_seeds_per_thread() {
+        let first = next_steal_start();
+        let second = next_steal_start();
+        assert_ne!(first, 0);
+        assert_ne!(second, 0);
+        assert_ne!(first, second);
+
+        let other_first = std::thread::spawn(next_steal_start)
+            .join()
+            .expect("invariant: spawned test thread completes");
+        assert_ne!(other_first, 0);
+        assert_ne!(other_first, first);
+    }
 }
