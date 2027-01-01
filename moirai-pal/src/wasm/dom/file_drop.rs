@@ -46,6 +46,10 @@ impl DroppedFile {
 
     /// Returns the browser-provided file size in bytes.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `DroppedFile::size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub const fn size_bytes(&self) -> u64 {
         self.size_bytes
     }
@@ -85,8 +89,12 @@ impl DroppedFileAccess {
 
     /// Returns the browser-provided file size in bytes.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `DroppedFileAccess::size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub const fn size_bytes(&self) -> u64 {
-        self.metadata.size_bytes()
+        self.metadata.size_bytes
     }
 
     /// Returns the browser-provided file size as a typed size.
@@ -343,7 +351,7 @@ fn collect_file_access(files: &FileList) -> io::Result<Box<[DroppedFileAccess]>>
             )
         })?;
         let reader = WebFile::from_js_file(file.clone())?;
-        let metadata = DroppedFile::from_browser_file_with_size(&file, reader.size())?;
+        let metadata = DroppedFile::from_browser_file_with_size(&file, reader.size_in_bytes())?;
         entries.push(DroppedFileAccess { metadata, reader });
     }
     Ok(entries.into_boxed_slice())

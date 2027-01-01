@@ -271,8 +271,8 @@ fn typed_buffer_sizes_round_trip_clear_and_reject_out_of_range() {
         .with_receive_size(Some(byte_size(4096)))
         .and_then(|buffers| buffers.with_send_size(Some(byte_size(8192))))
         .expect("whole non-zero byte counts");
-    assert_eq!(buffers.receive(), NonZeroUsize::new(4096));
-    assert_eq!(buffers.send(), NonZeroUsize::new(8192));
+    assert_eq!(buffers.receive, NonZeroUsize::new(4096));
+    assert_eq!(buffers.send, NonZeroUsize::new(8192));
     assert_eq!(buffers.receive_size(), Ok(Some(byte_size(4096))));
     assert_eq!(buffers.send_size(), Ok(Some(byte_size(8192))));
 
@@ -301,9 +301,13 @@ fn typed_buffer_sizes_round_trip_clear_and_reject_out_of_range() {
         );
     }
 
-    let unbounded = UdpBufferConfig::default()
-        .with_receive(NonZeroUsize::MAX)
-        .with_send(NonZeroUsize::MAX);
+    let unbounded = UdpBufferConfig {
+        receive: Some(NonZeroUsize::MAX),
+        send: Some(NonZeroUsize::MAX),
+    };
+    // A raw "no limit" reading has no typed constructor; the deprecated fields
+    // are the only way to build one.
+    #[allow(deprecated)]
     let sizes = UdpBufferSizes {
         receive: usize::MAX,
         send: usize::MAX,

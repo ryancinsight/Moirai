@@ -7,7 +7,7 @@ use moirai_async::timer::timeout;
 use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count, try_byte_size_usize};
 use moirai_tls::TlsConnector;
 
-use crate::codec::{DEFAULT_MAX_RESPONSE_BYTES, read_response, write_request};
+use crate::codec::{DEFAULT_MAX_RESPONSE_BYTES, read_response_bytes, write_request};
 use crate::conn::Conn;
 use crate::pool::IdlePool;
 use crate::redirect::{RedirectHeaders, RequestUrl, is_redirect, redirects_to_get};
@@ -72,6 +72,10 @@ impl HttpClient {
     ///
     /// The limit includes response headers and body. A peer exceeding it is
     /// rejected with [`io::ErrorKind::InvalidData`].
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `HttpClient::set_max_response_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub fn set_max_response_bytes(&mut self, bytes: usize) {
         self.max_response_bytes = bytes;
     }
@@ -270,7 +274,7 @@ impl HttpClient {
         body: Option<&[u8]>,
     ) -> io::Result<Response> {
         write_request(connection, method, host, path, headers, body).await?;
-        read_response(
+        read_response_bytes(
             connection,
             method.eq_ignore_ascii_case("HEAD"),
             self.max_response_bytes,

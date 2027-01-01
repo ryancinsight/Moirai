@@ -4,8 +4,16 @@ use moirai_core::bytes::{ByteSize, ByteSizeError, try_byte_size};
 #[derive(Debug, Default, Clone)]
 pub struct FileStats {
     /// Total bytes read through stateful stream operations on this handle.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `FileStats::data_read` with `moirai_core::bytes::ByteSize`"
+    )]
     pub bytes_read: u64,
     /// Total bytes written through this handle.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `FileStats::data_written` with `moirai_core::bytes::ByteSize`"
+    )]
     pub bytes_written: u64,
     /// Count of completed stateful stream read calls.
     pub read_operations: u64,
@@ -17,21 +25,23 @@ pub struct FileStats {
 
 impl FileStats {
     /// Total bytes read through stateful stream operations on this handle.
-    ///
-    /// ```
-    /// use moirai_async::FileStats;
-    ///
-    /// let stats = FileStats::default();
-    /// assert_eq!(stats.bytes_read(), 0);
-    /// assert_eq!(stats.write_operations(), 0);
-    /// ```
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `FileStats::data_read` with `moirai_core::bytes::ByteSize`"
+    )]
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub const fn bytes_read(&self) -> u64 {
         self.bytes_read
     }
 
     /// Total bytes written through this handle.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `FileStats::data_written` with `moirai_core::bytes::ByteSize`"
+    )]
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub const fn bytes_written(&self) -> u64 {
         self.bytes_written
     }
@@ -42,13 +52,15 @@ impl FileStats {
     /// use moirai_async::FileStats;
     /// use moirai_core::bytes::byte_size;
     ///
-    /// let stats = FileStats { bytes_read: 4096, ..FileStats::default() };
-    /// assert_eq!(stats.data_read(), Ok(byte_size(4096)));
+    /// let stats = FileStats::default();
+    /// assert_eq!(stats.data_read(), Ok(byte_size(0)));
+    /// assert_eq!(stats.read_operations(), 0);
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub fn data_read(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size(self.bytes_read)
     }
@@ -59,15 +71,31 @@ impl FileStats {
     /// use moirai_async::FileStats;
     /// use moirai_core::bytes::byte_size;
     ///
-    /// let stats = FileStats { bytes_written: 1024, ..FileStats::default() };
-    /// assert_eq!(stats.data_written(), Ok(byte_size(1024)));
+    /// let stats = FileStats::default();
+    /// assert_eq!(stats.data_written(), Ok(byte_size(0)));
+    /// assert_eq!(stats.write_operations(), 0);
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub fn data_written(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size(self.bytes_written)
+    }
+
+    /// Count one completed read of `bytes`.
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
+    pub(crate) const fn record_read(&mut self, bytes: u64) {
+        self.bytes_read += bytes;
+        self.read_operations += 1;
+    }
+
+    /// Count one completed write of `bytes`.
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
+    pub(crate) const fn record_write(&mut self, bytes: u64) {
+        self.bytes_written += bytes;
+        self.write_operations += 1;
     }
 
     /// Count of completed stateful stream read calls.

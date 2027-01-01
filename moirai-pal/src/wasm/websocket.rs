@@ -94,7 +94,7 @@ impl WebSocketConnection {
         let message_events = Arc::clone(&pending_events);
         let message_interests = Arc::clone(&fd_interests);
         let onmessage = Closure::wrap(Box::new(move |event: MessageEvent| {
-            let payload = match decode_message(event.data(), limits.max_message_bytes()) {
+            let payload = match decode_message(event.data(), limits.message_bytes()) {
                 Ok(payload) => payload,
                 Err((kind, message)) => {
                     fail_connection(
