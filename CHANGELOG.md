@@ -28,7 +28,8 @@ The first breaking theme after the 0.15 provider release (see
 ## moirai-python — Unreleased
 
 - [patch] Build the bindings on PyO3 0.30.1. The binding code needed no
-  change.
+  change. Build with maturin 1.17.3, and add CPython 3.14 to the release
+  wheels and the package classifiers.
 
 ## moirai-core 0.15.4 — Unreleased
 
