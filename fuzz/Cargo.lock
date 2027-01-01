@@ -826,6 +826,7 @@ dependencies = [
  "bytemuck",
  "libc",
  "mnemosyne-memory",
+ "mnemosyne-memory-core",
  "moirai-utils",
  "themis-topology",
 ]

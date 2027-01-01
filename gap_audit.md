@@ -40,14 +40,21 @@ same probe measured zero host calls on construction and through 10,000
 push/pop and recycle cycles. Independent hooks matched three distinct
 regions to three releases including an over-aligned stack dropped during
 remote unwind. Empty stacks allocate nothing. Zero-sized payloads still
-require next indices. The ownership regression passes Miri.
+require next indices. Both new integration tests pass Miri.
+
+Review of 15824aa0 exposed rejection above the provider segment alignment.
+A 4 MiB aligned payload reproduced the panic. The owner now retains the base
+and computes the interior aligned start for these payloads only. The byte
+region reserves at most one alignment interval minus one cache line extra.
+Native tests and Miri cover 2 MiB and 4 MiB. Track the upstream shared
+storage requirement in [Mnemosyne #472](https://github.com/ryancinsight/Mnemosyne/issues/472).
 
 A raw slice pointer initially removed by-value UnwindSafe. The private owner
-now derives that contract from the owned node slice. The remote test moves
+now uses PhantomData for node ownership and stores a byte pointer. The remote test moves
 the stack through catch_unwind and all 223 applicable SemVer checks pass.
 This change preserves the list protocol. Generation recurrence is #1053.
 
-Core passes 152 of 154 default tests on macOS. The same two IPC fixtures
+Core passes 153 of 155 default tests on macOS. The same two IPC fixtures
 fail on the unchanged base (#1055). The no-default library builds, while
 test compilation fails on both revisions (#1054). Hosted and published
 verification remain open.

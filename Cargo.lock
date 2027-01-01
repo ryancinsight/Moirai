@@ -1308,6 +1308,7 @@ dependencies = [
  "libc",
  "loom",
  "mnemosyne-memory",
+ "mnemosyne-memory-core",
  "moirai-utils",
  "proptest",
  "static_assertions",

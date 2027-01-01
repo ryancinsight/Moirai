@@ -12,7 +12,7 @@ this release.
 
 ### Core 0.15.2 [patch]
 
-- [x] [patch] Verify allocation ownership and remote unwind for fixed pool slots (#1052).
+- [x] [patch] Verify allocation ownership and remote unwind and segment alignment for fixed pool slots (#1052).
 - [ ] [patch] Resolve #1054 and #1055 and verify hosted checks and published Core consumption.
 
 ### Scheduler 0.15.2 [patch]

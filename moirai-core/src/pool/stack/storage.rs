@@ -3,35 +3,75 @@
 //! allocation and release. The stack owns initialized payloads independently
 //! of the node metadata, which has no destructor.
 use super::{SENTINEL, StackNode};
-use crate::{memory::CacheAlignedAllocator, platform::*};
+use crate::{
+    memory::{CACHE_LINE_SIZE, CacheAlignedAllocator},
+    platform::*,
+};
 
-pub(super) struct Nodes<T>(NonNull<[StackNode<T>]>);
+pub(super) struct Nodes<T> {
+    base: NonNull<u8>,
+    count: usize,
+    owns: PhantomData<StackNode<T>>,
+}
 
 impl<T> Nodes<T> {
+    #[cfg(feature = "mnemosyne")]
+    const PAD: bool = align_of::<StackNode<T>>() > mnemosyne_core::constants::SEGMENT_SIZE;
+    #[cfg(not(feature = "mnemosyne"))]
+    const PAD: bool = false;
+
+    // A cache-line aligned base needs at most A - CACHE_LINE_SIZE bytes
+    // before the next A boundary, since both are powers of two and A is
+    // larger. Retain the original base for the matching byte deallocation.
+    fn padded_bytes(count: usize) -> usize {
+        size_of::<StackNode<T>>()
+            .checked_mul(count)
+            .and_then(|bytes| bytes.checked_add(align_of::<StackNode<T>>() - CACHE_LINE_SIZE))
+            .expect("LockFreeStack padded layout overflow")
+    }
+
+    #[inline]
+    fn start(&self) -> *mut StackNode<T> {
+        let base = self.base.as_ptr();
+        if Self::PAD {
+            base.wrapping_add(base.align_offset(align_of::<StackNode<T>>()))
+                .cast()
+        } else {
+            base.cast()
+        }
+    }
+
     pub(super) fn new(capacity: usize) -> Self {
         let count = u32::try_from(capacity)
             .ok()
             .filter(|&n| n < SENTINEL)
             .expect("LockFreeStack capacity must be < u32::MAX");
-        let ptr = if count == 0 {
-            NonNull::dangling()
+        let base = if count == 0 {
+            NonNull::<StackNode<T>>::dangling().cast()
+        } else if Self::PAD {
+            CacheAlignedAllocator::allocate::<u8>(Self::padded_bytes(capacity))
+                .expect("LockFreeStack padded slot allocation failed")
         } else {
             CacheAlignedAllocator::allocate::<StackNode<T>>(capacity)
                 .expect("LockFreeStack slot allocation failed")
+                .cast()
         };
+        let nodes = Self {
+            base,
+            count: capacity,
+            owns: PhantomData,
+        };
+        let ptr = nodes.start();
         for i in 0..count {
-            // i + 1 <= count < SENTINEL. Each distinct index receives
-            // exactly one initialized node before any shared borrow.
+            // i + 1 <= count < SENTINEL. Initialize only the link in place.
+            // UnsafeCell<MaybeUninit<T>> permits uninitialized bytes. This
+            // avoids a potentially multi-megabyte aligned stack temporary.
             let next = if i + 1 == count { SENTINEL } else { i + 1 };
-            let node = StackNode {
-                data: UnsafeCell::new(MaybeUninit::uninit()),
-                next: AtomicU32::new(next),
-            };
-            // SAFETY: i < capacity, the checked array layout fits, and
-            // this construction has exclusive access to the region.
-            unsafe { ptr.as_ptr().add(i as usize).write(node) };
+            // SAFETY: i < capacity and the checked array fits at start().
+            // No references exist until all links have been initialized.
+            unsafe { (&raw mut (*ptr.add(i as usize)).next).write(AtomicU32::new(next)) };
         }
-        Self(NonNull::slice_from_raw_parts(ptr, capacity))
+        nodes
     }
 }
 
@@ -40,26 +80,26 @@ impl<T> core::ops::Deref for Nodes<T> {
 
     #[inline]
     fn deref(&self) -> &Self::Target {
-        // SAFETY: all metadata is initialized, even when the payload
-        // is absent. Empty slices use an aligned dangling pointer.
-        unsafe { self.0.as_ref() }
+        // SAFETY: all links are initialized and the payload permits any
+        // bytes. Empty slices have an aligned dangling base. Nonempty
+        // slices fit in one region and borrow it only through this owner.
+        unsafe { core::slice::from_raw_parts(self.start(), self.count) }
     }
 }
 
 impl<T> Drop for Nodes<T> {
     fn drop(&mut self) {
-        let count = self.0.len();
-        if count != 0 {
-            // SAFETY: this owner outlives all node accesses. The stack
-            // drains payloads separately. StackNode contains only an atomic
-            // and MaybeUninit storage, so no metadata drop is required.
-            // The node type and count match the original allocation.
-            unsafe { CacheAlignedAllocator::deallocate(self.0.cast::<StackNode<T>>(), count) };
+        if self.count != 0 {
+            // SAFETY: the stack drains payloads separately. The metadata
+            // needs no destructor. Both branches pair the original base,
+            // element type and count with the same allocator as new().
+            unsafe {
+                if Self::PAD {
+                    CacheAlignedAllocator::deallocate(self.base, Self::padded_bytes(self.count));
+                } else {
+                    CacheAlignedAllocator::deallocate(self.base.cast::<StackNode<T>>(), self.count);
+                }
+            }
         }
     }
 }
-
-// Preserve the by-value unwind boundary of the owning Box<[StackNode<T>]>.
-// Moving this unique owner transfers every node. Shared references still
-// require RefUnwindSafe, which the interior-mutable payload does not grant.
-impl<T> core::panic::UnwindSafe for Nodes<T> where [StackNode<T>]: core::panic::UnwindSafe {}
