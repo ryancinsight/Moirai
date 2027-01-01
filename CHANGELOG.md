@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [patch] Exercise shared-memory access checks on Darwin using explicit
   creation modes and a real queue in an isolated test process (#1055).
 
+## moirai-pal 0.15.2 — Unreleased
+
+### Fixed
+
+- [patch] Test both immediate and staggered UDP delivery. Require a fresh
+  notification when a second receiver parks again (#1067).
+
 ## moirai-core 0.15.3 — Unreleased
 
 ### Fixed

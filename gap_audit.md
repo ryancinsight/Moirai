@@ -15,6 +15,16 @@ The default suite passes 156 tests and std without the provider passes
 155. Hosted Linux and macOS results remain pending. No production
 permission or mapping logic changed.
 
+## PAL 0.15.2 — Independent receive wakeups [patch]
+
+At 6e48d742 the Apple job failed on the second immediate receive (#1067).
+Holding back the second send until that poll reproduces Pending on loopback.
+Both registrations fire for the same readable socket. Only one can consume
+its first packet. The second must rearm without self-waking. Require a new
+notification before polling it again, with one fixed five-second deadline.
+Retain the adjacent-send case and check both senders and the payload pair.
+This tests the scheduling assumption without changing production polling.
+
 ## Core 0.15.3 — Hosted no-default coverage [patch]
 
 At b46cc46e the no-default suite failed compilation with 47 unit and
