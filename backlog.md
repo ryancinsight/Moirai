@@ -2,6 +2,14 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Scheduler memory ownership [patch]
+
+- [patch] Scheduler 0.15.2 uses one allocator selection for Chase-Lev
+  slots and states. Verify hosted tests and the registry consumer after
+  publication. Track descriptor, endpoint and retirement bookkeeping
+  separately under [#1041](https://github.com/ryancinsight/Moirai/issues/1041)
+  and [Atlas #1050](https://github.com/ryancinsight/atlas/issues/1050).
+
 ## Win32 application icon [patch]
 
 - [x] [patch] Use executable artwork for both window sizes under [ADR 0049](docs/adr/0049-win32-window-provider.md).

@@ -5,6 +5,14 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-scheduler 0.15.2 — Unreleased
+
+### Fixed
+
+- [patch] Route Chase-Lev state arrays through the same allocator as task
+  slots. Default builds now report both regions through Mnemosyne hooks.
+  Verify growth across signed index wrap (#1041, #1042).
+
 ## moirai-http 0.15.0, moirai-tls 0.15.0, moirai-quic 0.13.0 — Unreleased
 
 ### Breaking

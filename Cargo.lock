@@ -1505,7 +1505,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "criterion",
  "loom",
@@ -1513,6 +1513,8 @@ dependencies = [
  "moirai-core",
  "proptest",
  "static_assertions",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

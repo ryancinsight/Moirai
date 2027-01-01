@@ -10,6 +10,13 @@ Parallel, Transport and Iterator. GPU advances separately to 0.14.0 in the
 same release. Runtime, QUIC, WebView and the Python wheel remain outside
 this release.
 
+### Scheduler 0.15.2 [patch]
+
+- [x] [patch] Count both ring regions through growth, shrink and cross-thread final release. Check signed wrap with an observed capacity change.
+- [ ] [patch] Verify hosted models and run the allocation regression against the published Scheduler archive once authorized.
+
+### Component checks
+
 - [x] [patch] Cross-check the PAL 0.12.2 Windows icon path and tests for x64 MSVC.
 - [ ] [patch] Run the unbranded HWND test and the Métis branded reopen scenario on Windows before releasing PAL 0.12.2.
 

@@ -18,6 +18,14 @@ provides no scheduler of its own.
 - `numa::AdaptiveBackoff` — spin/yield/sleep backoff for stealing loops.
   Hardware topology is answered by `themis::CpuTopology`, not mirrored here.
 
+With the default `mnemosyne` feature, the task slots and atomic state
+array of each Chase-Lev generation use Mnemosyne. Keeping the two layouts
+separate preserves the capacity limits for large and over-aligned tasks.
+Zero-sized tasks require only the state array. The endpoint, generation
+descriptor and retired-pointer list use the process allocator. Disabling
+the feature or building a Loom model selects the process allocator for
+both arrays. Loom must avoid allocator thread-local teardown outside its model.
+
 Correctness is covered by exactly-once concurrency stress tests and `loom`
 models of the Chase-Lev steal/pop ordering and its combined resize-owner/
 active-stealer admission protocol (`tests/loom_chase_lev*.rs`, compiled only
