@@ -462,3 +462,81 @@ fn active_priority_plane_mask_tracks_populated_planes_and_clears_on_drain() {
         vec!["critical", "normal", "low"]
     );
 }
+
+#[test]
+fn owner_pop_and_concurrent_thieves_never_strand_jobs_in_local_planes() {
+    const ITEMS: usize = 256;
+    const THIEVES: usize = 4;
+    const ROUNDS: usize = 24;
+
+    for _ in 0..ROUNDS {
+        let completed = Arc::new(AtomicUsize::new(0));
+        let (mut target_owner, target) = WorkerQueues::new(ITEMS * 2, local_capacity(32));
+
+        // Seed the injector so the owner spills items into its local priority
+        // planes on the very first `pop_local`, then contends with thieves on
+        // the same Chase-Lev deques.
+        for i in 0..ITEMS {
+            let completed = Arc::clone(&completed);
+            let priority = if i % 8 == 0 {
+                Priority::High
+            } else {
+                Priority::Normal
+            };
+            assert!(
+                target
+                    .try_push_external(
+                        priority,
+                        ScheduledJob::new(move |_| {
+                            completed.fetch_add(1, Ordering::Relaxed);
+                        }),
+                    )
+                    .is_none()
+            );
+        }
+
+        let start = Arc::new(Barrier::new(THIEVES + 1));
+        let mut handles = Vec::with_capacity(THIEVES);
+        for thief_id in 0..THIEVES {
+            let target = Arc::clone(&target);
+            let start = Arc::clone(&start);
+            let completed = Arc::clone(&completed);
+            handles.push(thread::spawn(move || {
+                let (mut thief_owner, _) = WorkerQueues::new(ITEMS * 2, local_capacity(32));
+                start.wait();
+                while completed.load(Ordering::Relaxed) < ITEMS {
+                    if let Some(job) = thief_owner.pop_local() {
+                        assert!(job.execute(thief_id + 1));
+                        continue;
+                    }
+                    let stolen = if thief_id % 2 == 0 {
+                        thief_owner.steal_batch(&target)
+                    } else {
+                        target.steal_one()
+                    };
+                    if let Some(job) = stolen {
+                        assert!(job.execute(thief_id + 1));
+                    } else {
+                        thread::yield_now();
+                    }
+                }
+            }));
+        }
+
+        start.wait();
+        while completed.load(Ordering::Relaxed) < ITEMS {
+            if let Some(job) = target_owner.pop_local() {
+                assert!(job.execute(0));
+            } else {
+                thread::yield_now();
+            }
+        }
+        for handle in handles {
+            handle.join().expect("thief must terminate");
+        }
+        assert_eq!(completed.load(Ordering::Relaxed), ITEMS);
+        assert_eq!(target.len(), 0);
+        // Drain one final time at quiescence so active_planes reflects empty state.
+        assert!(target_owner.pop_local().is_none());
+    }
+}

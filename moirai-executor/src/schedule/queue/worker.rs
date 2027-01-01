@@ -225,10 +225,16 @@ impl WorkerQueueOwner {
                 self.shared.len.fetch_sub(1, Ordering::Relaxed);
                 return Some(job);
             }
-            // Only the owner can push to `local_queues[index]`, so observing
-            // `None` proves the plane is empty and clearing the bit cannot race
-            // with any concurrent push.
-            self.clear_active_plane(index);
+            // `ChaseLevDeque::pop` can return `None` while restoring `bottom`
+            // if a slot's generation claim races with a concurrent thief (even
+            // when `bottom > top`). Only clear the active-plane bit once the
+            // deque is observably empty (`bottom <= top`): because only the
+            // owner advances `bottom` and `top` is monotonically non-decreasing,
+            // `is_empty()` returning `true` here proves no item remains and
+            // cannot strand a queued job.
+            if self.local_queues[index].is_empty() {
+                self.clear_active_plane(index);
+            }
         }
         let mut chosen: Option<(usize, ScheduledJob)> = None;
         while let Some((priority, job)) = self.shared.injector.try_dequeue() {
