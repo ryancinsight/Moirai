@@ -5,7 +5,10 @@ workspace manifest and changelog. The [backlog](../backlog.md) owns active work.
 This checklist records the evidence needed to close a release checkpoint.
 The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
-**Executor patch target 0.15.3**
+**Executor patch target 0.15.4**
+
+- [x] [patch] #1078 verify ordered composition, allocation counts and cleanup on worker and combine panic.
+- [ ] [patch] #1078 verify hosted checks and downstream registry resolution.
 
 - [x] [patch] #1077 check cold snapshots and concurrent admission.
 - [x] [patch] #1076 verify length rejection without invoking the panic hook.

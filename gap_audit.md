@@ -1,5 +1,15 @@
 # Moirai gap audit
 
+## Indexed reductions [patch]
+
+At 36cff7ec eight warmed small reductions allocate eight host tables.
+One wide and one small call allocate four host objects. With shared
+scratch, the small series allocates nothing and the pair uses one
+Mnemosyne region with zero retained bytes. The two-worker test checks
+ordered affine composition at 0 and 1. A separate nine-item test verifies
+cleanup after a worker or final combine panics and subsequent scheduler reuse.
+Hosted and published-consumer verification remain open for #1078.
+
 ## Idle hook storage [patch]
 
 On macOS, first use of the empty registry allocated 64 bytes in the

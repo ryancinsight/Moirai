@@ -15,6 +15,7 @@ pub mod reduce;
 pub mod route;
 pub mod runtime;
 pub mod seam;
+pub(crate) mod storage;
 pub mod wake;
 
 pub use class::{AsyncTask, BlockingTask, SyncTask, WorkClass};

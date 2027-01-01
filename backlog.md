@@ -2,6 +2,11 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Indexed reduction storage [patch]
+
+- [x] [patch] #1078 share scratch and eliminate boxed chunk seeds.
+- [ ] [patch] Verify #1078 with published Core and Executor in a fresh consumer.
+
 ## Ordered map storage [patch]
 
 - [patch] #1077 verify cold hook snapshots on hosted platforms.

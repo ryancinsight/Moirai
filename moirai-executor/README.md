@@ -19,6 +19,15 @@ stays inline. Larger tables use Core’s aligned allocator, backed by
 Mnemosyne under Core’s default features. Disabling Executor defaults
 alone leaves the Core dependency defaults enabled.
 
+Indexed reductions use the same fixed scratch owner. A word-aligned table
+of at most one cache line stays inline. Larger or more strictly aligned
+tables use a single region with space for alignment padding. Each queued
+job borrows one initialized slot so a large seed never enlarges the job.
+Only the admitted worker or the caller on refusal may take that seed.
+After draining the scope, the caller combines results in index order.
+An empty slot owns nothing on panic. Remaining values drop before release.
+The allocation contract tests check both paths with a noncommutative fold.
+
 ```toml
 [dependencies]
 moirai-executor = "0.15"

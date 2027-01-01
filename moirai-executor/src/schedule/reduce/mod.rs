@@ -1,84 +1,40 @@
-//! Result slots for scoped indexed reductions.
+//! Each non-caller chunk owns one slot. Before enqueue it holds the
+//! identity clone. The worker takes that value and returns its result
+//! to the same slot. On refusal only the caller runs the operation.
+//! A panic leaves an empty slot. Dropping the table releases any seeds
+//! or results still present, including after a failed final combine.
+use core::cell::Cell;
 
-use std::{
-    cell::UnsafeCell,
-    mem::MaybeUninit,
-    sync::atomic::{AtomicBool, Ordering},
-};
+pub(crate) struct ReduceSlot<T>(Cell<Option<T>>);
 
-pub(crate) struct ReduceSlots<T> {
-    slots: Box<[ReduceSlot<T>]>,
-}
-
-struct ReduceSlot<T> {
-    value: UnsafeCell<MaybeUninit<T>>,
-    initialized: AtomicBool,
-}
-
-// SAFETY: each slot is written by exactly one scheduled chunk and read by the
-// parent after the scoped completion counter reaches zero. `T: Send` is
-// required because values cross worker-thread boundaries.
+// SAFETY: the only operation through a shared reference requires exclusive
+// access by contract. Seeding and final extraction require mutable borrows.
+// The scheduler publishes the seed and joins before the final mutable borrow.
 unsafe impl<T: Send> Sync for ReduceSlot<T> {}
 
-impl<T> ReduceSlots<T> {
-    pub(crate) fn new(len: usize) -> Self {
-        Self {
-            slots: (0..len)
-                .map(|_| ReduceSlot::new())
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        }
-    }
-
-    pub(crate) fn write(&self, index: usize, value: T) {
-        self.slots[index].write(value);
-    }
-
-    pub(crate) fn reduce<F>(&self, identity: T, reduce: F) -> T
-    where
-        F: Fn(T, T) -> T,
-    {
-        self.slots
-            .iter()
-            .fold(identity, |accumulator, slot| match slot.take() {
-                Some(value) => reduce(accumulator, value),
-                _ => accumulator,
-            })
-    }
-}
-
-impl<T> Drop for ReduceSlots<T> {
-    fn drop(&mut self) {
-        for slot in &self.slots {
-            let _ = slot.take();
-        }
+impl<T> Default for ReduceSlot<T> {
+    fn default() -> Self {
+        Self(Cell::new(None))
     }
 }
 
 impl<T> ReduceSlot<T> {
-    fn new() -> Self {
-        Self {
-            value: UnsafeCell::new(MaybeUninit::uninit()),
-            initialized: AtomicBool::new(false),
-        }
+    pub(crate) fn seed(&mut self, identity: T) -> &Self {
+        *self.0.get_mut() = Some(identity);
+        self
     }
 
-    fn write(&self, value: T) {
-        // SAFETY: a chunk owns exactly one slot index. No other worker writes
-        // the same slot, and the parent reads only after scoped completion.
-        unsafe {
-            (*self.value.get()).write(value);
-        }
-        self.initialized.store(true, Ordering::Release);
+    /// # Safety
+    /// Exactly one lane may access this slot from admission until drain.
+    pub(crate) unsafe fn run(&self, compute: impl FnOnce(T) -> T) {
+        let seed = self.0.take().expect("chunk owns a seed");
+        self.0.set(Some(compute(seed)));
     }
 
-    fn take(&self) -> Option<T> {
-        if self.initialized.swap(false, Ordering::AcqRel) {
-            // SAFETY: initialized=true is stored only after `write` initializes
-            // the slot. The swap gives the caller unique read ownership.
-            Some(unsafe { (*self.value.get()).assume_init_read() })
-        } else {
-            None
-        }
+    pub(crate) fn result(&mut self) -> T {
+        self.0
+            .get_mut()
+            .take()
+            .expect("joined chunk published its result")
     }
 }
