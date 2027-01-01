@@ -2,6 +2,9 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+- [patch] #1062 verifies independent PR package queues. Check hosted
+  concurrency on concurrent changes after integration.
+
 ## Scheduler memory ownership [patch]
 
 - [patch] Scheduler 0.15.2 uses one allocator selection for Chase-Lev
