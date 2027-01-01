@@ -30,6 +30,20 @@ suites each pass 42 tests. Mnemosyne alone passes 43 including the hook
 test. This checks host execution of a no_std library. Bare-metal execution
 is outside this evidence. Core 0.15.4 addresses the two macOS fixtures (#1055).
 
+## Package verification concurrency [patch] — #1062
+
+On 2fdd8032, PRs #1056, #1057 and #1058 shared the same group. Both
+initial #1058 runs were cancelled before package jobs executed. Disabling
+cancellation of running jobs still permits replacement of pending jobs.
+The revised expression groups PRs by number. Local Actions expression
+evaluation distinguishes all three PRs, repeats the same key for #1058
+and preserves the push, schedule, release tag and dispatch package keys.
+This CI change does not alter any Rust package version or release selector.
+
+Both overlapping workflows completed package verification on 02074d9d descendants.
+See runs [53140796549](https://github.com/ryancinsight/Moirai/actions/runs/53140796549)
+and [53141557524](https://github.com/ryancinsight/Moirai/actions/runs/53141557524).
+
 ## Chase-Lev buffer ownership [patch]
 
 At fa4107fb the new public deque test observed only two Mnemosyne frees

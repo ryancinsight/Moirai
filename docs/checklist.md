@@ -25,6 +25,11 @@ this release.
 - [x] [patch] Verify allocation ownership and remote unwind and segment alignment for fixed pool slots (#1052).
 - [ ] [patch] Verify hosted checks and published Core consumption.
 
+### Package verification [patch]
+
+- [x] [patch] Check distinct PR keys and stable release keys (#1062).
+- [x] [patch] Verify hosted package receipts for overlapping PRs #1046 and #1049.
+
 ### Scheduler 0.15.2 [patch]
 
 - [x] [patch] Count both ring regions through growth, shrink and cross-thread final release. Check signed wrap with an observed capacity change.
