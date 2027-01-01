@@ -74,6 +74,44 @@ class RustReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("startsWith(github.event.release.tag_name, 'crate-')", manual)
         self.assertNotIn("cohort-json", manual)
 
+    def assert_transport_qualification(self, release: str, native: str) -> None:
+        paths = yaml_block(release, "pull_request:", 2)
+        for path in ("Cargo.toml", "Cargo.lock", "**/Cargo.toml", "**/Cargo.lock"):
+            self.assertIn(f"      - '{path}'", paths.splitlines())
+        package_gate = yaml_block(release, "verify-packages:", 2)
+        self.assertIn("cargo package --locked --registry crates-io", package_gate)
+        self.assertNotIn("--no-verify", package_gate)
+        selected = {"moirai-http", "moirai-tls", "moirai-quic"}
+        self.assertLessEqual(selected, set(re.findall(r" -p ([A-Za-z0-9_-]+)", package_gate)))
+        native_gate = yaml_block(native, "native:", 2)
+        self.assertIn("runner: [ubuntu-24.04, macos-15, windows-latest]", native_gate)
+        for command in ("cargo clippy --locked", "cargo nextest run --locked"):
+            lines = [line for line in native_gate.splitlines() if command in line]
+            self.assertTrue(any(selected <= set(re.findall(r" -p ([A-Za-z0-9_-]+)", line)) for line in lines))
+        self.assertNotIn("continue-on-error", native_gate)
+        self.assertIn("fail-fast: false", native_gate)
+        profiles = yaml_block(native, "profiles:", 2)
+        self.assertIn('"unshaped","delay-10ms","delay-50ms","delay-10ms-loss-1pct"', profiles)
+
+    def test_transport_package_and_native_qualification(self) -> None:
+        release = WORKFLOW.read_text(encoding="utf-8")
+        native = (WORKFLOW.parent / "quic-transport.yml").read_text(encoding="utf-8")
+        self.assert_transport_qualification(release, native)
+        for bad in (
+            release.replace("      - '**/Cargo.toml'\n", ""),
+            release.replace("-p moirai-quic", ""),
+            release.replace("cargo package --locked", "cargo package --no-verify --locked"),
+        ):
+            with self.assertRaises(AssertionError):
+                self.assert_transport_qualification(bad, native)
+        for bad in (
+            native.replace("macos-15, ", ""),
+            native.replace("-p moirai-tls", ""),
+            native.replace('"delay-50ms",', ""),
+        ):
+            with self.assertRaises(AssertionError):
+                self.assert_transport_qualification(release, bad)
+
     def test_real_pinned_plan_stops_before_metadata_and_registry_access(self) -> None:
         caller_text = WORKFLOW.read_text(encoding="utf-8")
         caller_pin = re.search(
