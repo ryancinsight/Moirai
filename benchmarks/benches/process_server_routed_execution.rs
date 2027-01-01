@@ -5,7 +5,7 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, BenchmarkId, Criterion};
+use criterion::{BenchmarkId, Criterion};
 use moirai::{
     FixedRemoteTask, Moirai, RemoteCapabilityToken, RoutedProcessTarget, RoutedServerTarget,
     SumU64Capability,
@@ -27,6 +27,7 @@ use moirai_transport::{
     },
     RemoteAddress,
 };
+use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 const CHILD_MODE: &str = "MOIRAI_ROUTED_EXECUTION_CHILD";

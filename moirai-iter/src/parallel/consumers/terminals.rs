@@ -344,7 +344,65 @@ where
     }
 }
 
-/// Collect consumer that gathers all items into a Vec.
+/// Lazy chunk list produced by [`CollectConsumer`], making `combine` O(1)
+/// instead of `Vec::append` O(n) at every fork/join tree level.
+pub enum ChunkList<T> {
+    Empty,
+    One(Vec<T>),
+    Many(std::collections::LinkedList<Vec<T>>),
+}
+
+impl<T> ChunkList<T> {
+    #[inline]
+    pub(in crate::parallel) fn from_vec(vec: Vec<T>) -> Self {
+        if vec.is_empty() {
+            Self::Empty
+        } else {
+            Self::One(vec)
+        }
+    }
+
+    #[inline]
+    pub(in crate::parallel) fn combine(self, right: Self) -> Self {
+        match (self, right) {
+            (Self::Empty, other) | (other, Self::Empty) => other,
+            (Self::One(a), Self::One(b)) => {
+                let mut list = std::collections::LinkedList::new();
+                list.push_back(a);
+                list.push_back(b);
+                Self::Many(list)
+            }
+            (Self::Many(mut a), Self::One(b)) => {
+                a.push_back(b);
+                Self::Many(a)
+            }
+            (Self::One(a), Self::Many(mut b)) => {
+                b.push_front(a);
+                Self::Many(b)
+            }
+            (Self::Many(mut a), Self::Many(mut b)) => {
+                a.append(&mut b);
+                Self::Many(a)
+            }
+        }
+    }
+
+    pub(in crate::parallel) fn extend_into(self, target: &mut Vec<T>) {
+        match self {
+            Self::Empty => {}
+            Self::One(chunk) => target.extend(chunk),
+            Self::Many(chunks) => {
+                let total: usize = chunks.iter().map(Vec::len).sum();
+                target.reserve(total);
+                for chunk in chunks {
+                    target.extend(chunk);
+                }
+            }
+        }
+    }
+}
+
+/// Collect consumer that gathers all items into a lazy [`ChunkList`].
 pub struct CollectConsumer;
 
 impl CollectConsumer {
@@ -354,7 +412,7 @@ impl CollectConsumer {
 }
 
 impl<T: Send + Sync> Consumer<T> for CollectConsumer {
-    type Result = Vec<T>;
+    type Result = ChunkList<T>;
 
     fn consume<I>(self, iter: I) -> Self::Result
     where
@@ -362,16 +420,15 @@ impl<T: Send + Sync> Consumer<T> for CollectConsumer {
     {
         // seq_items() is the non-recursive base collection path. Calling drive here
         // would re-enter the consumer protocol and cause infinite recursion.
-        iter.seq_items()
+        ChunkList::from_vec(iter.seq_items())
     }
 
     fn split_at(self, _index: usize) -> (Self, Self) {
         (CollectConsumer, CollectConsumer)
     }
 
-    fn combine(mut left: Self::Result, mut right: Self::Result) -> Self::Result {
-        left.append(&mut right);
-        left
+    fn combine(left: Self::Result, right: Self::Result) -> Self::Result {
+        left.combine(right)
     }
 }
 

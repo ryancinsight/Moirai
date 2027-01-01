@@ -1,5 +1,110 @@
 # Moirai gap audit
 
+## Core 0.15.4 — POSIX ownership tests [patch]
+
+On macOS at bedbc950 both permissive-mode fixtures stopped at fchmod
+before calling the open APIs. A dedicated integration binary serializes
+creation under a temporary mask, restores it on scope exit and observes
+the actual permissions with fstat. The production queue constructor
+supplies the header and mapping lifetime. The test no longer writes a
+guessed field offset. Every creator owns unlink on unwind and normal
+completion checks that the name disappeared.
+
+All four cases pass with inherited masks 000, 022, 077 and 777.
+The default suite passes 156 tests and std without the provider passes
+155. Hosted Linux and macOS results remain pending. No production
+permission or mapping logic changed.
+
+## Core 0.15.3 — Hosted no-default coverage [patch]
+
+At b46cc46e the no-default suite failed compilation with 47 unit and
+three channel property errors. Unit tests now import the hosted runtime
+without changing library feature selection. The channel target requires
+the same std capability as its public module. Six blocking-result cases
+match their APIs. The standard build runs all nine cases.
+
+A public test checks detached IDs including upper bits and both endpoints.
+Without std, both constructors preserve the ID and a handle for a 128-byte
+output occupies exactly the ID size. The native minimal and no-std marker
+suites each pass 42 tests. Mnemosyne alone passes 43 including the hook
+test. This checks host execution of a no_std library. Bare-metal execution
+is outside this evidence. Core 0.15.4 addresses the two macOS fixtures (#1055).
+
+## Package verification concurrency [patch] — #1062
+
+On 2fdd8032, PRs #1056, #1057 and #1058 shared the same group. Both
+initial #1058 runs were cancelled before package jobs executed. Disabling
+cancellation of running jobs still permits replacement of pending jobs.
+The revised expression groups PRs by number. Local Actions expression
+evaluation distinguishes all three PRs, repeats the same key for #1058
+and preserves the push, schedule, release tag and dispatch package keys.
+This CI change does not alter any Rust package version or release selector.
+
+Both overlapping workflows completed package verification on 02074d9d descendants.
+See runs [53140796549](https://github.com/ryancinsight/Moirai/actions/runs/53140796549)
+and [53141557524](https://github.com/ryancinsight/Moirai/actions/runs/53141557524).
+
+## Chase-Lev buffer ownership [patch]
+
+At fa4107fb the new public deque test observed only two Mnemosyne frees
+after shrink reclaimed two generations. Slot storage used Mnemosyne but
+the atomic states used a boxed slice. With the default provider, each
+nonempty generation now has one allocation of each kind. Three generations
+and a zero-sized task ring require seven matched allocations and frees.
+The final stealer can release its generation on a different thread.
+
+Run `cargo nextest run --locked -p moirai-scheduler --test deque_storage`.
+The trace omits wall-clock timestamps so the same hook assertions run under
+`cargo +nightly miri test --locked -p moirai-scheduler --test deque_storage`
+with isolation enabled.
+The signed-wrap regression now fills the actual ring. A request for four
+slots yields sixteen, so six items never tested growth. The sender and
+stealer check exact remaining values after the ring doubles.
+
+Scope covers the two backing regions. The shared endpoint, boxed descriptor
+and retired-pointer list still use the process allocator. Minimal builds
+and Loom use the process allocator for both regions. Keep #1041 open for
+the other ownership paths.
+
+## Scheduler benchmark contract [patch]
+
+The scheduler integration suite at 2a7ffafa passed while the separate
+benchmark contract still required the old slot pointer (#1045). Its source
+inventory now embeds the gate and both storage leaves and checks both
+Mnemosyne operations. All 71 benchmark contracts pass with
+`cargo nextest run --locked -p moirai-benchmarks --test benchmark_contracts`.
+
+## Core 0.15.2 — Fixed pool ownership [patch]
+
+On fc999087 three nonempty public pools registered zero provider allocations.
+A separate System counter observed three host allocations (324 bytes) for
+17 usize stack slots, one unit memory slot and three usize global slots.
+The new owner uses Core's compile-time allocator selection. Repeating the
+same probe measured zero host calls on construction and through 10,000
+push/pop and recycle cycles. Independent hooks matched three distinct
+regions to three releases including an over-aligned stack dropped during
+remote unwind. Empty stacks allocate nothing. Zero-sized payloads still
+require next indices. Both new integration tests pass Miri.
+
+Review of 15824aa0 exposed rejection above the provider segment alignment.
+A 4 MiB aligned payload reproduced the panic. The owner now retains the base
+and computes the interior aligned start for these payloads only. The byte
+region reserves at most one alignment interval minus one cache line extra.
+Native tests and Miri cover 2 MiB and 4 MiB. Track the upstream shared
+storage requirement in [Mnemosyne #472](https://github.com/ryancinsight/Mnemosyne/issues/472).
+
+A raw slice pointer initially removed by-value UnwindSafe. The private owner
+now uses PhantomData for node ownership and stores a byte pointer. The remote test moves
+the stack through catch_unwind and all 223 applicable SemVer checks pass.
+Review also caught an unintended Unpin bound from PhantomData. Compile-time
+checks cover all three owners with a PhantomPinned payload. Moving a handle
+preserves every slot address. This change preserves the list protocol. Generation recurrence is #1053.
+
+Core passes 153 of 155 default tests on macOS. The same two IPC fixtures
+fail on the unchanged base (#1055). The no-default library builds, while
+test compilation fails on both revisions (#1054). Hosted and published
+verification remain open.
+
 ## Win32 application icon [patch]
 
 At `c910832b`, creating an HWND never supplied a caption or Alt+Tab icon.

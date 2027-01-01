@@ -1,4 +1,5 @@
-use criterion::{black_box, Criterion};
+use criterion::Criterion;
+use std::hint::black_box;
 use moirai::Moirai;
 use moirai_core::{
     executor::{ExecutorConfig, TaskSpawner},

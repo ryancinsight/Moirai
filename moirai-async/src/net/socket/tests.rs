@@ -1,4 +1,5 @@
 use super::*;
+use moirai_core::bytes::byte_size;
 use moirai_pal::net::{UdpBufferConfig, UdpBufferSizes};
 use socket2::SockRef;
 use std::net::UdpSocket as NativeSocket;
@@ -61,9 +62,9 @@ fn configured_unicast_preserves_empty_datagrams_bytes_sources_and_counters() {
             let sent = sender.stats();
             let received = receiver.stats();
             assert_eq!(sent.packets_sent, 3);
-            assert_eq!(sent.bytes_sent, 257);
+            assert_eq!(sent.data_sent(), Ok(byte_size(257)));
             assert_eq!(received.packets_received, sent.packets_sent);
-            assert_eq!(received.bytes_received, sent.bytes_sent);
+            assert_eq!(received.data_received(), sent.data_sent());
             assert_eq!(sent.packets_received, 0);
             assert_eq!(received.packets_sent, 0);
         });
@@ -96,7 +97,7 @@ fn rejected_datagram_retains_native_error_and_does_not_count_success() {
         assert_ne!(error.raw_os_error().expect("native datagram error"), 0);
         let stats = sender.stats();
         assert_eq!(stats.packets_sent, 0);
-        assert_eq!(stats.bytes_sent, 0);
+        assert_eq!(stats.data_sent(), Ok(byte_size(0)));
         let sent = sender
             .send_to(b"after-rejection", receiver.local_addr().expect("target"))
             .await
@@ -111,7 +112,7 @@ fn rejected_datagram_retains_native_error_and_does_not_count_success() {
         assert_eq!(actual, *b"after-rejection");
         assert_eq!(peer, sender.local_addr().expect("source"));
         assert_eq!(sender.stats().packets_sent, 1);
-        assert_eq!(sender.stats().bytes_sent, 15);
+        assert_eq!(sender.stats().data_sent(), Ok(byte_size(15)));
     });
 }
 

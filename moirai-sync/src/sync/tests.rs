@@ -85,6 +85,45 @@ fn test_wait_group_misuse_panic_does_not_poison_future_calls() {
 }
 
 #[test]
+fn test_wait_group_zero_fast_path_overflow_and_reuse_stress() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let wg = WaitGroup::new();
+    // `add(0)` is a no-op and `wait()` returns immediately on zero counter.
+    wg.add(0);
+    wg.wait();
+
+    // Overflow check must panic without corrupting counter.
+    wg.add(u64::MAX);
+    assert!(catch_unwind(AssertUnwindSafe(|| wg.add(1))).is_err());
+
+    // Multi-round concurrent reuse stress testing atomic fast paths and condvar handoff.
+    let shared_wg = Arc::new(WaitGroup::new());
+    let observed = Arc::new(AtomicUsize::new(0));
+    const ROUNDS: usize = 64;
+    const WORKERS: usize = 4;
+
+    for round in 0..ROUNDS {
+        shared_wg.add(WORKERS as u64);
+        let mut handles = Vec::with_capacity(WORKERS);
+        for _ in 0..WORKERS {
+            let wg = Arc::clone(&shared_wg);
+            let observed = Arc::clone(&observed);
+            handles.push(thread::spawn(move || {
+                observed.fetch_add(1, Ordering::Relaxed);
+                wg.done();
+            }));
+        }
+        shared_wg.wait();
+        assert_eq!(observed.load(Ordering::Relaxed), (round + 1) * WORKERS);
+        for h in handles {
+            h.join().unwrap();
+        }
+    }
+}
+
+#[test]
 fn test_futex_mutex() {
     let mutex = Arc::new(FutexMutex::new(0));
     let mut handles = vec![];
@@ -442,22 +481,24 @@ impl Drop for ReentrantResource {
 
 #[test]
 fn test_sharded_resource_pool_basic() {
-    let pool = ShardedResourcePool::<TestResource>::new(16, 1024);
+    let pool = ShardedResourcePool::<TestResource>::from_bytes(16, 1024);
 
     // Recycle some elements
     pool.recycle(TestResource { id: 1, size: 100 });
     pool.recycle(TestResource { id: 2, size: 100 });
 
     // Since we are on the same thread, we should pop the same shard in LIFO order (id: 2 first)
-    let res1 = pool.take_at_least(100).expect("should find resource");
+    let res1 = pool.take_at_least_bytes(100).expect("should find resource");
     assert_eq!(res1.id, 2);
 
-    let res2 = pool.take_at_least(100).expect("should find resource");
+    let res2 = pool.take_at_least_bytes(100).expect("should find resource");
     assert_eq!(res2.id, 1);
 
     // Binned matching: requesting size 50 should return any resource of size >= 50
     pool.recycle(TestResource { id: 3, size: 128 });
-    let res3 = pool.take_at_least(50).expect("should match bin >= 50");
+    let res3 = pool
+        .take_at_least_bytes(50)
+        .expect("should match bin >= 50");
     assert_eq!(res3.size, 128);
 }
 
@@ -469,7 +510,10 @@ fn test_sharded_resource_pool_typed_byte_budget() {
         ShardedResourcePool::<TestResource>::with_byte_budget(16, byte_size(1024)).expect("bytes");
     assert_eq!(pool.byte_budget(), Ok(byte_size(1024)));
     pool.recycle(TestResource { id: 1, size: 100 });
-    assert_eq!(pool.take_at_least(100).map(|resource| resource.id), Some(1));
+    assert_eq!(
+        pool.take_at_least_bytes(100).map(|resource| resource.id),
+        Some(1)
+    );
 
     pool.recycle(TestResource { id: 2, size: 200 });
     assert_eq!(
@@ -496,10 +540,10 @@ fn test_sharded_resource_pool_typed_byte_budget() {
         Err(ByteSizeError::TooLarge)
     );
 
-    let unbounded = ShardedResourcePool::<TestResource>::new(16, u64::MAX);
+    let unbounded = ShardedResourcePool::<TestResource>::from_bytes(16, u64::MAX);
     assert_eq!(unbounded.byte_budget(), Err(ByteSizeError::TooLarge));
     assert!(
-        ShardedResourcePool::<TestResource>::new(16, MAX_BYTES)
+        ShardedResourcePool::<TestResource>::from_bytes(16, MAX_BYTES)
             .byte_budget()
             .is_ok()
     );
@@ -507,20 +551,27 @@ fn test_sharded_resource_pool_typed_byte_budget() {
 
 #[test]
 fn test_sharded_resource_pool_zero_count_retains_nothing() {
-    let pool = ShardedResourcePool::<TestResource>::new(0, 1024);
+    let pool = ShardedResourcePool::<TestResource>::from_bytes(0, 1024);
 
     pool.recycle(TestResource { id: 1, size: 1 });
 
-    assert_eq!(pool.take_at_least(1).map(|resource| resource.id), None);
+    assert_eq!(
+        pool.take_at_least_bytes(1).map(|resource| resource.id),
+        None
+    );
 
-    let minimal_pool = ShardedResourcePool::<TestResource>::new(1, 1);
+    let minimal_pool = ShardedResourcePool::<TestResource>::from_bytes(1, 1);
     minimal_pool.recycle(TestResource { id: 2, size: 1 });
     assert_eq!(
-        minimal_pool.take_at_least(1).map(|resource| resource.id),
+        minimal_pool
+            .take_at_least_bytes(1)
+            .map(|resource| resource.id),
         Some(2)
     );
     assert_eq!(
-        minimal_pool.take_at_least(1).map(|resource| resource.id),
+        minimal_pool
+            .take_at_least_bytes(1)
+            .map(|resource| resource.id),
         None
     );
 }
@@ -529,7 +580,9 @@ fn test_sharded_resource_pool_zero_count_retains_nothing() {
 fn test_sharded_resource_pool_caches_size_before_locked_storage() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let pool = Arc::new(ShardedResourcePool::<ReentrantResource>::new(1, 1024));
+    let pool = Arc::new(ShardedResourcePool::<ReentrantResource>::from_bytes(
+        1, 1024,
+    ));
     let first_size_calls = Arc::new(AtomicUsize::new(0));
     let second_size_calls = Arc::new(AtomicUsize::new(0));
     let completed_drops = Arc::new(AtomicUsize::new(0));
@@ -554,15 +607,18 @@ fn test_sharded_resource_pool_caches_size_before_locked_storage() {
     assert_eq!(completed_drops.load(Ordering::SeqCst), 1);
     // The nested recycle completes while the outer admission is between locks.
     assert_eq!(
-        pool.take_at_least(64).map(|resource| resource.id),
+        pool.take_at_least_bytes(64).map(|resource| resource.id),
         Some(101)
     );
-    assert_eq!(pool.take_at_least(64).map(|resource| resource.id), None);
+    assert_eq!(
+        pool.take_at_least_bytes(64).map(|resource| resource.id),
+        None
+    );
 }
 
 #[test]
 fn test_sharded_resource_pool_full_range_size_class() {
-    let pool = ShardedResourcePool::<TestResource>::new(1, u64::MAX);
+    let pool = ShardedResourcePool::<TestResource>::from_bytes(1, u64::MAX);
 
     pool.recycle(TestResource {
         id: 1,
@@ -570,18 +626,20 @@ fn test_sharded_resource_pool_full_range_size_class() {
     });
 
     assert_eq!(
-        pool.take_at_least(u64::MAX).map(|resource| resource.id),
+        pool.take_at_least_bytes(u64::MAX)
+            .map(|resource| resource.id),
         Some(1)
     );
     assert_eq!(
-        pool.take_at_least(u64::MAX).map(|resource| resource.id),
+        pool.take_at_least_bytes(u64::MAX)
+            .map(|resource| resource.id),
         None
     );
 
-    let bounded_pool = ShardedResourcePool::<TestResource>::new(1, 1024);
+    let bounded_pool = ShardedResourcePool::<TestResource>::from_bytes(1, 1024);
     assert_eq!(
         bounded_pool
-            .take_at_least(u64::MAX)
+            .take_at_least_bytes(u64::MAX)
             .map(|resource| resource.id),
         None
     );
@@ -589,7 +647,7 @@ fn test_sharded_resource_pool_full_range_size_class() {
 
 #[test]
 fn test_sharded_resource_pool_steals_from_other_shards() {
-    let pool = Arc::new(ShardedResourcePool::<TestResource>::new(16, 1024));
+    let pool = Arc::new(ShardedResourcePool::<TestResource>::from_bytes(16, 1024));
 
     // Thread 1 recycles an item
     let pool_clone = pool.clone();
@@ -602,7 +660,7 @@ fn test_sharded_resource_pool_steals_from_other_shards() {
     let pool_clone = pool.clone();
     let handle2 = thread::spawn(move || {
         let res = pool_clone
-            .take_at_least(256)
+            .take_at_least_bytes(256)
             .expect("should steal resource");
         assert_eq!(res.id, 42);
     });
@@ -613,16 +671,16 @@ fn test_sharded_resource_pool_steals_from_other_shards() {
 fn test_sharded_resource_pool_fifo_eviction() {
     // Max buffers = 4 per pool, which maps to (4/4).max(1) = 1 max buffer per shard.
     // Max bytes = 1000 per pool, which maps to 250 max bytes per shard.
-    let pool = ShardedResourcePool::<TestResource>::new(4, 1000);
+    let pool = ShardedResourcePool::<TestResource>::from_bytes(4, 1000);
 
     // Recycle elements onto local shard. Since shard limit is 1, each new recycle will evict the previous one.
     pool.recycle(TestResource { id: 1, size: 100 });
     pool.recycle(TestResource { id: 2, size: 100 });
 
     // The first element (id: 1) should be evicted, leaving only id: 2
-    let res = pool.take_at_least(100).expect("should find resource");
+    let res = pool.take_at_least_bytes(100).expect("should find resource");
     assert_eq!(res.id, 2);
-    assert!(pool.take_at_least(100).is_none());
+    assert!(pool.take_at_least_bytes(100).is_none());
 }
 
 #[test]
@@ -655,7 +713,7 @@ fn test_concurrent_hashmap_get_or_insert_with() {
 #[test]
 fn test_sharded_resource_pool_vecdeque_fifo() {
     // Max buffers = 8, which means 2 max buffers per shard
-    let pool = ShardedResourcePool::<TestResource>::new(8, 1000);
+    let pool = ShardedResourcePool::<TestResource>::from_bytes(8, 1000);
 
     // Recycle three resources. With max buffer limit of 2, the first should be evicted.
     pool.recycle(TestResource { id: 1, size: 100 });
@@ -664,13 +722,13 @@ fn test_sharded_resource_pool_vecdeque_fifo() {
 
     // Resource 1 should be evicted (FIFO eviction order for oldest)
     // The remaining should be id: 3 and id: 2, retrieved in LIFO order (3 first, then 2)
-    let res1 = pool.take_at_least(100).expect("should retrieve");
+    let res1 = pool.take_at_least_bytes(100).expect("should retrieve");
     assert_eq!(res1.id, 3);
 
-    let res2 = pool.take_at_least(100).expect("should retrieve");
+    let res2 = pool.take_at_least_bytes(100).expect("should retrieve");
     assert_eq!(res2.id, 2);
 
-    assert!(pool.take_at_least(100).is_none());
+    assert!(pool.take_at_least_bytes(100).is_none());
 }
 
 #[test]
@@ -678,14 +736,14 @@ fn test_sharded_resource_pool_recycle_enforces_byte_budget() {
     // 4 shards: per-shard byte cap = 1000/4 = 250, buffer cap = 100/4 = 25.
     // All recycles on this thread land in one shard, so the byte cap binds: at
     // most two 100-byte items (200 <= 250; a third would be 300 > 250).
-    let pool = ShardedResourcePool::<TestResource>::new(100, 1000);
+    let pool = ShardedResourcePool::<TestResource>::from_bytes(100, 1000);
     for id in 0..10 {
         pool.recycle(TestResource { id, size: 100 });
     }
 
     let mut total_bytes = 0;
     let mut count = 0;
-    while let Some(item) = pool.take_at_least(1) {
+    while let Some(item) = pool.take_at_least_bytes(1) {
         total_bytes += item.size();
         count += 1;
     }
@@ -707,7 +765,7 @@ fn test_sharded_resource_pool_concurrent_recycle_respects_total_cap() {
     // must never underflow (which would panic under `overflow-checks`). A persisted
     // overshoot or underflow is the regression this guards.
     const MAX_BUFFERS: usize = 16;
-    let pool = Arc::new(ShardedResourcePool::<TestResource>::new(
+    let pool = Arc::new(ShardedResourcePool::<TestResource>::from_bytes(
         MAX_BUFFERS,
         1 << 20,
     ));
@@ -722,7 +780,7 @@ fn test_sharded_resource_pool_concurrent_recycle_respects_total_cap() {
                     size: 64,
                 });
                 if i % 3 == 0 {
-                    let _ = pool.take_at_least(1);
+                    let _ = pool.take_at_least_bytes(1);
                 }
             }
         }));
@@ -732,7 +790,7 @@ fn test_sharded_resource_pool_concurrent_recycle_respects_total_cap() {
     }
 
     let mut retained = 0;
-    while pool.take_at_least(1).is_some() {
+    while pool.take_at_least_bytes(1).is_some() {
         retained += 1;
     }
     assert!(
@@ -750,7 +808,7 @@ fn test_sharded_resource_pool_cross_bin_admission_stays_bounded() {
         let (clear_started_tx, _clear_started_rx) = sync_channel(0);
         let (second_done_tx, second_done_rx) = sync_channel(0);
         let release = Arc::new(Barrier::new(2));
-        let pool = Arc::new(ShardedResourcePool::<TestResource>::new(
+        let pool = Arc::new(ShardedResourcePool::<TestResource>::from_bytes(
             max_buffers,
             max_bytes,
         ));
@@ -782,7 +840,7 @@ fn test_sharded_resource_pool_cross_bin_admission_stays_bounded() {
         drop(_hook);
 
         let mut retained = Vec::new();
-        while let Some(resource) = pool.take_at_least(1) {
+        while let Some(resource) = pool.take_at_least_bytes(1) {
             retained.push(resource);
         }
         retained
@@ -810,7 +868,7 @@ fn test_sharded_resource_pool_clear_serializes_reservation_and_insertion() {
     let (clear_started_tx, clear_started_rx) = sync_channel(0);
     let (clear_done_tx, clear_done_rx) = sync_channel(0);
     let release = Arc::new(Barrier::new(2));
-    let pool = Arc::new(ShardedResourcePool::<TestResource>::new(16, 1024));
+    let pool = Arc::new(ShardedResourcePool::<TestResource>::from_bytes(16, 1024));
     let _hook = pool.install_test_hook(recycle_entered_tx, clear_started_tx, Arc::clone(&release));
 
     let recycle_pool = Arc::clone(&pool);
@@ -844,51 +902,95 @@ fn test_sharded_resource_pool_clear_serializes_reservation_and_insertion() {
     clearer.join().expect("clear worker must not panic");
 
     assert!(
-        pool.take_at_least(100).is_none(),
+        pool.take_at_least_bytes(100).is_none(),
         "clear must remove the item published at the interleaving boundary"
     );
 
     drop(_hook);
     pool.recycle(TestResource { id: 8, size: 100 });
-    assert_eq!(pool.take_at_least(100).map(|resource| resource.id), Some(8));
-    assert!(pool.take_at_least(100).is_none());
+    assert_eq!(
+        pool.take_at_least_bytes(100).map(|resource| resource.id),
+        Some(8)
+    );
+    assert!(pool.take_at_least_bytes(100).is_none());
+}
+
+#[test]
+fn test_sharded_resource_pool_retries_reservation_when_drained_before_eviction() {
+    use std::sync::{Barrier, mpsc::sync_channel};
+
+    // Single active shard with capacity for 1 buffer (1024 bytes).
+    let pool = Arc::new(ShardedResourcePool::<TestResource>::from_bytes(1, 1024));
+    // Fill bin for size 1024 (different bin from size 64 so `take_at_least_bytes(1024)`
+    // does not contend on bin(64)'s lock while recycle holds it).
+    pool.recycle_on_shard(TestResource { id: 1, size: 1024 }, 0);
+
+    let (failed_tx, failed_rx) = sync_channel(0);
+    let release = Arc::new(Barrier::new(2));
+    let _hook = pool.install_failed_reservation_hook(failed_tx, Arc::clone(&release));
+
+    let recycle_pool = Arc::clone(&pool);
+    let recycler = thread::spawn(move || {
+        recycle_pool.recycle_on_shard(TestResource { id: 2, size: 64 }, 0);
+    });
+
+    // Wait until recycle fails its initial `try_reserve` while shard is full.
+    failed_rx
+        .recv()
+        .expect("recycle must fail initial reservation while shard is full");
+
+    // Drain the shard completely before recycle loads `retained_count` (`remaining_evictions == 0`).
+    let drained = pool
+        .take_at_least_bytes(1024)
+        .expect("existing 1024-byte buffer must be available");
+    assert_eq!(drained.id, 1);
+
+    release.wait();
+    recycler.join().expect("recycler must not panic");
+
+    // Because the shard became empty, recycle must have retried reservation and retained id=2
+    // rather than discarding it on `remaining_evictions == 0`.
+    let retained = pool
+        .take_at_least_bytes(64)
+        .expect("recycled item must be retained after concurrent drain");
+    assert_eq!(retained.id, 2);
 }
 
 #[test]
 fn test_sharded_resource_pool_occupancy_bitmap_edge_bins_and_eviction() {
     // 1 active shard so every recycle/take/eviction hits shard 0 deterministically.
-    let pool = ShardedResourcePool::<TestResource>::new(1, u64::MAX);
+    let pool = ShardedResourcePool::<TestResource>::from_bytes(1, u64::MAX);
 
     // Topmost bin (u64::MAX -> bin 63) and lowest bin (0 -> bin 0) round-trip.
     pool.recycle(TestResource {
         id: 1,
         size: u64::MAX,
     });
-    assert_eq!(pool.take_at_least(u64::MAX).map(|r| r.id), Some(1));
-    assert!(pool.take_at_least(1).is_none());
+    assert_eq!(pool.take_at_least_bytes(u64::MAX).map(|r| r.id), Some(1));
+    assert!(pool.take_at_least_bytes(1).is_none());
 
     pool.recycle(TestResource { id: 2, size: 0 });
-    assert!(pool.take_at_least(1).is_none());
-    assert_eq!(pool.take_at_least(0).map(|r| r.id), Some(2));
-    assert!(pool.take_at_least(0).is_none());
+    assert!(pool.take_at_least_bytes(1).is_none());
+    assert_eq!(pool.take_at_least_bytes(0).map(|r| r.id), Some(2));
+    assert!(pool.take_at_least_bytes(0).is_none());
 
     // Multi-item same bin keeps bit set until the final element is removed,
     // and requests larger than the highest populated bin miss cleanly.
     // `max_buffers = 8` across 4 active shards gives shard 0 a 2-buffer cap.
-    let multi = ShardedResourcePool::<TestResource>::new(8, 16_384);
+    let multi = ShardedResourcePool::<TestResource>::from_bytes(8, 16_384);
     multi.recycle_on_shard(TestResource { id: 10, size: 300 }, 0);
     multi.recycle_on_shard(TestResource { id: 11, size: 500 }, 0);
     // Request in same bin (bin 9: 257..=512) that only matches the larger entry.
-    assert_eq!(multi.take_at_least(400).map(|r| r.id), Some(11));
+    assert_eq!(multi.take_at_least_bytes(400).map(|r| r.id), Some(11));
     // Smaller entry remains reachable in bin 9; larger request misses.
-    assert!(multi.take_at_least(400).is_none());
-    assert_eq!(multi.take_at_least(257).map(|r| r.id), Some(10));
-    assert!(multi.take_at_least(1).is_none());
+    assert!(multi.take_at_least_bytes(400).is_none());
+    assert_eq!(multi.take_at_least_bytes(257).map(|r| r.id), Some(10));
+    assert!(multi.take_at_least_bytes(1).is_none());
 
     // Eviction clears the evicted bin's occupancy bit and sets the new bin's bit.
-    let evict = ShardedResourcePool::<TestResource>::new(1, 4096);
+    let evict = ShardedResourcePool::<TestResource>::from_bytes(1, 4096);
     evict.recycle_on_shard(TestResource { id: 20, size: 64 }, 0);
     evict.recycle_on_shard(TestResource { id: 21, size: 2048 }, 0);
-    assert_eq!(evict.take_at_least(64).map(|r| r.id), Some(21));
-    assert!(evict.take_at_least(1).is_none());
+    assert_eq!(evict.take_at_least_bytes(64).map(|r| r.id), Some(21));
+    assert!(evict.take_at_least_bytes(1).is_none());
 }

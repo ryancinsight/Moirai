@@ -102,7 +102,7 @@ fn stale_waker_after_completion_does_not_repoll() {
     executor.process_pending_tasks();
     assert_eq!(executor.stats().tasks_completed, 1);
     assert_eq!(polls.load(Ordering::SeqCst), 1);
-    assert!(executor.run_queue.is_empty());
+    assert!(executor.shared.run_queue.is_empty());
 
     captured_waker
         .lock()
@@ -111,7 +111,7 @@ fn stale_waker_after_completion_does_not_repoll() {
         .expect("the completed future must capture its executor waker")
         .wake();
     assert!(
-        executor.run_queue.is_empty(),
+        executor.shared.run_queue.is_empty(),
         "a stale wake must not requeue a completed task"
     );
 
@@ -125,7 +125,7 @@ fn stale_waker_after_completion_does_not_repoll() {
 }
 
 #[test]
-fn completion_under_lock_blocks_a_concurrent_polling_thread() {
+fn running_claim_blocks_a_concurrent_polling_thread() {
     use std::sync::atomic::AtomicUsize;
     use std::sync::{Arc, Barrier};
 
@@ -161,11 +161,12 @@ fn completion_under_lock_blocks_a_concurrent_polling_thread() {
     // re-enqueue a clone so a second polling thread observes the in-flight
     // task while this thread completes it.
     let task = executor
+        .shared
         .run_queue
         .try_dequeue()
         .expect("spawned task must be queued");
     task.header().state.store(STATE_RUNNING, Ordering::Release);
-    executor.run_queue.enqueue(task.clone());
+    executor.shared.run_queue.enqueue(task.clone());
 
     let barrier = Arc::new(Barrier::new(2));
     let poller = {
@@ -210,7 +211,7 @@ fn test_priority_scheduling() {
 }
 
 #[test]
-fn panicking_future_is_not_repolled_after_lock_poison() {
+fn panicking_future_is_not_repolled_after_abort() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;

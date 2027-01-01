@@ -1,6 +1,6 @@
 [package]
 name = "moirai-scheduler"
-version = "0.15.0"
+version = "0.15.2"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -17,6 +17,9 @@ description = "Work-stealing scheduler implementation for Moirai concurrency lib
 moirai-core = { workspace = true }
 
 [dev-dependencies]
+mnemosyne = { workspace = true }
+tracing.workspace = true
+tracing-subscriber.workspace = true
 criterion = { workspace = true }
 proptest = { workspace = true }
 static_assertions = "1.1"

@@ -76,16 +76,14 @@ impl TcpStream {
     fn record_io(&self, bytes_received: u64, bytes_sent: u64) {
         if let Some(id) = self.connection_id {
             self.connection_pool
-                .record_io(id, bytes_received, bytes_sent);
+                .record_bytes(id, bytes_received, bytes_sent);
         }
     }
 
     /// Read data from the stream
     pub async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let bytes_read = self.inner.read(buf).await?;
-        self.stats
-            .bytes_received
-            .fetch_add(bytes_read as u64, std::sync::atomic::Ordering::Relaxed);
+        self.stats.add_received_bytes(bytes_read as u64);
         self.record_io(bytes_read as u64, 0);
         Ok(bytes_read)
     }
@@ -99,9 +97,7 @@ impl TcpStream {
 
     fn record_write(&self, bytes: usize) {
         let bytes = bytes as u64;
-        self.stats
-            .bytes_sent
-            .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        self.stats.add_sent_bytes(bytes);
         self.record_io(0, bytes);
     }
 
@@ -156,9 +152,7 @@ impl AsyncRead for TcpStream {
     ) -> Poll<io::Result<usize>> {
         match self.inner.poll_read(cx, buf) {
             Poll::Ready(Ok(n)) => {
-                self.stats
-                    .bytes_received
-                    .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                self.stats.add_received_bytes(n as u64);
                 self.record_io(n as u64, 0);
                 Poll::Ready(Ok(n))
             }

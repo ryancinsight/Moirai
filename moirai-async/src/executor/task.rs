@@ -4,7 +4,7 @@
 //! combining:
 //! - [`TaskHeader`]: intrusive reference count, 3-bit atomic scheduling state
 //!   (`STATE_QUEUED | STATE_RUNNING | STATE_COMPLETED`), future-liveness flag,
-//!   type-erased vtable, and weak back-pointers to the owning executor's run
+//!   type-erased vtable, and a weak reference to the owning executor's run
 //!   queue and reactor.
 //! - [`AsyncResultSlot<T>`]: inline one-shot result handoff to [`AsyncHandle<T>`](crate::executor::AsyncHandle).
 //! - `UnsafeCell<MaybeUninit<F>>`: inline pinned future storage, dropped eagerly
@@ -37,10 +37,9 @@
 //!    borrowed `ManuallyDrop<Waker>` (`waker_ref`) that performs zero atomic
 //!    refcount updates unless the future clones it.
 
+use crate::executor::core::ExecutorShared;
 use crate::executor::result_slot::AsyncResultSlot;
 use crate::executor::waker::waker_ref_from_raw;
-use moirai_pal::reactor::IoReactor;
-use moirai_utils::queue::LockFreeQueue;
 use std::cell::UnsafeCell;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -92,8 +91,7 @@ pub(super) struct TaskHeader {
     pub(super) total_refs: AtomicU32,
     pub(super) state: AtomicU8,
     pub(super) future_live: AtomicBool,
-    pub(super) run_queue: Weak<LockFreeQueue<TaskRef>>,
-    pub(super) reactor: Weak<IoReactor>,
+    pub(super) shared: Weak<ExecutorShared>,
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -130,15 +128,26 @@ unsafe impl Send for TaskRef {}
 // intrusive refcount; mutable future access is serialized by `STATE_RUNNING`.
 unsafe impl Sync for TaskRef {}
 
+/// A borrowed task waker cannot escape the TaskRef that backs it or be
+/// consumed as an owning Waker. Cloning through Deref acquires a new ref.
+pub(super) struct BorrowedWaker<'a> {
+    inner: ManuallyDrop<Waker>,
+    owner: PhantomData<&'a TaskRef>,
+}
+
+impl std::ops::Deref for BorrowedWaker<'_> {
+    type Target = Waker;
+
+    fn deref(&self) -> &Waker {
+        &self.inner
+    }
+}
+
 impl TaskRef {
     /// Allocate one [`TaskStorage<F, T>`] with initial `ref_count = 2` and
     /// `state = STATE_QUEUED`, returning the run-queue handle and the typed
     /// handle for [`AsyncHandle<T>`](crate::executor::AsyncHandle).
-    pub(super) fn allocate<F, T>(
-        future: F,
-        run_queue: Weak<LockFreeQueue<TaskRef>>,
-        reactor: Weak<IoReactor>,
-    ) -> (Self, TypedTaskRef<T>)
+    pub(super) fn allocate<F, T>(future: F, shared: Weak<ExecutorShared>) -> (Self, TypedTaskRef<T>)
     where
         F: Future<Output = T> + Send + 'static,
         T: Send + 'static,
@@ -151,8 +160,7 @@ impl TaskRef {
                     total_refs: AtomicU32::new(2),
                     state: AtomicU8::new(STATE_QUEUED),
                     future_live: AtomicBool::new(true),
-                    run_queue,
-                    reactor,
+                    shared,
                 },
                 result_slot: AsyncResultSlot::new(),
             },
@@ -179,9 +187,13 @@ impl TaskRef {
     /// Mint a borrowed `Waker` backed by this live `TaskRef` without touching
     /// the atomic reference count unless the future clones it.
     #[inline]
-    pub(super) fn waker_ref(&self) -> ManuallyDrop<Waker> {
-        // SAFETY: `self` keeps the task alive for the duration of the borrow.
-        unsafe { waker_ref_from_raw(self.ptr) }
+    pub(super) fn waker_ref(&self) -> BorrowedWaker<'_> {
+        BorrowedWaker {
+            // SAFETY: the returned guard borrows this TaskRef. Its private
+            // ManuallyDrop cannot be extracted through the shared view.
+            inner: unsafe { waker_ref_from_raw(self.ptr) },
+            owner: PhantomData,
+        }
     }
 
     /// Increment both `task_refs` and `total_refs` for a new `TaskRef`/`Waker`.
@@ -557,7 +569,6 @@ mod tests {
                 },
             },
             Weak::new(),
-            Weak::new(),
         );
         let waker = Waker::noop();
         let mut context = Context::from_waker(waker);
@@ -590,7 +601,6 @@ mod tests {
                 let _probe = probe;
                 99usize
             },
-            Weak::new(),
             Weak::new(),
         );
 
@@ -639,8 +649,7 @@ mod tests {
             }
         }
 
-        let (task, handle_ref) =
-            TaskRef::allocate(AlignedFuture { val: 0xDEAD_BEEF }, Weak::new(), Weak::new());
+        let (task, handle_ref) = TaskRef::allocate(AlignedFuture { val: 0xDEAD_BEEF }, Weak::new());
         let waker = task.waker_ref();
         let mut cx = Context::from_waker(&waker);
         assert!(unsafe { task.poll_inline(&mut cx) });
@@ -659,7 +668,7 @@ mod tests {
                 Poll::Ready(())
             }
         }
-        let (zst_task, zst_handle) = TaskRef::allocate(ZstFuture, Weak::new(), Weak::new());
+        let (zst_task, zst_handle) = TaskRef::allocate(ZstFuture, Weak::new());
         let zst_waker = zst_task.waker_ref();
         let mut zst_cx = Context::from_waker(&zst_waker);
         assert!(unsafe { zst_task.poll_inline(&mut zst_cx) });
@@ -678,7 +687,6 @@ mod tests {
                     panic_on_drop: true,
                 },
             },
-            Weak::new(),
             Weak::new(),
         );
 

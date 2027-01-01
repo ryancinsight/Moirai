@@ -1,18 +1,16 @@
+mod region;
+mod states;
+
 use crate::deque::loom_interop::atomic::{AtomicIsize, Ordering};
-use std::{
-    alloc::Layout,
-    cell::UnsafeCell,
-    mem::MaybeUninit,
-    ptr::{self, NonNull},
-};
+use region::Region;
+use states::States;
+use std::{cell::UnsafeCell, mem::MaybeUninit, ptr};
 
 use super::contention::ContentionWait;
 
 pub(super) struct Array<T> {
-    capacity: usize,
-    mask: usize,
-    ptr: NonNull<UnsafeCell<MaybeUninit<T>>>,
-    states: Box<[AtomicIsize]>,
+    slots: Region<UnsafeCell<MaybeUninit<T>>>,
+    states: States,
 }
 
 // SAFETY: allocation ownership moves with `Array`; slots are accessed only by
@@ -23,70 +21,28 @@ unsafe impl<T: Sync> Sync for Array<T> {}
 
 impl<T> Array<T> {
     pub(super) fn new(capacity: usize, first_index: isize) -> Self {
-        assert!(capacity.is_power_of_two());
-        let layout = Layout::array::<UnsafeCell<MaybeUninit<T>>>(capacity)
-            .expect("invariant: deque capacity has a valid allocation layout");
-
-        let ptr = if layout.size() == 0 {
-            // Zero-size layout (T is a ZST; zero capacity is excluded by the
-            // power-of-two assert): the `GlobalAlloc` contract forbids
-            // zero-size allocation, and no element storage is needed — every
-            // slot access moves zero bytes. A dangling, `T`-aligned base is
-            // the canonical stand-in: `ptr.add(slot)` scales by size zero, so
-            // all slot addresses coincide, which is coherent because slot
-            // identity and the owner/stealer protocol live entirely in
-            // `states`, never in element addresses. `Drop` symmetrically
-            // skips deallocation.
-            NonNull::dangling()
-        } else {
-            // SAFETY: `layout` has non-zero size (checked above) and is valid;
-            // allocation failure is handled before constructing `NonNull`.
-            let raw_ptr = unsafe { moirai_core::memory::alloc_raw(layout) };
-            if raw_ptr.is_null() {
-                std::alloc::handle_alloc_error(layout);
-            }
-            NonNull::new(raw_ptr.cast::<UnsafeCell<MaybeUninit<T>>>())
-                .expect("invariant: allocation failure was handled above")
-        };
-
-        let offset = (first_index as usize) & (capacity - 1);
-        let base = first_index.wrapping_sub(offset as isize);
-        let states = (0..capacity)
-            .map(|slot| {
-                let slot = slot as isize;
-                let index = if slot as usize >= offset {
-                    base.wrapping_add(slot)
-                } else {
-                    base.wrapping_add(capacity as isize).wrapping_add(slot)
-                };
-                AtomicIsize::new(index)
-            })
-            .collect();
-
         Self {
-            capacity,
-            mask: capacity - 1,
-            ptr,
-            states,
+            slots: Region::new(capacity),
+            states: States::new(capacity, first_index),
         }
     }
 
     pub(super) fn claim(&self, index: isize) -> bool {
-        let slot = (index as usize) & self.mask;
+        let slot = (index as usize) & self.slots.mask();
         self.states[slot]
             .compare_exchange(index, !index, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
     }
 
     pub(super) fn publish(&self, index: isize) {
-        let slot = (index as usize) & self.mask;
+        let slot = (index as usize) & self.slots.mask();
         self.states[slot].store(index, Ordering::Release);
     }
 
     pub(super) fn release(&self, index: isize) {
-        let slot = (index as usize) & self.mask;
+        let slot = (index as usize) & self.slots.mask();
         self.states[slot].store(
-            index.wrapping_add(self.capacity as isize),
+            index.wrapping_add(self.states.len() as isize),
             Ordering::Release,
         );
     }
@@ -100,49 +56,39 @@ impl<T> Array<T> {
 
     #[cfg(test)]
     pub(super) fn reset_states(&self, first_index: isize) {
-        let offset = (first_index as usize) & self.mask;
-        let base = first_index.wrapping_sub(offset as isize);
-        for (slot, state) in self.states.iter().enumerate() {
-            let slot = slot as isize;
-            let index = if slot as usize >= offset {
-                base.wrapping_add(slot)
-            } else {
-                base.wrapping_add(self.capacity as isize).wrapping_add(slot)
-            };
-            state.store(index, Ordering::Relaxed);
-        }
+        self.states.reset(first_index);
     }
 
     pub(super) unsafe fn write(&self, index: isize, item: T) {
-        let index = (index as usize) & self.mask;
+        let index = (index as usize) & self.slots.mask();
         // SAFETY: masking keeps the pointer within the allocation (for ZSTs
         // `add` scales by size zero on the dangling base, and the write below
         // moves zero bytes, valid at any aligned non-null pointer); the unique
         // owner writes this unpublished slot exactly once.
-        let cell = unsafe { self.ptr.as_ptr().add(index) };
+        let cell = unsafe { self.slots.as_ptr().add(index) };
         // SAFETY: the caller proves this slot is uninitialized and owner-only.
         unsafe { (*(*cell).get()).write(item) };
     }
 
     pub(super) unsafe fn read(&self, index: isize) -> T {
-        let index = (index as usize) & self.mask;
+        let index = (index as usize) & self.slots.mask();
         // SAFETY: masking keeps the pointer within the allocation (for ZSTs
         // `add` scales by size zero on the dangling base, and the read below
         // moves zero bytes, valid at any aligned non-null pointer).
-        let cell = unsafe { self.ptr.as_ptr().add(index) };
+        let cell = unsafe { self.slots.as_ptr().add(index) };
         // SAFETY: the caller proves ownership of this initialized slot.
         unsafe { (*(*cell).get()).assume_init_read() }
     }
 
     pub(super) unsafe fn copy_slot_to(&self, target: &Self, index: isize) {
-        let source_index = (index as usize) & self.mask;
-        let target_index = (index as usize) & target.mask;
+        let source_index = (index as usize) & self.slots.mask();
+        let target_index = (index as usize) & target.slots.mask();
         // SAFETY: both masked indices are within their respective allocations
         // (ZST bases are dangling but their accesses move zero bytes).
-        let source = unsafe { self.ptr.as_ptr().add(source_index) };
+        let source = unsafe { self.slots.as_ptr().add(source_index) };
         // SAFETY: both masked indices are within their respective allocations
         // (ZST bases are dangling but their accesses move zero bytes).
-        let target_cell = unsafe { target.ptr.as_ptr().add(target_index) };
+        let target_cell = unsafe { target.slots.as_ptr().add(target_index) };
         // SAFETY: source and target allocations are distinct and the target
         // slot is uninitialized during owner-only resize. For ZSTs the copy
         // count is `1 × size_of::<T>() == 0` bytes, valid even though both
@@ -159,24 +105,7 @@ impl<T> Array<T> {
     }
 
     pub(super) fn capacity(&self) -> usize {
-        self.capacity
-    }
-}
-
-impl<T> Drop for Array<T> {
-    fn drop(&mut self) {
-        let layout = Layout::array::<UnsafeCell<MaybeUninit<T>>>(self.capacity)
-            .expect("invariant: allocated deque capacity retains a valid layout");
-        if layout.size() == 0 {
-            // ZST storage was never allocated (`Array::new` uses a dangling
-            // base), and zero-size deallocation is forbidden by the same
-            // `GlobalAlloc` contract that forbade the allocation.
-            return;
-        }
-        // SAFETY: `layout` has non-zero size, so `Array::new` allocated it and
-        // this `Array` uniquely owns the allocation under its original layout.
-        // Element destruction is owned by the deque indices.
-        unsafe { moirai_core::memory::dealloc_raw(self.ptr.as_ptr().cast::<u8>(), layout) };
+        self.states.len()
     }
 }
 
@@ -191,13 +120,12 @@ mod tests {
     /// push comes back exactly once through pop or steal, with slot identity
     /// carried by the `states` protocol rather than element addresses.
     #[test]
-    fn zst_deque_constructs_pushes_pops_and_steals_without_allocating() {
+    fn zst_deque_moves_items_without_element_storage() {
         const PUSHED: usize = 64;
 
-        // Capacity 2 forces resizes (dangling-base `copy_slot_to`) on the way
+        // The normalized minimum forces resizes (dangling-base `copy_slot_to`) on the way
         // to 64 queued ZSTs.
-        let capacity = super::super::DequeCapacity::<()>::try_from(2)
-            .expect("test capacity must be representable");
+        let capacity = super::super::DequeCapacity::<()>::minimum();
         let mut deque: ChaseLevDeque<()> = ChaseLevDeque::new(capacity);
         let stealer = deque.stealer();
         for _ in 0..PUSHED {

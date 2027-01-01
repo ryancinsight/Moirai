@@ -27,6 +27,7 @@
 
 use crate::policy::{Decide, ExecutionPolicy};
 use moirai_core::error::ExecutorError;
+use moirai_core::executor::ExecutorControl;
 use moirai_executor::{HybridExecutor, SyncTask, global};
 use std::sync::Mutex;
 
@@ -60,13 +61,15 @@ pub use indexed::{
     try_reduce_index_with,
 };
 pub use scope::{Scope, scope, try_scope};
+#[allow(deprecated)] // Keeps the deprecated raw form reachable until 0.17.0.
+pub use unit_tasks::units_per_task;
 pub use unit_tasks::{
     UNIT_TASK_BYTES, for_each_unit_task_many_mut_with, for_each_unit_task_mut_with,
     for_each_unit_task_pair_mut_with, for_each_unit_task_range_with,
     for_each_unit_task_triple_mut_with, try_for_each_unit_task_many_mut_with,
     try_for_each_unit_task_mut_with, try_for_each_unit_task_pair_mut_with,
     try_for_each_unit_task_range_with, try_for_each_unit_task_triple_mut_with, unit_task_size,
-    units_per_task, units_per_task_of,
+    units_per_task_of,
 };
 
 /// State of the scheduled branch of a join.
@@ -189,6 +192,9 @@ where
     B: FnOnce() -> RB,
     RA: Send,
 {
+    if executor.worker_count() <= 1 {
+        return (left(), right());
+    }
     // Only the left branch crosses a lane boundary, so only it needs a shared
     // slot. The right branch stays on this thread and is reborrowed by the
     // scope body, which leaves it runnable here if the body returns early.

@@ -128,16 +128,14 @@ impl File {
             unreachable!("invariant: a read-to-end request yields a read outcome");
         };
         let contents = contents?;
-        self.stats.bytes_read += contents.len() as u64;
-        self.stats.read_operations += 1;
+        self.stats.record_read(contents.len() as u64);
         Ok(contents)
     }
 
     /// Read data into a buffer
     pub async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let bytes_read = poll_fn(|cx| self.poll_read_into(cx, buf)).await?;
-        self.stats.bytes_read += bytes_read as u64;
-        self.stats.read_operations += 1;
+        self.stats.record_read(bytes_read as u64);
         Ok(bytes_read)
     }
 
@@ -153,8 +151,7 @@ impl File {
             unreachable!("invariant: a write request yields a write outcome");
         };
         let bytes_written = written?;
-        self.stats.bytes_written += bytes_written as u64;
-        self.stats.write_operations += 1;
+        self.stats.record_write(bytes_written as u64);
         Ok(bytes_written)
     }
 
@@ -176,8 +173,7 @@ impl File {
             unreachable!("invariant: a write-all request yields a done outcome");
         };
         done?;
-        self.stats.bytes_written += buf.len() as u64;
-        self.stats.write_operations += 1;
+        self.stats.record_write(buf.len() as u64);
         Ok(())
     }
 

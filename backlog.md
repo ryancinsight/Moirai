@@ -2,6 +2,30 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Core IPC fixtures [patch]
+
+- [patch] Verify the four ownership cases on hosted macOS and Linux (#1055).
+  Check the published archive after integration.
+
+## Core feature coverage [patch]
+
+- [patch] Verify the hosted no-default and Mnemosyne test jobs (#1054).
+  Preserve the standard channel and blocking-result cases in the std build.
+
+## Core pool storage [patch]
+
+- [patch] #1052 moves fixed slots to the Core allocator. Verify the published
+  consumer after hosted checks.
+- [arch] #1053 requires a wrap-safe freelist ownership argument.
+
+## Scheduler memory ownership [patch]
+
+- [patch] Scheduler 0.15.2 uses one allocator selection for Chase-Lev
+  slots and states. Verify hosted tests and the registry consumer after
+  publication. Track descriptor, endpoint and retirement bookkeeping
+  separately under [#1041](https://github.com/ryancinsight/Moirai/issues/1041)
+  and [Atlas #1050](https://github.com/ryancinsight/atlas/issues/1050).
+
 ## Win32 application icon [patch]
 
 - [x] [patch] Use executable artwork for both window sizes under [ADR 0049](docs/adr/0049-win32-window-provider.md).

@@ -24,19 +24,29 @@ pub fn unit_task_size() -> ByteSize {
 /// Units one task carries when each unit moves `unit_bytes`, never fewer than
 /// one: a unit at or above [`UNIT_TASK_BYTES`] is a task on its own.
 #[must_use]
+#[deprecated(
+    since = "0.16.0",
+    note = "use `units_per_task_of` with `moirai_core::bytes::ByteSize`"
+)]
 pub const fn units_per_task(unit_bytes: usize) -> usize {
+    units_per_task_bytes(unit_bytes)
+}
+
+/// [`units_per_task_of`] on a raw byte count, for the kernels' planning path.
+const fn units_per_task_bytes(unit_bytes: usize) -> usize {
     let per_task = UNIT_TASK_BYTES / if unit_bytes == 0 { 1 } else { unit_bytes };
     if per_task == 0 { 1 } else { per_task }
 }
 
-/// [`units_per_task`] for a unit that moves `unit_size`.
+/// Units one task carries when each unit moves `unit_size`, never fewer than
+/// one: a unit at or above [`unit_task_size`] is a task on its own.
 ///
 /// # Errors
 ///
 /// Returns [`ByteSizeError`] when `unit_size` is not a whole number of bytes
 /// or does not fit in `usize`.
 pub fn units_per_task_of(unit_size: ByteSize) -> Result<usize, ByteSizeError> {
-    byte_count(unit_size).map(units_per_task)
+    byte_count(unit_size).map(units_per_task_bytes)
 }
 
 /// Task layout of a unit-task pass over `len` elements.
@@ -74,7 +84,7 @@ pub(super) fn plan_unit_tasks<P: ExecutionPolicy>(
     if units == 0 {
         return None;
     }
-    let per_task = units_per_task(unit_bytes).min(units);
+    let per_task = units_per_task_bytes(unit_bytes).min(units);
     let tasks = units.div_ceil(per_task);
     Some(UnitTaskPlan {
         per_task,

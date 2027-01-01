@@ -177,7 +177,11 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         // nested indexed regions on that lane: recursively stealing unrelated
         // outer jobs grows the worker stack with every nested tensor reduction.
         // A shutting-down scheduler that was asked to run inline does the same.
-        if shutting_down || get_current_worker_id().is_some() || is_in_indexed_region() {
+        if shutting_down
+            || self.worker_count() <= 1
+            || get_current_worker_id().is_some()
+            || is_in_indexed_region()
+        {
             return execute_catching_panic(|| run(0..count));
         }
 
@@ -382,7 +386,11 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             return Ok(identity);
         }
 
-        if shutting_down || get_current_worker_id().is_some() || is_in_indexed_region() {
+        if shutting_down
+            || self.worker_count() <= 1
+            || get_current_worker_id().is_some()
+            || is_in_indexed_region()
+        {
             return execute_catching_panic(|| run(0..count, identity));
         }
 

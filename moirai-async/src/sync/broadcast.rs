@@ -98,16 +98,8 @@ impl<T: Clone> BroadcastSender<T> {
             // the capacity contract. Woken only after the lock is released —
             // see `drain_wakers`.
             let receiver_count = state.subscribers.len();
-            let wakers = state.subscribers.drain_wakers();
-
-            // `min` over the cursors, copied out before the mutation below so
-            // the immutable borrow of the registry ends here.
-            let min_position = state
-                .subscribers
-                .cursors()
-                .copied()
-                .min()
-                .unwrap_or(sequence);
+            let (wakers, min_position) = state.subscribers.drain_wakers_and_min_cursor();
+            let min_position = min_position.unwrap_or(sequence);
             while state.messages.len() > state.capacity
                 || state
                     .messages
@@ -203,8 +195,9 @@ impl<T: Clone> BroadcastReceiver<T> {
             .expect("invariant: unread offset is bounded by the message queue length");
         let found = state.messages.get(offset).map(|(seq, message)| {
             debug_assert_eq!(*seq, self.position + 1, "broadcast sequences must be dense");
+            let cloned = message.clone();
             self.position = *seq;
-            message.clone()
+            cloned
         });
         if let Some(message) = found {
             if let Some(subscriber) = state.subscribers.get_mut(self.id) {
@@ -267,8 +260,9 @@ impl<T: Clone> BroadcastReceiver<T> {
             .expect("invariant: unread offset is bounded by the message queue length");
         let found_msg = state.messages.get(offset).map(|(seq, message)| {
             debug_assert_eq!(*seq, self.position + 1, "broadcast sequences must be dense");
+            let cloned = message.clone();
             self.position = *seq;
-            (*seq, message.clone())
+            (*seq, cloned)
         });
 
         if let Some((_, message)) = found_msg {
@@ -302,11 +296,16 @@ impl<T> Drop for BroadcastReceiver<T> {
         // hazards.
         let mut first_evicted: Option<T> = None;
         let mut extra_evicted: Vec<T> = Vec::new();
+        let stale_waker;
         {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            stale_waker = state
+                .subscribers
+                .get_mut(self.id)
+                .and_then(|slot| slot.waker.take());
             state.subscribers.remove(self.id);
             let min_position = state
                 .subscribers
@@ -330,6 +329,7 @@ impl<T> Drop for BroadcastReceiver<T> {
                 }
             }
         }
+        drop(stale_waker);
         drop(first_evicted);
         drop(extra_evicted);
     }
@@ -520,5 +520,45 @@ mod tests {
             "dropping the final receiver must immediately drop all remaining buffered messages"
         );
         assert!(tx.state.lock().unwrap().messages.is_empty());
+    }
+
+    #[test]
+    fn panicking_clone_does_not_skip_message_or_leak_subscriber_on_drop() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::sync::atomic::AtomicBool;
+
+        struct PanicOnce {
+            value: u32,
+            armed: Arc<AtomicBool>,
+        }
+        impl Clone for PanicOnce {
+            fn clone(&self) -> Self {
+                if self.armed.swap(false, Ordering::SeqCst) {
+                    panic!("clone boom");
+                }
+                Self {
+                    value: self.value,
+                    armed: Arc::clone(&self.armed),
+                }
+            }
+        }
+
+        let armed = Arc::new(AtomicBool::new(true));
+        let (tx, mut rx) = Broadcast::<PanicOnce>::new(4);
+        tx.send(PanicOnce {
+            value: 99,
+            armed: Arc::clone(&armed),
+        })
+        .expect("send must succeed");
+
+        assert!(catch_unwind(AssertUnwindSafe(|| rx.try_recv())).is_err());
+        // Message must not be skipped after the panicking clone.
+        let got = rx
+            .try_recv()
+            .expect("retry must deliver undelivered message");
+        assert_eq!(got.value, 99);
+        // Dropping receiver after mutex poisoning must still decrement count.
+        drop(rx);
+        assert_eq!(tx.receiver_count(), 0);
     }
 }

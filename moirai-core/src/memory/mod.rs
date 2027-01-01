@@ -1,9 +1,6 @@
 //! Advanced memory management for Moirai concurrency library.
 
 mod allocator;
-// Deprecated for callers outside the Moirai cohort; the executor owns its use.
-#[allow(deprecated)]
-mod map_output;
 mod pool;
 
 #[cfg(test)]
@@ -20,6 +17,4 @@ pub use allocator::{
     CacheAlignedAllocator, alloc_raw, dealloc_raw, flush_thread_allocator_stats,
     quiescent_maintenance_throttled, refresh_thread_locality,
 };
-#[allow(deprecated)]
-pub use map_output::{MapOutput, MapOutputChunks};
 pub use pool::MemoryPool;

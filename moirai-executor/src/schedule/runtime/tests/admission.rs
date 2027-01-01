@@ -39,15 +39,28 @@ fn saturated_admission_rolls_back_pending_and_recovers() {
 
 #[test]
 fn saturated_indexed_admission_runs_rejected_chunks_on_caller() {
-    let scheduler = scheduler_with_bounded_admission("indexed-caller-runs");
+    // Use 2 occupied workers so indexed fan-out enters the multi-worker
+    // admission path (1-worker pools short-circuit inline per #993).
+    let scheduler = scheduler_with_queue_config::<256>(
+        2,
+        "indexed-caller-runs",
+        TEST_ADMISSION_CAPACITY,
+        DEFAULT_LOCAL_QUEUE_INITIAL_CAPACITY,
+    )
+    .unwrap();
     let (started_tx, started_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    scheduler
-        .schedule::<SyncTask, _>(Priority::Normal, None, move |_| {
-            started_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
-        })
-        .unwrap();
+    let (release_tx1, release_rx1) = mpsc::channel();
+    let (release_tx2, release_rx2) = mpsc::channel();
+    for release_rx in [release_rx1, release_rx2] {
+        let started_tx = started_tx.clone();
+        scheduler
+            .schedule::<SyncTask, _>(Priority::Normal, None, move |_| {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            })
+            .unwrap();
+    }
+    started_rx.recv().unwrap();
     started_rx.recv().unwrap();
 
     for _ in 0..TEST_ADMISSION_CAPACITY {
@@ -106,7 +119,8 @@ fn saturated_indexed_admission_runs_rejected_chunks_on_caller() {
     );
     assert_eq!(scheduler.admission_caller_runs(), 4);
 
-    release_tx.send(()).unwrap();
+    release_tx1.send(()).unwrap();
+    release_tx2.send(()).unwrap();
     scheduler.join().unwrap();
     assert_eq!(scheduler.pending_tasks(), 0);
     scheduler

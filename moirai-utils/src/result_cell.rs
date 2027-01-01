@@ -10,8 +10,8 @@
 //!
 //! The cell is reached through an `Arc` shared by exactly two owners:
 //!
-//! - the **producer** calls [`complete`](ResultCell::complete) exactly once — the tail
-//!   of a spawned unit of work;
+//! - the **producer** finishes with [`complete`](ResultCell::complete) or
+//!   [`close`](ResultCell::close). Only the first claim can publish;
 //! - the **consumer** calls [`try_take_ready`](ResultCell::try_take_ready) and
 //!   [`register`](ResultCell::register) from its own poll or park loop, and
 //!   [`take_waiter`](ResultCell::take_waiter) when it abandons the result.
@@ -39,10 +39,14 @@
 //!   WAITING --C remove--> UPDATING_WAITER --C publish--> PENDING
 //!   WAITING --P complete--> WRITING
 //!   WRITING --P publish--> READY --C take--> TAKEN
+//!   WRITING --P close--> CLOSED (no initialized result)
 //! ```
 //!
 //! `WRITING` is the producer's exclusive claim on `result`, and `READY`
-//! publishes it; `UPDATING_WAITER` is the consumer's exclusive claim on `waiter`
+//! publishes it after any parked waiter has moved into producer-local storage.
+//! The wake can still be in progress. Keep the cell alive until every call
+//! returns, even when readiness has been observed through an acquire.
+//! `UPDATING_WAITER` is the consumer's exclusive claim on `waiter`
 //! while it installs the first waiter or replaces a stale one, past which the
 //! producer spins. Every first registration enters that state. A repeat enters it
 //! only when [`Waiter::REPLACE_ON_REPEAT`] is set; otherwise registration returns
@@ -76,7 +80,8 @@
 //!    is registered yet. Liveness therefore requires the consumer to check →
 //!    [`register`](ResultCell::register) → **re-check**; should `complete` land in that
 //!    window, the re-check observes `READY`. That re-check is load-bearing, not
-//!    defensive — dropping it reintroduces a hang.
+//!    defensive — dropping it reintroduces a hang. For producers that can
+//!    close, check for both a result and closure before and after registration.
 //!
 //! # Ordering
 //!
@@ -218,13 +223,23 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
             (*self.result.get()).write(result);
         }
 
-        self.state.store(RESULT_READY, Ordering::Release);
-
-        if waiting {
+        // Take the waiter while WRITING is still held, before publishing
+        // RESULT_READY: once RESULT_READY is visible, the hand-off is complete
+        // and `self.waiter` must already be empty so `complete` never touches
+        // `self` again after the Release store.
+        let waiter = if waiting {
             // SAFETY: `begin_completion` won `WAITING -> WRITING`, which
             // acquired the waiter published by registration and excludes the
-            // consumer from the waiter cell.
-            unsafe { wake_claimed_waiter(&self.waiter) };
+            // consumer from the waiter cell while WRITING is held.
+            Some(unsafe { take_claimed_waiter(&self.waiter) })
+        } else {
+            None
+        };
+
+        self.state.store(RESULT_READY, Ordering::Release);
+
+        if let Some(waiter) = waiter {
+            waiter.wake();
         }
     }
 
@@ -239,13 +254,18 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
             return;
         };
 
+        let waiter = if waiting {
+            // SAFETY: WAITING -> WRITING acquired the registered waiter.
+            // The producer still holds WRITING and has no result to publish.
+            Some(unsafe { take_claimed_waiter(&self.waiter) })
+        } else {
+            None
+        };
+
         self.state.store(RESULT_CLOSED, Ordering::Release);
 
-        if waiting {
-            // SAFETY: `begin_completion` won `WAITING -> WRITING`, which
-            // acquired the waiter published by registration and excludes the
-            // consumer from the waiter cell.
-            unsafe { wake_claimed_waiter(&self.waiter) };
+        if let Some(waiter) = waiter {
+            waiter.wake();
         }
     }
 
@@ -286,7 +306,7 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
         }
     }
 
-    /// Whether the producer has published a result, including one already taken.
+    /// Whether the producer has closed or published a result, even if taken.
     ///
     /// Consumption transfers the result but does not undo its completion.
     #[must_use]
@@ -316,7 +336,8 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
     /// publishes `WAITING` before dropping a replaced waiter. A failed claim
     /// retries with the same uninstalled clone, and unwinding from cloning or
     /// replacement destruction leaves the published state consistent. The
-    /// caller must re-check [`try_take_ready`](ResultCell::try_take_ready) after this
+    /// caller must also check [`is_closed`](Self::is_closed) if closure is possible,
+    /// and must re-check [`try_take_ready`](ResultCell::try_take_ready) after this
     /// returns: a `complete` that raced in before the registration does not wake,
     /// because it saw no waiter. See the
     /// [module docs](self#cell-access-invariants).
@@ -508,8 +529,8 @@ unsafe fn remove_waiter<W: Waiter, S: StateWord>(
                 continue;
             }
             // PENDING holds no waiter. WRITING after WAITING means the producer
-            // owns the waiter and will wake it; READY/TAKEN mean it already
-            // did, or none was parked.
+            // owns the waiter. Terminal states never retain a waiter, even
+            // if the producer has yet to invoke the wake.
             _ => return None,
         }
         if state
@@ -535,17 +556,16 @@ unsafe fn remove_waiter<W: Waiter, S: StateWord>(
     }
 }
 
-/// Wake the waiter the producer claimed with `WAITING -> WRITING`.
+/// Take the waiter the producer claimed with `WAITING -> WRITING`.
 ///
 /// # Safety
 ///
-/// The caller won `WAITING -> WRITING` on this cell's state word.
-unsafe fn wake_claimed_waiter<W: Waiter>(slot: &UnsafeCell<Option<W>>) {
+/// The caller won `WAITING -> WRITING` on this cell's state word and has not
+/// yet published `RESULT_READY` or `RESULT_CLOSED`.
+unsafe fn take_claimed_waiter<W: Waiter>(slot: &UnsafeCell<Option<W>>) -> W {
     // SAFETY: forwarded from this function's contract: the claim acquired the
     // registration's release of the waiter and excludes the consumer.
-    let waiter = unsafe { (*slot.get()).take() }
-        .expect("invariant: WAITING state owns an initialized waiter");
-    waiter.wake();
+    unsafe { (*slot.get()).take() }.expect("invariant: WAITING state owns an initialized waiter")
 }
 
 /// Claim the producer side of the hand-off.

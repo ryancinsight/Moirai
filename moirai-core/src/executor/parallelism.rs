@@ -40,6 +40,6 @@ fn detect_logical_parallelism() -> usize {
     }
     #[cfg(not(feature = "std"))]
     {
-        4 // Reasonable default for no_std
+        1 // Honest fallback when no topology or std API is available
     }
 }

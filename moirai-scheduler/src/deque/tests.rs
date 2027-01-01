@@ -354,26 +354,21 @@ fn test_chase_lev_deque_index_wrapping() {
     assert_eq!(deque.pop(), Some(30));
     assert_eq!(deque.len(), 2);
 
-    // Now, push more elements to force a resize.
-    // The capacity is 4. Currently we have 2 elements.
-    // Push 4 more elements.
-    deque.push(40);
-    deque.push(50);
-    deque.push(60);
-    deque.push(70);
-
-    // The deque should resize successfully and retain all 6 elements.
-    assert_eq!(deque.len(), 6);
-
-    // Steal elements from the top (should be 10, then 20)
+    // Two live values remain. The ring reserves one spare slot, so
+    // reaching the actual normalized capacity must double the ring with
+    // the live interval straddling isize::MAX and isize::MIN.
+    let initial = deque.capacity();
+    for i in 2..initial {
+        deque.push((i + 2) * 10);
+    }
+    assert_eq!(deque.capacity(), 2 * initial);
+    assert_eq!(deque.len(), initial);
     assert_eq!(stealer.steal(), StealResult::Success(10));
     assert_eq!(stealer.steal(), StealResult::Success(20));
 
-    // Pop elements from the bottom (should be 70, then 60, then 50, then 40)
-    assert_eq!(deque.pop(), Some(70));
-    assert_eq!(deque.pop(), Some(60));
-    assert_eq!(deque.pop(), Some(50));
-    assert_eq!(deque.pop(), Some(40));
+    for i in (2..initial).rev() {
+        assert_eq!(deque.pop(), Some((i + 2) * 10));
+    }
 
     assert_eq!(deque.pop(), None);
     assert_eq!(stealer.steal(), StealResult::Empty);

@@ -133,3 +133,134 @@ fn mixed_single_and_batch_handoff_conserves_jobs() {
         assert!(injector.jobs.lock().unwrap().is_empty());
     });
 }
+
+/// Models `WorkerQueueOwner::pop_local` + `local_active_planes` against a
+/// concurrent thief using the production `ChaseLevDeque` (loom-instrumented).
+///
+/// Mirrors the exact `clear_active_plane` guard in `worker.rs`: when `pop()`
+/// returns `None`, the owner clears its active-plane bit only when
+/// `deque.is_empty()` is true. Every published job must be claimed exactly
+/// once and never stranded behind a cleared active-plane mask.
+#[test]
+fn active_plane_mask_and_chase_lev_pop_never_strand_jobs() {
+    use moirai_scheduler::{ChaseLevDeque, DequeCapacity, StealResult};
+
+    loom::model(|| {
+        const PLANE_BIT: u8 = 1u8 << 1;
+        let mut deque = ChaseLevDeque::<usize>::new(DequeCapacity::minimum());
+        let stealer = deque.stealer();
+        let shared_active = Arc::new(AtomicU8::new(0));
+        let marks: Arc<[AtomicU8; 2]> = Arc::new([AtomicU8::new(0), AtomicU8::new(0)]);
+
+        // Owner seeds 2 jobs and publishes the active-plane bit (`Release`).
+        deque.push(0);
+        let mut local_active = PLANE_BIT;
+        shared_active.store(local_active, Ordering::Release);
+        deque.push(1);
+
+        let thief_active = Arc::clone(&shared_active);
+        let thief_marks = Arc::clone(&marks);
+        let thief = thread::spawn(move || {
+            if (thief_active.load(Ordering::Acquire) & PLANE_BIT) != 0 {
+                if let StealResult::Success(id) = stealer.steal() {
+                    let prev = thief_marks[id].fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(prev, 0, "job {id} stolen twice");
+                }
+            }
+        });
+
+        // Owner drains using the exact `active_planes` + `is_empty()` guard.
+        for _ in 0..3 {
+            if (local_active & PLANE_BIT) != 0 {
+                if let Some(id) = deque.pop() {
+                    let prev = marks[id].fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(prev, 0, "job {id} popped twice");
+                } else if deque.is_empty() {
+                    local_active &= !PLANE_BIT;
+                    shared_active.store(local_active, Ordering::Release);
+                }
+            }
+        }
+
+        thief.join().unwrap();
+
+        // Quiescent sweep via `local_active` alone: if a job remained while the
+        // owner erroneously cleared its bit, this loop cannot see it and the
+        // conservation assertion below fails.
+        while (local_active & PLANE_BIT) != 0 {
+            if let Some(id) = deque.pop() {
+                let prev = marks[id].fetch_add(1, Ordering::Relaxed);
+                assert_eq!(prev, 0, "job {id} popped twice in quiescent sweep");
+            } else if deque.is_empty() {
+                local_active &= !PLANE_BIT;
+                shared_active.store(local_active, Ordering::Release);
+            }
+        }
+
+        for (id, mark) in marks.iter().enumerate() {
+            assert_eq!(
+                mark.load(Ordering::Relaxed),
+                1,
+                "job {id} was stranded or duplicated"
+            );
+        }
+        assert_eq!(shared_active.load(Ordering::Acquire), 0);
+    });
+}
+
+/// Models `WorkerQueueOwner::steal_batch`'s credit-before-publish ordering on
+/// `self.shared.len` + `self.shared.local_active_planes`.
+///
+/// The thief credits `len` BEFORE pushing stolen jobs and setting
+/// `local_active_planes`, so a second thief stealing from the first thief's
+/// newly active plane can never underflow `len` past zero.
+#[test]
+fn steal_batch_credit_before_publish_never_underflows_len() {
+    use moirai_scheduler::{ChaseLevDeque, DequeCapacity, StealResult};
+
+    loom::model(|| {
+        const PLANE_BIT: u8 = 1u8 << 1;
+        let mut owner_deque = ChaseLevDeque::<usize>::new(DequeCapacity::minimum());
+        let stealer = owner_deque.stealer();
+        // Start with len = 1 (representing one pre-existing injector job).
+        let len = Arc::new(AtomicUsize::new(1));
+        let active_planes = Arc::new(AtomicU8::new(0));
+
+        let thief_len = Arc::clone(&len);
+        let thief_active = Arc::clone(&active_planes);
+        let thief = thread::spawn(move || {
+            let observed = thief_len.load(Ordering::Relaxed);
+            assert!(
+                observed <= 3,
+                "len underflowed or exceeded bound before steal: {observed}"
+            );
+            if observed == 0 {
+                return 0usize;
+            }
+            if (thief_active.load(Ordering::Acquire) & PLANE_BIT) != 0 {
+                if let StealResult::Success(_id) = stealer.steal() {
+                    let prev = thief_len.fetch_sub(1, Ordering::Relaxed);
+                    assert!(prev >= 1, "steal_one underflowed len from {prev}");
+                    return 1;
+                }
+            }
+            0
+        });
+
+        // Credit BEFORE publishing to deque + active_planes.
+        len.fetch_add(2, Ordering::Relaxed);
+        owner_deque.push(10);
+        active_planes.store(PLANE_BIT, Ordering::Release);
+        owner_deque.push(11);
+
+        let stolen = thief.join().unwrap();
+        let mut popped = 0;
+        while owner_deque.pop().is_some() {
+            let prev = len.fetch_sub(1, Ordering::Relaxed);
+            assert!(prev >= 1, "owner pop underflowed len from {prev}");
+            popped += 1;
+        }
+        assert_eq!(stolen + popped, 2);
+        assert_eq!(len.load(Ordering::Relaxed), 1);
+    });
+}

@@ -8,10 +8,9 @@ use moirai_core::{
 };
 
 use super::super::super::{class::WorkClass, job::ScheduledJob};
-use super::super::types::{BoundedContendedWake, ThreadScheduler, get_current_worker_id};
+use super::super::types::{ThreadScheduler, get_current_worker_id};
 use super::super::worker::{
-    JOIN_FAST_SPIN_ATTEMPTS, is_quiescent, lock_mutex, notify_quiescent, wake_contended_workers,
-    wake_worker,
+    JOIN_FAST_SPIN_ATTEMPTS, is_quiescent, lock_mutex, notify_quiescent, wake_worker,
 };
 
 melinoe::thread_cached! {
@@ -100,11 +99,16 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             return self.admit_blocking(priority, job);
         }
 
+        if let Some(hint) = locality_hint {
+            let worker_index = hint % self.inner.workers.len();
+            return self.admit_to_worker(priority, worker_index, job);
+        }
+
         let pending_before_submit = self.inner.pending_tasks.load(Ordering::Acquire);
         let active_before_submit = self.inner.active_workers.load(Ordering::Acquire);
         let worker_index = self.select_worker_for_state::<C>(
             priority,
-            locality_hint,
+            None,
             pending_before_submit,
             active_before_submit,
         );
@@ -165,7 +169,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         // unrelated submission. The increment must stay BEFORE the push so the
         // `execute_job` decrement (worker.rs) can never underflow from 0.
         // (On x86 `lock xadd` is already full-barrier, so this is free.)
-        let previous_pending = self.inner.pending_tasks.fetch_add(1, Ordering::SeqCst);
+        let _ = self.inner.pending_tasks.fetch_add(1, Ordering::SeqCst);
         // Pair with the no-work worker's SeqCst shutdown/pending observation.
         // Either admission sees shutdown and rolls back, or a draining worker
         // sees this pending publication and remains available to execute it.
@@ -205,28 +209,14 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         // Try to wake up an idle worker via the lock-free wake lottery. The
         // bitset spans every worker (not just the first 64), so high-index
         // workers on large pools are reachable directly rather than stranded.
-        let mut woken = false;
+        //
+        // When no worker is parked in `idle_workers`, every worker is either
+        // already running/spinning or has not yet called `idle_workers.set(id)`
+        // (after which its SeqCst `pending_tasks` load must observe our SeqCst
+        // increment above), so issuing an extra `unpark()` here only causes
+        // contention storms on busy pools.
         if let Some(worker_to_wake) = self.inner.idle_workers.claim_one(self.inner.workers.len()) {
             wake_worker(&self.inner.workers[worker_to_wake]);
-            woken = true;
-        }
-
-        if !woken {
-            if previous_pending == 0 {
-                wake_worker(&self.inner.workers[worker_index]);
-            } else {
-                let worker_count = self.inner.workers.len();
-                if previous_pending < worker_count {
-                    let _ = wake_contended_workers::<BoundedContendedWake>(
-                        &*self.inner,
-                        worker_index,
-                        previous_pending,
-                    );
-                } else {
-                    let wake_index = worker_index.wrapping_add(previous_pending) % worker_count;
-                    wake_worker(&self.inner.workers[wake_index]);
-                }
-            }
         }
         Ok(())
     }
@@ -303,12 +293,13 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
 
     /// Capture scheduler metrics.
     pub fn metrics(&self) -> super::super::types::ScheduleMetrics {
+        let (completed_tasks, failed_tasks) = self.inner.completion_totals(Ordering::Acquire);
         super::super::types::ScheduleMetrics {
             worker_count: self.worker_count(),
             pending_tasks: self.pending_tasks(),
             active_workers: self.active_workers(),
-            completed_tasks: self.inner.completed_tasks.load(Ordering::Acquire),
-            failed_tasks: self.inner.failed_tasks.load(Ordering::Acquire),
+            completed_tasks,
+            failed_tasks,
         }
     }
 

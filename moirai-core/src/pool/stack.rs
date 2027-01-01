@@ -11,7 +11,9 @@
 //! (generation counter packed beside the index) is analogous but the list
 //! discipline differs materially.
 
+mod storage;
 use crate::platform::*;
+use storage::Nodes;
 
 /// Sentinel index terminating a freelist chain.
 const SENTINEL: u32 = u32::MAX;
@@ -59,7 +61,8 @@ unsafe impl<T: Send> Sync for StackNode<T> {}
 ///
 /// # Safety
 /// This implementation uses a pre-allocated array of slots with a generation counter
-/// packed in an `AtomicU64` to prevent ABA problems and use-after-free without blocking.
+/// packed in an `AtomicU64`. The tag distinguishes head changes until its
+/// 32-bit generation wraps. The outstanding wraparound proof is tracked in #1053.
 ///
 /// # Capacity
 /// The slot array is fixed at construction; [`Self::push`] returns the item back
@@ -71,7 +74,7 @@ unsafe impl<T: Send> Sync for StackNode<T> {}
 /// - Pop: O(1) amortized, < 30ns
 /// - Thread-safe: All operations are lock-free
 pub struct LockFreeStack<T> {
-    nodes: Box<[StackNode<T>]>,
+    nodes: Nodes<T>,
     occupied_head: CacheAligned<AtomicU64>,
     free_head: CacheAligned<AtomicU64>,
     len: CacheAligned<AtomicUsize>,
@@ -121,26 +124,8 @@ impl<T> LockFreeStack<T> {
     /// Panics if `capacity >= u32::MAX` (the sentinel index must stay unused).
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
-        assert!(
-            capacity < SENTINEL as usize,
-            "LockFreeStack capacity must be < u32::MAX"
-        );
-        let mut nodes = Vec::with_capacity(capacity);
-        for i in 0..capacity {
-            nodes.push(StackNode {
-                data: UnsafeCell::new(MaybeUninit::uninit()),
-                next: AtomicU32::new(
-                    u32::try_from(i).expect("invariant: i < capacity < u32::MAX (asserted above)")
-                        + 1,
-                ),
-            });
-        }
-        if capacity > 0 {
-            nodes[capacity - 1].next.store(SENTINEL, Ordering::Relaxed);
-        }
-
         Self {
-            nodes: nodes.into_boxed_slice(),
+            nodes: Nodes::new(capacity),
             occupied_head: CacheAligned::new(AtomicU64::new(
                 PackedState {
                     index: SENTINEL,
@@ -161,35 +146,37 @@ impl<T> LockFreeStack<T> {
 
     #[inline]
     fn push_list(&self, head: &AtomicU64, index: u32) {
-        let mut current_val = head.load(Ordering::Relaxed);
         loop {
+            let current_val = head.load(Ordering::Acquire);
             let state = PackedState::from_u64(current_val);
 
             self.nodes[index as usize]
                 .next
-                .store(state.index, Ordering::Relaxed);
+                .store(state.index, Ordering::Release);
 
             let new_state = PackedState {
                 index,
                 generation: state.generation.wrapping_add(1),
             };
 
-            match head.compare_exchange_weak(
-                current_val,
-                new_state.to_u64(),
-                Ordering::Release,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(actual) => current_val = actual,
+            if head
+                .compare_exchange_weak(
+                    current_val,
+                    new_state.to_u64(),
+                    Ordering::Release,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                break;
             }
         }
     }
 
     #[inline]
     fn pop_list(&self, head: &AtomicU64) -> Option<u32> {
-        let mut current_val = head.load(Ordering::Acquire);
         loop {
+            let current_val = head.load(Ordering::Acquire);
             let state = PackedState::from_u64(current_val);
             if state.index == SENTINEL {
                 return None;
@@ -197,7 +184,7 @@ impl<T> LockFreeStack<T> {
 
             let next = self.nodes[state.index as usize]
                 .next
-                .load(Ordering::Relaxed);
+                .load(Ordering::Acquire);
 
             let new_state = PackedState {
                 index: next,
@@ -206,15 +193,17 @@ impl<T> LockFreeStack<T> {
 
             // Acquire on success pairs with Release pushes (closing any
             // ABA-wrap ordering edge; logical ABA relies on generation width).
-            // Acquire on failure refreshes visibility before reloading `next`.
-            match head.compare_exchange_weak(
-                current_val,
-                new_state.to_u64(),
-                Ordering::Acquire,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Some(state.index),
-                Err(actual) => current_val = actual,
+            // The initial Acquire load is still needed before reading `next`.
+            if head
+                .compare_exchange_weak(
+                    current_val,
+                    new_state.to_u64(),
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                return Some(state.index);
             }
         }
     }
@@ -245,7 +234,7 @@ impl<T> LockFreeStack<T> {
     /// Pop an item from the stack.
     pub fn pop(&self) -> Option<T> {
         if let Some(index) = self.pop_list(&self.occupied_head.0) {
-            self.len.0.fetch_sub(1, Ordering::Relaxed);
+            self.len.0.fetch_sub(1, Ordering::Release);
             // SAFETY: `index` was exclusively acquired from the occupied list;
             // the slot was initialized by the `push` that published it there.
             let item = unsafe { (*self.nodes[index as usize].data.get()).assume_init_read() };
@@ -258,7 +247,7 @@ impl<T> LockFreeStack<T> {
 
     /// Get the current length of the stack.
     pub fn len(&self) -> usize {
-        self.len.0.load(Ordering::Relaxed)
+        self.len.0.load(Ordering::Acquire)
     }
 
     /// Check if the stack is empty.

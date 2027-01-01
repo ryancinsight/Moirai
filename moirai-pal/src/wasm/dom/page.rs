@@ -36,7 +36,14 @@ impl WebLocation {
     /// First URLSearchParams value with browser decoding rules.
     /// # Errors
     /// Rejects a value exceeding the caller's byte bound.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `WebLocation::parameter_within` with `moirai_core::bytes::ByteSize`"
+    )]
     pub fn parameter(&self, name: &str, max_bytes: usize) -> io::Result<Option<String>> {
+        self.parameter_bytes(name, max_bytes)
+    }
+    fn parameter_bytes(&self, name: &str, max_bytes: usize) -> io::Result<Option<String>> {
         let value = self.url.search_params().get(name);
         if value.as_ref().is_some_and(|value| value.len() > max_bytes) {
             return Err(io::Error::new(
@@ -46,7 +53,8 @@ impl WebLocation {
         }
         Ok(value)
     }
-    /// First URLSearchParams value, bounded by a typed size.
+    /// First URLSearchParams value with browser decoding rules, bounded by a
+    /// typed size.
     /// # Errors
     /// Rejects a value exceeding `max_size`, and a `max_size` that is not a
     /// whole number of bytes or does not fit in `usize`.
@@ -55,7 +63,7 @@ impl WebLocation {
         name: &str,
         max_size: moirai_core::bytes::ByteSize,
     ) -> io::Result<Option<String>> {
-        self.parameter(name, moirai_core::bytes::byte_count(max_size)?)
+        self.parameter_bytes(name, moirai_core::bytes::byte_count(max_size)?)
     }
     /// Resolves a destination without navigating.
     /// # Errors

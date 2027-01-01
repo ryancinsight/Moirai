@@ -26,18 +26,32 @@ pub struct ServerConfig {
     /// Maximum number of concurrent accepted connections.
     pub max_connections: usize,
     /// Maximum bytes read while parsing one request head.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ServerConfig::max_header_size`/`ServerConfig::with_max_header_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub max_header_bytes: usize,
     /// Maximum request and response header count.
     pub max_header_count: usize,
     /// Maximum request body size.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ServerConfig::max_body_size`/`ServerConfig::with_max_body_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub max_body_bytes: usize,
     /// Maximum logical response size, including the response body.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ServerConfig::max_response_size`/`ServerConfig::with_max_response_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub max_response_bytes: usize,
     /// Deadline for one complete request read or response write.
     pub request_timeout: Duration,
 }
 
 impl Default for ServerConfig {
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     fn default() -> Self {
         Self {
             max_connections: DEFAULT_MAX_CONNECTIONS,
@@ -57,7 +71,80 @@ impl ServerConfig {
     /// Returns [`io::ErrorKind::InvalidInput`] when a resource limit is zero,
     /// the header count cannot carry the transport framing fields or exceeds
     /// the parser's fixed storage, or the deadline is zero.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ServerConfig::new_sized` with `moirai_core::bytes::ByteSize`"
+    )]
     pub fn new(
+        max_connections: usize,
+        max_header_bytes: usize,
+        max_header_count: usize,
+        max_body_bytes: usize,
+        max_response_bytes: usize,
+        request_timeout: Duration,
+    ) -> io::Result<Self> {
+        Self::from_bytes(
+            max_connections,
+            max_header_bytes,
+            max_header_count,
+            max_body_bytes,
+            max_response_bytes,
+            request_timeout,
+        )
+    }
+
+    /// Construct and validate a server configuration with typed size limits.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_http::ServerConfig;
+    /// use std::time::Duration;
+    ///
+    /// let config = ServerConfig::new_sized(
+    ///     8,
+    ///     byte_size(4096),
+    ///     16,
+    ///     byte_size(64 * 1024),
+    ///     byte_size(256 * 1024),
+    ///     Duration::from_secs(2),
+    /// )?;
+    /// assert_eq!(config.max_connections(), 8);
+    /// assert_eq!(config.max_header_size(), Ok(byte_size(4096)));
+    /// assert_eq!(config.max_body_size(), Ok(byte_size(64 * 1024)));
+    /// assert_eq!(config.max_response_size(), Ok(byte_size(256 * 1024)));
+    /// assert!(
+    ///     ServerConfig::new_sized(8, byte_size(0), 16, byte_size(1), byte_size(1), Duration::from_secs(2))
+    ///         .is_err()
+    /// );
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`io::ErrorKind::InvalidInput`] when a size is not a whole
+    /// number of bytes or does not fit in `usize`, a resource limit is zero,
+    /// the header count cannot carry the transport framing fields or exceeds
+    /// the parser's fixed storage, or the deadline is zero.
+    pub fn new_sized(
+        max_connections: usize,
+        max_header_size: ByteSize,
+        max_header_count: usize,
+        max_body_size: ByteSize,
+        max_response_size: ByteSize,
+        request_timeout: Duration,
+    ) -> io::Result<Self> {
+        Self::from_bytes(
+            max_connections,
+            byte_count(max_header_size)?,
+            max_header_count,
+            byte_count(max_body_size)?,
+            byte_count(max_response_size)?,
+            request_timeout,
+        )
+    }
+
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
+    fn from_bytes(
         max_connections: usize,
         max_header_bytes: usize,
         max_header_count: usize,
@@ -82,6 +169,8 @@ impl ServerConfig {
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the raw limit is above
     /// [`moirai_core::bytes::MAX_BYTES`], such as a `usize::MAX` "no limit".
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     pub fn max_header_size(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size_usize(self.max_header_bytes)
     }
@@ -91,6 +180,8 @@ impl ServerConfig {
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the raw limit is above
     /// [`moirai_core::bytes::MAX_BYTES`], such as a `usize::MAX` "no limit".
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     pub fn max_body_size(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size_usize(self.max_body_bytes)
     }
@@ -100,6 +191,8 @@ impl ServerConfig {
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the raw limit is above
     /// [`moirai_core::bytes::MAX_BYTES`], such as a `usize::MAX` "no limit".
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     pub fn max_response_size(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size_usize(self.max_response_bytes)
     }
@@ -109,6 +202,8 @@ impl ServerConfig {
     /// # Errors
     /// Returns [`ByteSizeError`] when `size` is not a whole number of bytes or
     /// does not fit in `usize`.
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     pub fn with_max_header_size(mut self, size: ByteSize) -> Result<Self, ByteSizeError> {
         self.max_header_bytes = byte_count(size)?;
         Ok(self)
@@ -119,6 +214,8 @@ impl ServerConfig {
     /// # Errors
     /// Returns [`ByteSizeError`] when `size` is not a whole number of bytes or
     /// does not fit in `usize`.
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     pub fn with_max_body_size(mut self, size: ByteSize) -> Result<Self, ByteSizeError> {
         self.max_body_bytes = byte_count(size)?;
         Ok(self)
@@ -129,6 +226,8 @@ impl ServerConfig {
     /// # Errors
     /// Returns [`ByteSizeError`] when `size` is not a whole number of bytes or
     /// does not fit in `usize`.
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     pub fn with_max_response_size(mut self, size: ByteSize) -> Result<Self, ByteSizeError> {
         self.max_response_bytes = byte_count(size)?;
         Ok(self)
@@ -195,11 +294,31 @@ impl ServerConfig {
         self.request_timeout
     }
 
+    /// Maximum request-head bytes, for the parser's hot path.
+    #[allow(deprecated)] // Reads the deprecated raw storage without converting.
+    pub(crate) const fn header_bytes(&self) -> usize {
+        self.max_header_bytes
+    }
+
+    /// Maximum request-body bytes, for the parser's hot path.
+    #[allow(deprecated)] // Reads the deprecated raw storage without converting.
+    pub(crate) const fn body_bytes(&self) -> usize {
+        self.max_body_bytes
+    }
+
+    /// Maximum logical response bytes, for the encoder's hot path.
+    #[allow(deprecated)] // Reads the deprecated raw storage without converting.
+    pub(crate) const fn response_bytes(&self) -> usize {
+        self.max_response_bytes
+    }
+
     /// Validate this configuration before allocating or binding sockets.
     ///
     /// # Errors
     /// Returns [`io::ErrorKind::InvalidInput`] for a zero bound, unsupported
     /// header count, or zero deadline.
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     pub fn validate(&self) -> io::Result<()> {
         if self.max_connections == 0
             || self.max_header_bytes == 0
@@ -237,7 +356,7 @@ mod tests {
         assert_eq!(config.max_header_size(), Ok(byte_size(8 * 1024)));
         assert_eq!(config.max_body_size(), Ok(byte_size(2 * 1024 * 1024)));
         assert_eq!(config.max_response_size(), Ok(byte_size(3 * 1024 * 1024)));
-        let unbounded = ServerConfig::new(
+        let unbounded = ServerConfig::from_bytes(
             1,
             usize::MAX,
             4,
@@ -267,19 +386,32 @@ mod tests {
 
     #[test]
     fn configuration_rejects_unbounded_values() {
-        assert!(ServerConfig::new(0, 1024, 4, 1024, 1024, Duration::from_secs(1)).is_err());
-        assert!(ServerConfig::new(1, 1024, 1, 1024, 1024, Duration::from_secs(1)).is_err());
-        assert!(
-            ServerConfig::new(
-                1,
-                1024,
-                MAX_HEADER_SLOTS + 1,
-                1024,
-                1024,
-                Duration::from_secs(1)
-            )
-            .is_err()
+        use moirai_core::bytes::byte_size;
+
+        let kib = byte_size(1024);
+        let second = Duration::from_secs(1);
+        assert!(ServerConfig::new_sized(1, kib, 4, kib, kib, second).is_ok());
+        assert!(ServerConfig::new_sized(0, kib, 4, kib, kib, second).is_err());
+        assert!(ServerConfig::new_sized(1, byte_size(0), 4, kib, kib, second).is_err());
+        assert!(ServerConfig::new_sized(1, kib, 1, kib, kib, second).is_err());
+        assert!(ServerConfig::new_sized(1, kib, MAX_HEADER_SLOTS + 1, kib, kib, second).is_err());
+        assert!(ServerConfig::new_sized(1, kib, 4, kib, kib, Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn sized_constructor_rejects_partial_bytes() {
+        use moirai_core::bytes::{Byte, ByteSize, byte_size};
+
+        // One and a half bytes.
+        let partial = ByteSize::from_base(
+            ByteSize::try_from_unit::<Byte>(1)
+                .expect("one byte")
+                .into_base()
+                + 4,
         );
-        assert!(ServerConfig::new(1, 1024, 4, 1024, 1024, Duration::ZERO).is_err());
+        let kib = byte_size(1024);
+        let error = ServerConfig::new_sized(1, kib, 4, partial, kib, Duration::from_secs(1))
+            .expect_err("partial byte");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 }

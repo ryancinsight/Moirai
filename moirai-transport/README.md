@@ -22,7 +22,7 @@ boundaries, so the same addressing works for local and remote communication.
 
 ```toml
 [dependencies]
-moirai-transport = "0.14"
+moirai-transport = "0.15"
 ```
 
 ```rust

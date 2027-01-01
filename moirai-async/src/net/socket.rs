@@ -42,9 +42,7 @@ impl UdpSocket {
         self.stats
             .packets_sent
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.stats
-            .bytes_sent
-            .fetch_add(bytes_sent as u64, std::sync::atomic::Ordering::Relaxed);
+        self.stats.add_sent_bytes(bytes_sent as u64);
         Ok(bytes_sent)
     }
 
@@ -54,9 +52,7 @@ impl UdpSocket {
         self.stats
             .packets_received
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.stats
-            .bytes_received
-            .fetch_add(bytes_received as u64, std::sync::atomic::Ordering::Relaxed);
+        self.stats.add_received_bytes(bytes_received as u64);
         Ok((bytes_received, addr))
     }
 

@@ -210,7 +210,7 @@ fn async_file_facade_is_value_semantic_and_benchmarked_against_tokio() {
         "test_file_copy_and_directory_values",
         "test_recursive_directory_values",
         "assert_eq!(contents, \"alpha-beta\")",
-        "assert_eq!(file.stats().bytes_read, 5)",
+        "assert_eq!(file.stats().data_read(), Ok(byte_size(5)))",
         "assert_eq!(copied, 10)",
         "assert_eq!(dest_bytes, b\"0123456789\")",
     ] {
@@ -387,7 +387,7 @@ fn async_network_facade_has_loopback_value_tests_and_audited_boundary() {
         "assert_eq!(buf, READINESS_PAYLOAD)",
         "assert_eq!(cancelled_buf, [0_u8; READINESS_PAYLOAD.len()])",
         "assert_eq!(&buf[..received], b\"datagram\")",
-        "assert_eq!(stats.bytes_received, 4)",
+        "assert_eq!(stats.data_received(), Ok(byte_size(4)))",
         "assert_eq!(recv_stats.packets_received, 1)",
     ] {
         assert!(

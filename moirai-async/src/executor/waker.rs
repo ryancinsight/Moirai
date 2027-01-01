@@ -42,14 +42,11 @@ pub(super) unsafe fn wake_by_raw(ptr: NonNull<TaskHeader>) {
     // `Acquire` load observing `STATE_QUEUED`.
     let prev = header.state.fetch_or(STATE_QUEUED, Ordering::AcqRel);
     if (prev & (STATE_COMPLETED | STATE_QUEUED | STATE_RUNNING)) == 0
-        && let Some(run_queue) = header.run_queue.upgrade()
+        && let Some(shared) = header.shared.upgrade()
     {
         // SAFETY: `ptr` is live while this wake executes.
         let task_ref = unsafe { TaskRef::clone_from_raw(ptr) };
-        run_queue.enqueue(task_ref);
-        if let Some(reactor) = header.reactor.upgrade() {
-            let _ = reactor.wake();
-        }
+        shared.enqueue(task_ref);
     }
 }
 
@@ -67,22 +64,16 @@ unsafe fn wake_owned_raw(ptr: NonNull<TaskHeader>) {
         let header = unsafe { &*ptr.as_ptr() };
         let prev = header.state.fetch_or(STATE_QUEUED, Ordering::AcqRel);
         if (prev & (STATE_COMPLETED | STATE_QUEUED | STATE_RUNNING)) == 0 {
-            header
-                .run_queue
-                .upgrade()
-                .map(|run_queue| (run_queue, header.reactor.upgrade()))
+            header.shared.upgrade()
         } else {
             None
         }
     };
 
-    if let Some((run_queue, reactor)) = enqueue_target {
+    if let Some(shared) = enqueue_target {
         // SAFETY: transferring caller's live `(task_refs, total_refs)` pair
         // directly into `run_queue` with zero refcount updates.
-        run_queue.enqueue(unsafe { TaskRef::from_raw(ptr) });
-        if let Some(reactor) = reactor {
-            let _ = reactor.wake();
-        }
+        shared.enqueue(unsafe { TaskRef::from_raw(ptr) });
     } else {
         // SAFETY: task was already queued/running/completed or executor dropped;
         // release the caller's reference.

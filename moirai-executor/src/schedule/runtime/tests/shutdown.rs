@@ -323,3 +323,33 @@ fn scheduler_join_waits_for_work_submitted_while_active() {
     assert_eq!(metrics.active_workers, 0);
     assert_eq!(metrics.completed_tasks, 2);
 }
+
+#[test]
+fn spin_for_work_waits_for_zero_pending_during_shutdown_drain() {
+    let scheduler = ThreadScheduler::<256>::new(2, "spin-shutdown-drain").unwrap();
+    // Simulate graceful shutdown while another worker is still draining a task
+    // (`shutdown == true`, `pending_tasks == 1`, all queues empty).
+    scheduler.inner.pending_tasks.store(1, Ordering::SeqCst);
+    scheduler.inner.shutdown.store(true, Ordering::SeqCst);
+
+    let early_exit_while_draining =
+        super::super::worker::spin_for_work_for_test::<256, 8>(&scheduler.inner, 0);
+
+    // Restore `pending_tasks` and `shutdown` before calling `scheduler.shutdown()`
+    // so `close_admission` sees the false -> true transition and unparks workers.
+    scheduler.inner.pending_tasks.store(0, Ordering::SeqCst);
+    let early_exit_when_drained =
+        super::super::worker::spin_for_work_for_test::<256, 8>(&scheduler.inner, 0);
+
+    scheduler.inner.shutdown.store(false, Ordering::SeqCst);
+    scheduler.shutdown();
+
+    assert!(
+        !early_exit_while_draining,
+        "spin_for_work must not short-circuit on attempt 0 while pending_tasks > 0 during shutdown drain"
+    );
+    assert!(
+        early_exit_when_drained,
+        "spin_for_work must exit early once shutdown is set and pending_tasks == 0"
+    );
+}

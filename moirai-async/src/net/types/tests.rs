@@ -86,7 +86,6 @@ fn typed_byte_counters_round_trip_and_reject_out_of_range() {
         .get_active_connections()
         .remove(&id)
         .expect("tracked connection");
-    assert_eq!((info.bytes_received(), info.bytes_sent()), (7, 9));
     assert_eq!(info.data_received(), Ok(byte_size(7)));
     assert_eq!(info.data_sent(), Ok(byte_size(9)));
 
@@ -97,8 +96,8 @@ fn typed_byte_counters_round_trip_and_reject_out_of_range() {
         Err(ByteSizeError::NotWholeBytes)
     );
     assert_eq!(
-        pool.get_active_connections()[&id].bytes_received(),
-        7,
+        pool.get_active_connections()[&id].data_received(),
+        Ok(byte_size(7)),
         "a rejected record leaves the counters unchanged"
     );
     assert!(matches!(
@@ -109,6 +108,46 @@ fn typed_byte_counters_round_trip_and_reject_out_of_range() {
     assert_eq!(
         (stats.data_read(), stats.data_written()),
         (Ok(byte_size(3)), Ok(byte_size(4)))
+    );
+
+    // The typed constructors and writers reject a partial byte the same way.
+    let now = std::time::Instant::now();
+    assert!(matches!(
+        super::ConnectionInfo::from_data(peer, now, partial, byte_size(1), now),
+        Err(ByteSizeError::NotWholeBytes)
+    ));
+    assert!(matches!(
+        TcpServerStats::from_data(1, 1, byte_size(1), partial),
+        Err(ByteSizeError::NotWholeBytes)
+    ));
+    assert!(matches!(
+        UdpSocketStats::from_data(1, 1, partial, byte_size(1)),
+        Err(ByteSizeError::NotWholeBytes)
+    ));
+    let live = ServerStats::default();
+    live.record_received(byte_size(5)).expect("whole bytes");
+    live.record_sent(byte_size(6)).expect("whole bytes");
+    assert_eq!(
+        live.record_received(partial),
+        Err(ByteSizeError::NotWholeBytes)
+    );
+    assert_eq!(live.record_sent(partial), Err(ByteSizeError::NotWholeBytes));
+    assert_eq!(
+        (live.data_received(), live.data_sent()),
+        (Ok(byte_size(5)), Ok(byte_size(6))),
+        "a rejected record leaves the counters unchanged"
+    );
+    let live = UdpStats::default();
+    live.record_received(byte_size(2)).expect("whole bytes");
+    live.record_sent(byte_size(3)).expect("whole bytes");
+    assert_eq!(
+        live.record_received(partial),
+        Err(ByteSizeError::NotWholeBytes)
+    );
+    assert_eq!(live.record_sent(partial), Err(ByteSizeError::NotWholeBytes));
+    assert_eq!(
+        (live.data_received(), live.data_sent()),
+        (Ok(byte_size(2)), Ok(byte_size(3)))
     );
 
     let over = MAX_BYTES + 1;
@@ -129,7 +168,7 @@ fn typed_byte_counters_round_trip_and_reject_out_of_range() {
     assert_eq!(snapshot.data_sent(), Err(ByteSizeError::TooLarge));
     assert_eq!(snapshot.data_received(), Ok(byte_size(0)));
 
-    let stats = ConnectionStats::new(over, over, 0, 0);
+    let stats = ConnectionStats::from_bytes(over, over, 0, 0);
     assert_eq!(stats.data_read(), Err(ByteSizeError::TooLarge));
     assert_eq!(stats.data_written(), Err(ByteSizeError::TooLarge));
 }

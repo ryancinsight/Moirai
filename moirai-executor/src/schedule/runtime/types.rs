@@ -100,21 +100,26 @@ pub struct ThreadScheduler<
     pub(super) inner: Arc<SchedulerInner<BLOCKING_QUEUE_CAPACITY>>,
 }
 
+#[cfg(feature = "scheduler-diagnostics")]
 pub(super) mod contended_wake {
     pub trait Sealed {}
 }
 
+#[cfg(feature = "scheduler-diagnostics")]
 pub(super) trait ContendedWakePolicy:
     contended_wake::Sealed + Send + Sync + 'static
 {
     const WAKE_LIMIT: usize;
 }
 
+#[cfg(feature = "scheduler-diagnostics")]
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct BoundedContendedWake;
 
+#[cfg(feature = "scheduler-diagnostics")]
 impl contended_wake::Sealed for BoundedContendedWake {}
 
+#[cfg(feature = "scheduler-diagnostics")]
 impl ContendedWakePolicy for BoundedContendedWake {
     const WAKE_LIMIT: usize = 2;
 }
@@ -350,6 +355,8 @@ pub(super) struct SchedulerInner<const BLOCKING_QUEUE_CAPACITY: usize> {
     pub(super) active_workers: CacheAligned<AtomicUsize>,
     pub(super) blocking_pending_tasks: CacheAligned<AtomicUsize>,
     pub(super) blocking_active_workers: CacheAligned<AtomicUsize>,
+    /// Fallback completion counters for non-worker/blocking executions that do
+    /// not map to a compute `worker_id`.
     pub(super) completed_tasks: CacheAligned<AtomicU64>,
     pub(super) failed_tasks: CacheAligned<AtomicU64>,
     pub(super) admission_caller_runs: CacheAligned<AtomicU64>,
@@ -531,6 +538,17 @@ impl Drop for IndexedRegionGuard {
     }
 }
 
+/// Per-worker completion counters packed into one cache-aligned sector.
+///
+/// Both counters are single-writer (updated only by their owning worker) and
+/// only read together during quiescent checks and metrics snapshots, so
+/// co-locating them saves one cache-line sector per worker and halves the
+/// cache lines touched by `completion_totals`.
+pub(super) struct WorkerCounters {
+    pub(super) completed: AtomicU64,
+    pub(super) failed: AtomicU64,
+}
+
 /// Worker states live in one fixed slice owned by the shared scheduler.
 /// Workers borrow their slots through the scheduler's Arc. No slot escapes
 /// its owner or moves once the threads start.
@@ -549,6 +567,10 @@ pub(super) struct WorkerState {
     /// Outcome of the worker's processor binding, published once by the worker
     /// under `WorkerPlacement::Pinned` and never set for an unbound worker.
     pub(super) placement: OnceLock<Result<(), PlacementFailure>>,
+    /// Per-worker completion counters, summed on quiescent checks and metrics
+    /// snapshots to eliminate the single shared cache line hammered by every
+    /// finishing job across all workers.
+    pub(super) counters: CacheAligned<WorkerCounters>,
 }
 
 impl WorkerState {
@@ -559,6 +581,23 @@ impl WorkerState {
             lifo_slot: LifoSlot::new(),
             thread: OnceLock::new(),
             placement: OnceLock::new(),
+            counters: CacheAligned::new(WorkerCounters {
+                completed: AtomicU64::new(0),
+                failed: AtomicU64::new(0),
+            }),
         }
+    }
+}
+
+impl<const BLOCKING_QUEUE_CAPACITY: usize> SchedulerInner<BLOCKING_QUEUE_CAPACITY> {
+    #[inline]
+    pub(super) fn completion_totals(&self, order: Ordering) -> (u64, u64) {
+        let mut completed = self.completed_tasks.load(order);
+        let mut failed = self.failed_tasks.load(order);
+        for worker in self.workers.iter() {
+            completed = completed.wrapping_add(worker.counters.completed.load(order));
+            failed = failed.wrapping_add(worker.counters.failed.load(order));
+        }
+        (completed, failed)
     }
 }

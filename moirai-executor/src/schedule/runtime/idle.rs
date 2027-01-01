@@ -23,59 +23,89 @@ const BITS_PER_WORD: usize = 64;
 
 /// A fixed-size set of parked-worker bits, one bit per worker id.
 pub(super) struct IdleBitset {
-    /// One cache-aligned word per 64 workers, preventing false sharing between
-    /// the wake-lottery scan and a worker flipping its own bit.
-    words: Box<[CacheAligned<AtomicU64>]>,
+    /// Inline first cache-aligned word covering workers `0..64`, avoiding heap
+    /// allocation and pointer indirection on systems with up to 64 workers.
+    first: CacheAligned<AtomicU64>,
+    /// Overflow words for workers `64..`, empty when `worker_count <= 64`.
+    overflow: Box<[CacheAligned<AtomicU64>]>,
 }
 
 impl IdleBitset {
     /// Allocate a bitset large enough to address `worker_count` workers
-    /// (always at least one word).
+    /// (always at least one word, stored inline for the first 64 workers).
     pub(super) fn new(worker_count: usize) -> Self {
-        let word_count = worker_count.div_ceil(BITS_PER_WORD).max(1);
-        let words = (0..word_count)
-            .map(|_| CacheAligned::new(AtomicU64::new(0)))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        Self { words }
+        let overflow_count = worker_count.div_ceil(BITS_PER_WORD).saturating_sub(1);
+        let overflow = if overflow_count == 0 {
+            Box::new([])
+        } else {
+            (0..overflow_count)
+                .map(|_| CacheAligned::new(AtomicU64::new(0)))
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        };
+        Self {
+            first: CacheAligned::new(AtomicU64::new(0)),
+            overflow,
+        }
+    }
+
+    #[inline]
+    fn word(&self, word_index: usize) -> &CacheAligned<AtomicU64> {
+        if word_index == 0 {
+            &self.first
+        } else {
+            &self.overflow[word_index - 1]
+        }
     }
 
     /// Mark `id` as parked. SeqCst: producer half of the wake handshake.
     #[inline]
     pub(super) fn set(&self, id: usize) {
         let (word, bit) = (id / BITS_PER_WORD, 1u64 << (id % BITS_PER_WORD));
-        self.words[word].fetch_or(bit, Ordering::SeqCst);
+        self.word(word).fetch_or(bit, Ordering::SeqCst);
     }
 
-    /// Mark `id` as no longer parked.
+    /// Mark `id` as no longer parked, returning `true` if the bit was still set
+    /// (i.e. no producer claimed it before the worker cleared it).
     #[inline]
-    pub(super) fn clear(&self, id: usize) {
+    pub(super) fn clear(&self, id: usize) -> bool {
         let (word, bit) = (id / BITS_PER_WORD, 1u64 << (id % BITS_PER_WORD));
-        self.words[word].fetch_and(!bit, Ordering::SeqCst);
+        (self.word(word).fetch_and(!bit, Ordering::SeqCst) & bit) != 0
+    }
+
+    #[inline]
+    fn claim_in_word(
+        word: &CacheAligned<AtomicU64>,
+        word_index: usize,
+        worker_count: usize,
+    ) -> Option<usize> {
+        let mut idle = word.load(Ordering::SeqCst);
+        while idle != 0 {
+            let bit_index = idle.trailing_zeros() as usize;
+            let id = word_index * BITS_PER_WORD + bit_index;
+            if id >= worker_count {
+                break;
+            }
+            let mask = 1u64 << bit_index;
+            match word.compare_exchange_weak(idle, idle & !mask, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return Some(id),
+                Err(actual) => idle = actual,
+            }
+        }
+        None
     }
 
     /// Atomically claim one parked worker, clearing its bit, and return its id.
     /// Returns `None` if no worker is currently parked. `worker_count` bounds
     /// the search so a partially-filled trailing word never yields a phantom id.
     pub(super) fn claim_one(&self, worker_count: usize) -> Option<usize> {
-        for (word_index, word) in self.words.iter().enumerate() {
-            let mut idle = word.load(Ordering::SeqCst);
-            while idle != 0 {
-                let bit_index = idle.trailing_zeros() as usize;
-                let id = word_index * BITS_PER_WORD + bit_index;
-                if id >= worker_count {
-                    break;
-                }
-                let mask = 1u64 << bit_index;
-                match word.compare_exchange_weak(
-                    idle,
-                    idle & !mask,
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                ) {
-                    Ok(_) => return Some(id),
-                    Err(actual) => idle = actual,
-                }
+        if let Some(id) = Self::claim_in_word(&self.first, 0, worker_count) {
+            return Some(id);
+        }
+        for (idx, word) in self.overflow.iter().enumerate() {
+            if let Some(id) = Self::claim_in_word(word, idx + 1, worker_count) {
+                return Some(id);
             }
         }
         None
@@ -127,12 +157,12 @@ mod tests {
 
     #[test]
     fn partial_trailing_word_yields_no_phantom_ids() {
-        // worker_count = 70 -> two words, but ids 70..128 must never surface.
+        // worker_count = 70 -> two words (inline + 1 overflow), but ids 70..128 must never surface.
         let set = IdleBitset::new(70);
         set.set(69);
         // Manually set an out-of-range bit in the trailing word and confirm the
         // bounded scan never returns it.
-        set.words[1].fetch_or(1u64 << 10, Ordering::SeqCst); // would be id 74
+        set.overflow[0].fetch_or(1u64 << 10, Ordering::SeqCst); // would be id 74
         assert_eq!(set.claim_one(70), Some(69));
         assert_eq!(set.claim_one(70), None);
     }
@@ -140,8 +170,21 @@ mod tests {
     #[test]
     fn single_worker_uses_one_word() {
         let set = IdleBitset::new(1);
-        assert_eq!(set.words.len(), 1);
+        assert!(set.overflow.is_empty());
         set.set(0);
         assert_eq!(set.claim_one(1), Some(0));
+    }
+
+    #[test]
+    fn sixty_four_workers_avoid_overflow_allocation() {
+        let inline_max = IdleBitset::new(64);
+        assert!(inline_max.overflow.is_empty());
+        inline_max.set(63);
+        assert_eq!(inline_max.claim_one(64), Some(63));
+
+        let with_overflow = IdleBitset::new(65);
+        assert_eq!(with_overflow.overflow.len(), 1);
+        with_overflow.set(64);
+        assert_eq!(with_overflow.claim_one(65), Some(64));
     }
 }

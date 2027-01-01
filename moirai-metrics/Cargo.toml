@@ -18,6 +18,7 @@ description = "Performance metrics and monitoring for Moirai concurrency library
 [dev-dependencies]
 criterion = { workspace = true }
 mnemosyne = { workspace = true }
+eunomia = "0.14.3"
 proptest = { workspace = true }
 
 # No cargo features: every prior feature (`parallel`, `mnemosyne-memory`,

@@ -13,7 +13,7 @@ Types: `Counter`, `Gauge`, `Histogram` (with `HistogramStats`), `Metrics` /
 
 ```toml
 [dependencies]
-moirai-metrics = "0.14"
+moirai-metrics = "0.14.1"
 ```
 
 ```rust
@@ -29,6 +29,11 @@ queue_depth.set(3);
 queue_depth.decrement();
 assert_eq!(queue_depth.get(), 2);
 ```
+
+When names come from user input, use the fallible registration methods
+(`try_counter`, `try_gauge`, `try_histogram`) and `PrometheusExporter::try_export`.
+The infallible methods now panic on collisions and reserved names, so 0.14 is
+an incompatible upgrade from 0.13.
 
 Full documentation: <https://docs.rs/moirai-metrics>
 

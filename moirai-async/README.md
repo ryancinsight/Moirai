@@ -20,7 +20,7 @@ data-parallel domain in `moirai-parallel`.
 
 ```toml
 [dependencies]
-moirai-async = "0.14"
+moirai-async = "0.15"
 ```
 
 ```rust

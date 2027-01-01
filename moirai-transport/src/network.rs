@@ -347,8 +347,8 @@ pub(crate) fn read_network_frame_into(
     Ok(true)
 }
 
-fn socket_address(address: &RemoteAddress) -> String {
-    format!("{}:{}", address.host, address.port)
+fn socket_address(address: &RemoteAddress) -> (&str, u16) {
+    (address.host.as_str(), address.port)
 }
 
 fn configure_network_stream(stream: &TcpStream) -> TransportResult<()> {
@@ -621,5 +621,20 @@ mod poll_tests {
             classify_poll_outcome(-1, 0, wsa_poll_abi::POLLRDNORM, wsa_err, false),
             Err(AcceptWaitError::Closed)
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn socket_address_preserves_bare_ipv6_literal() {
+        let addr = RemoteAddress {
+            host: "::1".to_string(),
+            port: 0,
+            service: "test".to_string(),
+        };
+        assert_eq!(socket_address(&addr), ("::1", 0));
     }
 }

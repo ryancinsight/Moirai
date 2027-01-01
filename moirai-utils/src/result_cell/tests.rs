@@ -494,6 +494,81 @@ fn replacement_survives_replaced_waiter_drop_panic() {
 }
 
 #[test]
+fn complete_empties_waiter_before_publishing_ready() {
+    use std::sync::Barrier;
+
+    #[derive(Clone)]
+    struct SyncWaiter(Arc<Barrier>);
+
+    impl Waiter for SyncWaiter {
+        const REPLACE_ON_REPEAT: bool = false;
+
+        fn wake(self) {
+            // Pause inside `complete(&self)` after `RESULT_READY` is published
+            // until the consumer has observed `RESULT_READY` and verified the
+            // waiter slot is already empty without racing.
+            self.0.wait();
+        }
+    }
+
+    let iterations = if cfg!(miri) { 4 } else { 32 };
+    for _ in 0..iterations {
+        let barrier = Arc::new(Barrier::new(2));
+        let cell = Arc::new(ResultCell::<u32, SyncWaiter>::new());
+        // SAFETY: sole consumer registers waiter before spawning producer.
+        unsafe { cell.register(&SyncWaiter(Arc::clone(&barrier))) };
+
+        let producer_cell = Arc::clone(&cell);
+        let producer = thread::spawn(move || {
+            producer_cell.complete(42);
+        });
+
+        loop {
+            if let Some(value) = cell.try_take_ready() {
+                assert_eq!(value, 42);
+                // SAFETY: `try_take_ready` acquired `RESULT_READY`, which was
+                // published only after `complete` took the waiter out of
+                // `cell.waiter`; `complete` is still paused in `wake()` and
+                // must never touch `cell.waiter` after storing `RESULT_READY`.
+                assert!(
+                    unsafe { (*cell.waiter.get()).is_none() },
+                    "waiter slot must already be empty when RESULT_READY is observed"
+                );
+                barrier.wait();
+                break;
+            }
+            thread::yield_now();
+        }
+        producer.join().expect("producer thread must succeed");
+    }
+}
+
+#[test]
+fn reentrant_wake_can_take_and_unwind() {
+    struct TakeOnWake(Weak<ResultCell<u32, Waker>>);
+
+    impl Wake for TakeOnWake {
+        fn wake(self: Arc<Self>) {
+            let cell = self.0.upgrade().expect("live producer");
+            assert!(cell.is_completed());
+            assert_eq!(cell.try_take_ready(), Some(7));
+            cell.complete(8);
+            panic!("wake after take");
+        }
+    }
+
+    let cell = Arc::new(ResultCell::new());
+    let waiter = Waker::from(Arc::new(TakeOnWake(Arc::downgrade(&cell))));
+    // SAFETY: this is the only registration.
+    unsafe { cell.register_owned(waiter) };
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cell.complete(7)))
+        .expect_err("wake unwinds");
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"wake after take"));
+    assert!(cell.is_completed());
+    assert_eq!(cell.try_take_ready(), None);
+}
+
+#[test]
 fn close_wakes_registered_waiter_and_is_idempotent_after_complete() {
     let wakes = Arc::new(AtomicUsize::new(0));
     let cell = ResultCell::<String, PanicDropWaiter>::new();
@@ -525,4 +600,24 @@ fn close_wakes_registered_waiter_and_is_idempotent_after_complete() {
     ready_cell.close();
     assert!(!ready_cell.is_closed());
     assert_eq!(ready_cell.try_take_ready().as_deref(), Some("published"));
+}
+
+#[test]
+fn close_exposes_an_empty_slot_before_join() {
+    let cell = Arc::new(ResultCell::<u32, Waker>::new());
+    let wake = Arc::new(CountingWake(AtomicUsize::new(0)));
+    // SAFETY: only this consumer registers.
+    unsafe { cell.register_owned(Waker::from(Arc::clone(&wake))) };
+    let producer = Arc::clone(&cell);
+    let join = thread::spawn(move || producer.close());
+    while !cell.is_closed() {
+        thread::yield_now();
+    }
+    // SAFETY: CLOSED acquired the release after extraction. The producer
+    // only wakes its owned waiter, and registration has already returned.
+    assert!(unsafe { (*cell.waiter.get()).is_none() });
+    assert_eq!(cell.try_take_ready(), None);
+    drop(cell);
+    join.join().expect("producer returned");
+    assert_eq!(wake.0.load(Ordering::Relaxed), 1);
 }

@@ -153,8 +153,8 @@ fn concurrent_poll_and_wake_never_lose_wake_or_double_poll() {
             }
         });
 
-        waker.join().unwrap();
-        poller.join().unwrap();
+        waker.join().expect("waker returned");
+        poller.join().expect("model thread returned");
 
         // Drain any remaining queued entry after both threads join.
         while model.queue_entries.load(Ordering::Acquire) > 0 {
@@ -193,8 +193,8 @@ fn stale_wake_racing_completion_never_requeues_or_repolls() {
             m_poller.poll_once();
         });
 
-        waker.join().unwrap();
-        poller.join().unwrap();
+        waker.join().expect("waker returned");
+        poller.join().expect("model thread returned");
 
         assert_eq!(model.completed_polls.load(Ordering::Acquire), 1);
         assert_eq!(model.queue_entries.load(Ordering::Acquire), 0);
@@ -392,9 +392,9 @@ fn split_refcount_concurrent_wake_poll_and_handle_teardown_are_race_free() {
         let s_handle = Arc::clone(&storage);
         let t_handle = thread::spawn(move || s_handle.handle_poll_and_drop());
 
-        t_waker.join().unwrap();
-        t_poller.join().unwrap();
-        let observed = t_handle.join().unwrap();
+        t_waker.join().expect("waker returned");
+        t_poller.join().expect("model thread returned");
+        let observed = t_handle.join().expect("model thread returned");
         if let Some(val) = observed {
             assert_eq!(val, 42);
         }
@@ -419,6 +419,51 @@ fn split_refcount_concurrent_wake_poll_and_handle_teardown_are_race_free() {
             storage.deallocs.load(Ordering::Acquire),
             1,
             "single TaskStorage allocation must free exactly once"
+        );
+    });
+}
+
+#[test]
+fn reactor_parked_dekker_handshake_never_loses_wakeup() {
+    loom::model(|| {
+        let queue_non_empty = Arc::new(AtomicBool::new(false));
+        let reactor_parked = Arc::new(AtomicBool::new(false));
+        let woke_reactor = Arc::new(AtomicBool::new(false));
+
+        let e_queue = Arc::clone(&queue_non_empty);
+        let e_parked = Arc::clone(&reactor_parked);
+        let executor = thread::spawn(move || {
+            e_parked.store(true, Ordering::Release);
+            loom::sync::atomic::fence(Ordering::SeqCst);
+            let saw_work = e_queue.load(Ordering::Acquire);
+            // Only clear `reactor_parked` here if we did NOT enter the blocking
+            // wait. In production, when `saw_work` is false the executor stays
+            // inside `reactor.run_iteration(None)` with `reactor_parked == true`
+            // until woken, and only clears it after returning (where it
+            // re-drains `run_queue`).
+            if saw_work {
+                e_parked.store(false, Ordering::Release);
+            }
+            saw_work
+        });
+
+        let w_queue = Arc::clone(&queue_non_empty);
+        let w_parked = Arc::clone(&reactor_parked);
+        let w_woke = Arc::clone(&woke_reactor);
+        let waker = thread::spawn(move || {
+            w_queue.store(true, Ordering::Release);
+            loom::sync::atomic::fence(Ordering::SeqCst);
+            if w_parked.load(Ordering::Acquire) {
+                w_woke.store(true, Ordering::SeqCst);
+            }
+        });
+
+        let saw_work = executor.join().expect("executor returned");
+        waker.join().expect("waker returned");
+        let did_wake = woke_reactor.load(Ordering::SeqCst);
+        assert!(
+            saw_work || did_wake,
+            "lost wakeup: executor parked without seeing work and waker did not wake reactor"
         );
     });
 }

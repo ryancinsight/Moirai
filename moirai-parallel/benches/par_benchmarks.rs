@@ -1,9 +1,10 @@
 //! Benchmarks for the synchronous data-parallel primitives, with sequential and
 //! rayon baselines for differential comparison.
 
-use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use moirai_parallel::{Parallel, ParallelSlice, ParallelSliceMut, join_with};
 use rayon::prelude::*;
+use std::hint::black_box;
 
 fn closed_form_sum(n: u64) -> u64 {
     n.saturating_sub(1).saturating_mul(n) / 2

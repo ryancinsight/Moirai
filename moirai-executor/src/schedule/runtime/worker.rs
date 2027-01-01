@@ -14,8 +14,12 @@ use super::super::queue::WorkerQueueOwner;
 
 use super::idle_hooks::run_idle_hooks;
 use super::scheduler::{close_admission, placement::WorkerPin};
-use super::types::{ContendedWakePolicy, SchedulerInner, WorkerState, set_current_worker_id};
+#[cfg(feature = "scheduler-diagnostics")]
+use super::types::ContendedWakePolicy;
+use super::types::{SchedulerInner, WorkerState, set_current_worker_id};
 pub(super) use indexed::{indexed_chunk_bounds, indexed_chunk_count, map_reduce_range};
+#[cfg(test)]
+pub(in crate::schedule::runtime) use wait::spin_for_work as spin_for_work_for_test;
 use wait::{should_stop, spin_for_work, wait_for_work};
 
 #[cfg(feature = "scheduler-diagnostics")]
@@ -185,6 +189,9 @@ fn steal_job<const BLOCKING_QUEUE_CAPACITY: usize>(
     owner: &mut WorkerQueueOwner,
 ) -> Option<ScheduledJob> {
     let worker_count = inner.workers.len();
+    if worker_count <= 1 {
+        return None;
+    }
     let my_node = inner.worker_numa_nodes.get(worker_id).copied().flatten();
 
     // Two-pass NUMA-aware victim selection:
@@ -201,17 +208,21 @@ fn steal_job<const BLOCKING_QUEUE_CAPACITY: usize>(
     // Both passes use xorshift64 randomisation (Blumofe–Leiserson) to spread
     // the first steal attempt and prevent thundering-herd CAS contention.
     if let Some(node) = my_node {
-        let start = next_steal_start();
-        for offset in 0..worker_count {
-            let victim_index = (start.wrapping_add(offset)) % worker_count;
-            if victim_index == worker_id {
+        let mut victim_index = next_steal_start() % worker_count;
+        for _ in 0..worker_count {
+            let idx = victim_index;
+            victim_index += 1;
+            if victim_index == worker_count {
+                victim_index = 0;
+            }
+            if idx == worker_id {
                 continue;
             }
             // Only try same-node victims in pass 1.
-            if inner.worker_numa_nodes.get(victim_index).copied().flatten() != Some(node) {
+            if inner.worker_numa_nodes.get(idx).copied().flatten() != Some(node) {
                 continue;
             }
-            let victim = &inner.workers[victim_index];
+            let victim = &inner.workers[idx];
             if let Some(job) = owner.steal_batch(&victim.queues) {
                 return Some(job);
             }
@@ -221,14 +232,22 @@ fn steal_job<const BLOCKING_QUEUE_CAPACITY: usize>(
         }
     }
 
-    // Pass 2: full ring scan from a fresh random origin, skipping self.
-    let start = next_steal_start();
-    for offset in 0..worker_count {
-        let victim_index = (start.wrapping_add(offset)) % worker_count;
-        if victim_index == worker_id {
+    // Pass 2: scan remaining workers from a fresh random origin, skipping self
+    // and same-node victims already probed in Pass 1.
+    let mut victim_index = next_steal_start() % worker_count;
+    for _ in 0..worker_count {
+        let idx = victim_index;
+        victim_index += 1;
+        if victim_index == worker_count {
+            victim_index = 0;
+        }
+        if idx == worker_id {
             continue;
         }
-        let victim = &inner.workers[victim_index];
+        if my_node.is_some() && inner.worker_numa_nodes.get(idx).copied().flatten() == my_node {
+            continue;
+        }
+        let victim = &inner.workers[idx];
         if let Some(job) = owner.steal_batch(&victim.queues) {
             return Some(job);
         }
@@ -245,13 +264,20 @@ fn steal_shared_job<const BLOCKING_QUEUE_CAPACITY: usize>(
     worker_id: usize,
 ) -> Option<ScheduledJob> {
     let worker_count = inner.workers.len();
-    let start = next_steal_start();
-    for offset in 0..worker_count {
-        let victim_index = start.wrapping_add(offset) % worker_count;
-        if victim_index == worker_id {
+    if worker_count <= 1 {
+        return None;
+    }
+    let mut victim_index = next_steal_start() % worker_count;
+    for _ in 0..worker_count {
+        let idx = victim_index;
+        victim_index += 1;
+        if victim_index == worker_count {
+            victim_index = 0;
+        }
+        if idx == worker_id {
             continue;
         }
-        let victim = &inner.workers[victim_index];
+        let victim = &inner.workers[idx];
         if let Some(job) = victim.queues.steal_one() {
             return Some(job);
         }
@@ -331,10 +357,15 @@ fn execute_job_with_counters<const BLOCKING_QUEUE_CAPACITY: usize>(
     // move. SeqCst is stronger than the proof needs; it keeps every quiescence
     // atom in one total order and is free on x86, where every `lock xadd` is
     // already a full barrier.
-    if job.execute(worker_id) {
-        inner.completed_tasks.fetch_add(1, Ordering::SeqCst);
+    let (completed_counter, failed_counter) = if let Some(worker) = inner.workers.get(worker_id) {
+        (&worker.counters.completed, &worker.counters.failed)
     } else {
-        inner.failed_tasks.fetch_add(1, Ordering::SeqCst);
+        (&inner.completed_tasks.0, &inner.failed_tasks.0)
+    };
+    if job.execute(worker_id) {
+        completed_counter.fetch_add(1, Ordering::SeqCst);
+    } else {
+        failed_counter.fetch_add(1, Ordering::SeqCst);
     }
 
     // SeqCst (not AcqRel): this decrement-to-zero publishes quiescence to a
@@ -366,27 +397,25 @@ pub(super) fn wake_all_workers<const BLOCKING_QUEUE_CAPACITY: usize>(
     }
 }
 
+#[cfg(feature = "scheduler-diagnostics")]
 pub(super) trait ContendedWakable {
     /// Worker-pool size; consumed only by the diagnostics wake-decision path.
-    #[cfg(feature = "scheduler-diagnostics")]
     fn worker_count(&self) -> usize;
     /// Direct single-worker wake; consumed only by the diagnostics wake-decision path.
-    #[cfg(feature = "scheduler-diagnostics")]
     fn wake_worker(&self, worker_index: usize);
     fn wake_contended<P>(&self, worker_index: usize, previous_pending: usize) -> usize
     where
         P: ContendedWakePolicy;
 }
 
+#[cfg(feature = "scheduler-diagnostics")]
 impl<const BLOCKING_QUEUE_CAPACITY: usize> ContendedWakable
     for SchedulerInner<BLOCKING_QUEUE_CAPACITY>
 {
-    #[cfg(feature = "scheduler-diagnostics")]
     fn worker_count(&self) -> usize {
         self.workers.len()
     }
 
-    #[cfg(feature = "scheduler-diagnostics")]
     fn wake_worker(&self, worker_index: usize) {
         wake_worker(&self.workers[worker_index]);
     }
@@ -408,6 +437,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize> ContendedWakable
     }
 }
 
+#[cfg(feature = "scheduler-diagnostics")]
 #[cold]
 #[inline(never)]
 pub(super) fn wake_contended_workers<P>(
@@ -488,10 +518,8 @@ fn completion_epoch<const BLOCKING_QUEUE_CAPACITY: usize>(
     inner: &SchedulerInner<BLOCKING_QUEUE_CAPACITY>,
 ) -> u64 {
     use std::sync::atomic::Ordering;
-    inner
-        .completed_tasks
-        .load(Ordering::SeqCst)
-        .wrapping_add(inner.failed_tasks.load(Ordering::SeqCst))
+    let (completed, failed) = inner.completion_totals(Ordering::SeqCst);
+    completed.wrapping_add(failed)
 }
 
 pub(super) fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

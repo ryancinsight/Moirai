@@ -11,32 +11,30 @@ repository = "https://github.com/ryancinsight/Moirai"
 
 [dependencies]
 moirai = { package = "moirai-runtime", path = "../moirai", version = "0.15.0", default-features = false, features = ["distributed"] }
-moirai-core = { path = "../moirai-core", version = "0.15.0" }
-moirai-executor = { path = "../moirai-executor", version = "0.15.0" }
-moirai-scheduler = { path = "../moirai-scheduler", version = "0.15.0" }
+moirai-core = { path = "../moirai-core", version = "0.15.1" }
+moirai-executor = { path = "../moirai-executor", version = "0.15.1" }
+moirai-scheduler = { path = "../moirai-scheduler", version = "0.15.1" }
 moirai-sync = { path = "../moirai-sync", version = "0.15.0" }
-moirai-transport = { path = "../moirai-transport", version = "0.15.0", features = ["scheduler-routes"] }
+moirai-transport = { path = "../moirai-transport", version = "0.15.1", features = ["scheduler-routes"] }
 moirai-utils = { path = "../moirai-utils", version = "0.15.0" }
-moirai-iter = { path = "../moirai-iter", version = "0.15.0" }
-moirai-async = { path = "../moirai-async", version = "0.15.0" }
+moirai-iter = { path = "../moirai-iter", version = "0.15.1" }
+moirai-async = { path = "../moirai-async", version = "0.15.1" }
 moirai-metrics = { path = "../moirai-metrics", version = "0.15.0" }
 mnemosyne = { workspace = true }
 
 # Benchmarking framework
-criterion = { version = "0.5", features = ["html_reports"] }
+criterion = { workspace = true, features = ["html_reports"] }
 
 # Comparison libraries
 tokio = { version = "1.0", default-features = false, features = ["fs", "io-util", "net", "rt-multi-thread", "sync", "time"], optional = true }
 rayon = "1.8"
 crossbeam = "0.8"
-num_cpus = "1.16"
 futures = "0.3"
 
 # Additional dependencies for benchmarks
 libc = "0.2"
 
 [dev-dependencies]
-rand = "0.8"
 serde_json = "1.0"
 socket2.workspace = true
 

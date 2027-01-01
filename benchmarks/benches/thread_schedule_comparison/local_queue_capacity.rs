@@ -1,7 +1,8 @@
 //! Initial-capacity comparison for the scheduler's production local deque.
 
-use criterion::{black_box, BenchmarkId, Criterion, Throughput};
+use criterion::{BenchmarkId, Criterion, Throughput};
 use moirai_scheduler::{ChaseLevDeque, DequeCapacity};
+use std::hint::black_box;
 
 const CAPACITIES: &[usize] = &[16, 32, 64, 128, 256];
 const WARM_ITEMS: usize = 15;

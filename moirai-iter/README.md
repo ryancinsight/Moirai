@@ -32,7 +32,7 @@ are `async` and must be awaited. Async-closure variants (`map_async`,
 
 ```toml
 [dependencies]
-moirai-iter = "0.14"
+moirai-iter = "0.15"
 ```
 
 ```rust

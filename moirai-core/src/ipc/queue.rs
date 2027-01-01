@@ -131,13 +131,13 @@ impl<T: bytemuck::Pod> SharedQueue<T> {
     /// or a size overflow, and the OS error otherwise.
     pub fn create(name: &str, capacity: usize) -> Result<Self, IpcError> {
         let total_size = layout_for::<T>(capacity)?;
-        let memory = SharedMemory::create(name, total_size)?;
+        let memory = SharedMemory::create_bytes(name, total_size)?;
         Self::init(memory, capacity)
     }
 
     /// Create a new shared queue with an explicit POSIX segment mode.
     ///
-    /// This is the queue-level form of the [`SharedMemory::create_with_mode`]
+    /// This is the queue-level form of the [`SharedMemory::create_with_mode_sized`]
     /// opt-in, for callers that manage segment access out of band. The same
     /// caveat applies: [`SharedQueue::open`] only attaches to segments owned
     /// by the current effective user with no group/other permission bits, so
@@ -148,7 +148,7 @@ impl<T: bytemuck::Pod> SharedQueue<T> {
     #[cfg(unix)]
     pub fn create_with_mode(name: &str, capacity: usize, mode: u32) -> Result<Self, IpcError> {
         let total_size = layout_for::<T>(capacity)?;
-        let memory = SharedMemory::create_with_mode(name, total_size, mode)?;
+        let memory = SharedMemory::create_with_mode_bytes(name, total_size, mode)?;
         Self::init(memory, capacity)
     }
 
@@ -183,9 +183,9 @@ impl<T: bytemuck::Pod> SharedQueue<T> {
     /// is missing or too small.
     pub fn open(name: &str, capacity: usize) -> Result<Self, IpcError> {
         let total_size = layout_for::<T>(capacity)?;
-        let memory = SharedMemory::open(name, total_size)?;
+        let memory = SharedMemory::open_bytes(name, total_size)?;
 
-        // SAFETY: as in `create`; `SharedMemory::open` proved the object covers
+        // SAFETY: as in `create`; `SharedMemory::open_bytes` proved the object covers
         // `total_size >= QUEUE_META_SIZE` bytes, and the recorded capacity is
         // read atomically because the creator writes it while peers attach.
         let stored = unsafe { &*header_of(&memory) }

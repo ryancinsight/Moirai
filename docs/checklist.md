@@ -5,7 +5,43 @@ workspace manifest and changelog. The [backlog](../backlog.md) owns active work.
 This checklist records the evidence needed to close a release checkpoint.
 The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
-**Target Version**: 0.15.0 workspace cohort (15 core/runtime/network crates; moirai-crypto 0.13.0, moirai-stream 0.12.0 and moirai-async-macros 0.13.0 keep their own versions, moirai-quic is released separately, and moirai-webview stays 0.12.0 pending native hardware sign-off)
+**Target Version**: 0.15.0 for Core, PAL, Async, Scheduler, Executor,
+Parallel, Transport and Iterator. GPU advances separately to 0.14.0 in the
+same release. Runtime, QUIC, WebView and the Python wheel remain outside
+this release.
+
+### Pending cross-platform work (#1016)
+
+- [ ] Qualify Melinoe and Mnemosyne against published versions with the required APIs.
+- [ ] Reconcile the next breaking Core release for `IpcError::Closed` and its consumers.
+- [ ] Regenerate registry locks and pass standalone platform and release checks.
+
+### Core 0.15.4 [patch]
+
+- [x] [patch] Verify exact modes, public admission and cleanup under four inherited masks (#1055).
+- [ ] [patch] Confirm hosted macOS and Linux coverage and the published archive.
+
+### Core 0.15.3 [patch]
+
+- [x] [patch] Exercise no-default, no-std marker and Mnemosyne-only configurations (#1054).
+- [ ] [patch] Verify hosted CI and packaged feature tests after integration.
+
+### Core 0.15.2 [patch]
+
+- [x] [patch] Verify allocation ownership and remote unwind and segment alignment for fixed pool slots (#1052).
+- [ ] [patch] Verify hosted checks and published Core consumption.
+
+### Package verification [patch]
+
+- [x] [patch] Check distinct PR keys and stable release keys (#1062).
+- [x] [patch] Verify hosted package receipts for overlapping PRs #1046 and #1049.
+
+### Scheduler 0.15.2 [patch]
+
+- [x] [patch] Count both ring regions through growth, shrink and cross-thread final release. Check signed wrap with an observed capacity change.
+- [ ] [patch] Verify hosted models and run the allocation regression against the published Scheduler archive once authorized.
+
+### Component checks
 
 - [x] [patch] Cross-check the PAL 0.12.2 Windows icon path and tests for x64 MSVC.
 - [ ] [patch] Run the unbranded HWND test and the Métis branded reopen scenario on Windows before releasing PAL 0.12.2.

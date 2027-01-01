@@ -272,3 +272,24 @@ fn len_and_is_full_never_wrap_under_concurrent_churn() {
     producer.join().expect("producer thread must complete");
     assert!(queue.is_empty());
 }
+
+#[test]
+fn power_of_two_and_non_power_of_two_capacities_wrap_accurately() {
+    for &cap in &[1usize, 2, 3, 4, 5, 8, 9, 16] {
+        let queue = LockFreeQueue::with_capacity(cap);
+        assert_eq!(queue.capacity(), cap);
+        for lap in 0..4usize {
+            let base = lap * cap;
+            for i in 0..cap {
+                assert_eq!(queue.try_enqueue(base + i), Ok(()));
+            }
+            assert_eq!(queue.try_enqueue(usize::MAX), Err(usize::MAX));
+            assert!(queue.is_full());
+            for i in 0..cap {
+                assert_eq!(queue.try_dequeue(), Some(base + i));
+            }
+            assert!(queue.is_empty());
+            assert_eq!(queue.try_dequeue(), None);
+        }
+    }
+}

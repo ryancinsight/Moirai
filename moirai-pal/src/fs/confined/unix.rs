@@ -85,7 +85,12 @@ fn open_directory(root: &Path) -> io::Result<File> {
             format!("root path {} contains NUL", root.display()),
         )
     })?;
-    let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    let flags = libc::O_RDONLY
+        | libc::O_CLOEXEC
+        | libc::O_NOFOLLOW
+        | libc::O_DIRECTORY
+        | libc::O_NONBLOCK
+        | libc::O_NOCTTY;
     // SAFETY: root is a NUL-terminated path and the flags request a
     // read-only handle without following the final link. The descriptor
     // is transferred to File immediately.

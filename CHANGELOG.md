@@ -5,39 +5,225 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.16.0] - Unreleased (Deprecations)
 
-## [0.15.0] - Unreleased
+The first breaking theme after the 0.15 provider release (see
+`docs/roadmap-1.0.md`). Each crate it changes takes its own next minor.
+
+### Migration from 0.15
+
+- `moirai_core::memory::MapOutput` and `MapOutputChunks` are gone from
+  `moirai-core`; they were hidden and deprecated since 0.14.0. Collect ordered
+  parallel output with `HybridExecutor::map_collect_chunks_or_inline`, which
+  owns the exactly-once write contract.
+- Move every raw byte budget to its typed `moirai_core::bytes::ByteSize`
+  sibling from 0.14.10 (roadmap 0.16.0; removal in 0.17.0). Build sizes with
+  `byte_size`/`try_byte_size` and read them with `byte_count`/`byte_count_u64`.
+  Typed getters return `Result`, since a raw count can exceed `MAX_BYTES`;
+  typed setters and constructors reject partial or oversized sizes. A
+  `usize::MAX`/`u64::MAX` "no limit" has no typed form; pass `MAX_BYTES`
+  (about 2 EiB) for an effectively unbounded budget.
+
+### Breaking
+
+- `moirai-core`: removes the hidden, deprecated `memory::MapOutput` and
+  `memory::MapOutputChunks`. The executor's ordered collector, their only
+  user, now keeps them as a private module (`moirai-executor`'s
+  `hybrid::map_output`), so the collector's behaviour and tests are
+  unchanged.
 
 ### Added
 
-- Monomorphized `PartitionPolicy` plan drivers (`{try_,}par_partition_{for_each,map,read_for_each,read_map}_with_plan`) in `melinoe_ext`, single-shard fast paths, `ParChunks::get_unchecked_chunk_with_start`, and `melinoe::GuardedCell` on `Lane::Caller.tasks`.
-- Single-stream duplex RPC, `BoundRemoteTaskServer` / `BoundBoundedRemoteTaskServer`, persistent `RemoteTaskSession`, `serve_session` / `serve_sessions`, `SessionWakeHandle`, and `ReverseRemoteTaskChannel` in `moirai-transport`.
-- Native Windows workspace CI gate (`windows-gate`) and expanded Loom interleaving models (`loom_lock_free_stack`, `loom_unified_channel`, `loom_resource_pool`, `loom_multi_worker_wake`).
+- Typed constructors and writers for the types #1065 found with no typed way
+  to build them, so every raw byte form deprecated here has a typed path
+  before 0.17.0 removes it:
+  - `moirai-async`: `TcpServerStats::from_data`, `UdpSocketStats::from_data`,
+    `ConnectionInfo::from_data` and `FileStats::from_data`, beside
+    `ConnectionStats::from_data`; `ServerStats::record_received`/
+    `record_sent` and `UdpStats::record_received`/`record_sent`, typed writes
+    to the atomic counters. Each rejects a partial byte with
+    `ByteSizeError::NotWholeBytes`; a rejected write records nothing.
+  - `moirai-pal`: `UdpBufferSizes::from_sizes`.
+  - `moirai-http`: `ServerConfig::new_sized` and `WebSocketConfig::new_sized`.
+  - `moirai-iter`: `PerformanceMetrics::new`.
+
+### Deprecated
+
+- `moirai-core`: `SharedMemory::create`, `open` and (Unix) `create_with_mode`
+  for `create_sized`, `open_sized` and `create_with_mode_sized`.
+- `moirai-http`: the `ServerConfig` fields `max_header_bytes`,
+  `max_body_bytes` and `max_response_bytes` for `max_header_size`/
+  `with_max_header_size`, `max_body_size`/`with_max_body_size` and
+  `max_response_size`/`with_max_response_size`; the `WebSocketConfig` fields
+  `max_header_bytes` and `max_message_bytes` for `max_header_size`/
+  `with_max_header_size` and `max_message_size`/`with_max_message_size`;
+  `HttpClient::set_max_response_bytes` for `set_max_response_size`;
+  `codec::read_response` for `codec::read_response_within`;
+  `ServerConfig::new` and `WebSocketConfig::new` for `ServerConfig::new_sized`
+  and `WebSocketConfig::new_sized`.
+- `moirai-pal`: `UdpBufferConfig::with_receive`, `with_send`, `receive` and
+  `send` for `with_receive_size`, `with_send_size`, `receive_size` and
+  `send_size`; the `UdpBufferSizes` fields and getters `receive`/`send` for
+  `receive_size`/`send_size`; `WebSocketLimits::new` and `max_message_bytes`
+  for `with_message_size` and `max_message_size`; (wasm32)
+  `DroppedFile::size_bytes` and `DroppedFileAccess::size_bytes` for `size`,
+  `WebFile::size` for `byte_size`, `WebLocation::parameter` for
+  `parameter_within`.
+- `moirai-sync`: `ShardedResourcePool::new` and `take_at_least` for
+  `with_byte_budget` and `take_at_least_size`.
+- `moirai-async`: `bytes_received`/`bytes_sent` getters on `ServerStats` and
+  `UdpStats`, and getters plus fields on `TcpServerStats`, `UdpSocketStats`
+  and `ConnectionInfo`, for `data_received`/`data_sent`; `bytes_read`/
+  `bytes_written` getters and fields on `ConnectionStats` and `FileStats` for
+  `data_read`/`data_written`; `ConnectionStats::new` for `from_data`;
+  `ConnectionPool::record_io` for `record_data`.
+- `moirai-parallel`: `units_per_task` for `units_per_task_of`.
+- `moirai-iter`: the `PerformanceMetrics::memory_used_bytes` field for
+  `PerformanceMetrics::new` and `memory_used`.
+
+Left raw, with no typed sibling: the `UdpBufferConfig` fields (QUIC still
+builds them until #831), `SizeBounded::size` (the implementor hook under
+`byte_size`), `pub const` limits and the `unit_bytes` kernel arguments. The
+`ServerStats`/`UdpStats` atomic counters stay public and undeprecated: they
+now have typed writers (`record_received`/`record_sent`) and readers
+(`data_received`/`data_sent`), and the streams add to them through inline
+crate-private raw helpers, so deprecating the fields is left for the 0.17.0
+removal.
+
+## moirai-crypto — Unreleased
 
 ### Changed
 
-- **Breaking (0.15.0 / 0.13.0 cohort bump per SemVer & ADR 0068)**: `moirai-core` adds `IpcError::Closed` to `IpcError` and moves its `aequitas` (`0.12 -> 0.14.4`) and `mnemosyne-memory` (`0.12 -> 0.17.1`) dependency lines; the 15-crate workspace cohort (`moirai-core`, `moirai-pal`, `moirai-scheduler`, `moirai-async`, `moirai-executor`, `moirai-parallel`, `moirai-transport`, `moirai-tls`, `moirai-http`, `moirai-sync`, `moirai-iter`, `moirai-metrics`, `moirai-utils`, `moirai-gpu`, `moirai-runtime`) advances to `0.15.0`, and `moirai-quic` advances to `0.13.0`.
+- [patch] Move the TLS 1.3 AEAD suites to `aes-gcm` 0.11 and
+  `chacha20poly1305` 0.11 (RustCrypto `aead` 0.6). Records are sealed and
+  opened through `AeadInOut` over the same buffer, and nonce and tag slices
+  are borrowed as typed arrays without copying. The handshake test still
+  round-trips all three suites.
+- [patch] Move the system randomness source to `getrandom` 0.4
+  (`getrandom::fill`).
+
+## Workspace — Unreleased
+
+- Add duplex RPC, persistent sessions and reverse channels in Transport.
+- Close named IPC queues without creating missing segments. Exhaustive
+  matches on `IpcError` must handle the new `Closed` variant.
+- Add single-allocation async tasks and wake outstanding handles on abort.
+- Use Melinoe for scoped job storage and partition plan execution. Refresh
+  Mnemosyne thread locality on affinity changes and maintain idle workers.
+- Add the native Windows gate and models for pool, channel, stack and worker races.
+
+- [patch] Take `proptest` 1.12 (rand 0.10), and the matching `getrandom` 0.4
+  `wasm_js` dev-dependency for `moirai-pal`'s browser tests, so the
+  workspace no longer builds `getrandom` 0.3. `getrandom` 0.2 remains only
+  through `ring` and the benchmarks' `rand` 0.8.
+
+## Benchmarks — Unreleased
+
+- [patch] Take `criterion` 0.8 across the workspace's benchmark suites, and
+  use `std::hint::black_box` in place of the deprecated
+  `criterion::black_box`. Drop the benchmarks' unused `rand` 0.8
+  dev-dependency and its `num_cpus` dependency (now
+  `std::thread::available_parallelism`), and the workspace's unused
+  `quickcheck`/`quickcheck_macros` entries. The benchmarks crate takes
+  criterion from the workspace requirement.
+
+## moirai-python — Unreleased
+
+- [patch] Build the bindings on PyO3 0.30.1. The binding code needed no
+  change. Build with maturin 1.17.3, and add CPython 3.14 to the release
+  wheels and the package classifiers.
+
+## moirai-tls — Unreleased
+
+- [patch] The crate docs and README now say the raw `rustls` re-exports move
+  behind the `rustls-compat` feature in 0.21.0, as the roadmap has it, not
+  0.15.0.
+
+## moirai-core 0.15.4 — Unreleased
+
+### Fixed
+
+- [patch] Exercise shared-memory access checks on Darwin using explicit
+  creation modes and a real queue in an isolated test process (#1055).
+
+## moirai-core 0.15.3 — Unreleased
+
+### Fixed
+
+- [patch] Restore hosted no-default Core tests for both allocator choices
+  and check handle identity with and without result storage (#1054).
+
+## moirai-async-macros — Unreleased
+
+### Changed
+
+- [patch] Parse with `syn` 3 (3.0.15) instead of `syn` 2. The macro's input
+  rules and expansion are unchanged; `syn` is a private build dependency of
+  the proc macro, so callers see no API change (roadmap 0.16.0, latest
+  dependencies).
+
+## CI — Unreleased
+
+- [patch] Isolate package verification by pull request while preserving
+  publication concurrency and the empty automatic cohort (#1062).
+
+## moirai-scheduler 0.15.2 — Unreleased
+
+### Fixed
+
+- [patch] Route Chase-Lev state arrays through the same allocator as task
+  slots. Default builds now report both regions through Mnemosyne hooks.
+  Verify growth across signed index wrap (#1041, #1042).
+
+## moirai-core 0.15.2 — Unreleased
+
+### Changed
+
+- Allocate fixed pool slots with Core's cache-aligned allocator. Default
+  builds use Mnemosyne for LockFreeStack, GlobalPool and MemoryPool (#1052).
+
+## moirai-http 0.15.0, moirai-tls 0.15.0, moirai-quic 0.13.0 — Unreleased
+
+### Breaking
+
+- `moirai-http` 0.15.0 and `moirai-tls` 0.15.0 use the Core and Async
+  0.15 provider line. HTTP's typed byte budgets, TLS stream aliases and
+  Async I/O traits must use that same provider identity. Upgrade direct
+  Core/Async dependencies together; HTTP also requires TLS 0.15.
+- `moirai-quic` 0.13.0 uses the Core, Async and PAL 0.15 provider line.
+  Update executor `TaskSpawner`, `ExecutorError`, and PAL UDP buffer
+  types together. The congestion-controller default and independent
+  recovery qualification are unchanged.
+
+These versions replace the unpublished 0.14.1 HTTP/TLS and 0.12.1 QUIC
+manifest bumps. Other Round 6 packages retain their compatible patch versions.
+
+## [0.15.0] - Moirai providers and moirai-gpu 0.14.0
+
+### Migration
+
+- Upgrade `moirai-core`, `moirai-pal`, `moirai-async`, `moirai-scheduler`,
+  `moirai-executor`, `moirai-transport`, `moirai-iter` and `moirai-parallel` together to
+  `0.15` wherever used. An older scheduler can pull in a second core and
+  memory provider. Cargo treats these pre-1.0 minor lines as incompatible.
+- Iterator moves from the published 0.13 line directly to 0.15 to match
+  Core and Executor. The 0.14 migration notes below describe the intervening
+  changes to `AsyncIterator`, execution errors and iterator adapters.
+- Use `moirai-gpu` 0.14 for the typed SRAM planner. This release covers the
+  packages above. The runtime facade and QUIC have separate release gates.
+
+### Changed
+
 - In `moirai_gpu::TilePlanInput`, wrap the per-tile demand in `TileBytes::new`
   and the per-core capacity in `SramCapacityBytes::new`. Use
   `SramCapacityBytes::UNKNOWN` for missing readings. Both types are
   re-exported from `mnemosyne-memory-core` 0.9.
-- This workspace now uses `mnemosyne-memory` 0.17.1, `melinoe` 0.11.0, and `aequitas` 0.14.4.
+- This workspace now uses `mnemosyne-memory` 0.17 and `aequitas` 0.14.4.
   Callers exchanging `Frequency` or `Information` with this revision should
   use the same Aequitas line. Published Moirai 0.14.0 core and async packages
   use Aequitas 0.12.
-- Migrated `SchedulerScope.jobs` to `melinoe::GuardedCell` (preserving single-job
-  flush buffer reuse) and migrated `indexed_region_depth`, `round_robin_ticket`,
-  `steal_rng`, and `async_inline_poll_depth` to const-initialized
-  `melinoe::thread_cached!` (`0.11.0`).
-- Lazily allocate the kqueue `EVENT_BUFFER` under `melinoe::GuardedCell` instead
-  of zero-filling 32 KiB on first poll.
 
-### Fixed
-
-- Single-allocation lock-free `TaskStorage<F, T>` + `wake_owned_raw`, `ResultCell::close` + `AbortSlotGuard`, `block_on` `reactor.with_active` + `RunningGuard`, `mpsc::Receiver::drop` reclamation, lock-free `broadcast`/`watch` waker teardown, `UnifiedChannel` MPMC `overflow_gate` + `close_and_drain`, `IpcTransport::close` orphan fix, `ShardedResourcePool` eviction quota fix, `steal_batch` `len` fix, `WorkerPin` locality refresh & idle `quiescent_maintenance`, Darwin `ipc::tests_ownership` fix, and rustdoc link fixes.
-
-## moirai-parallel — Unreleased
+### moirai-parallel 0.15.0
 
 ### Fixed
 
@@ -49,7 +235,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `wasm32-wasip1-threads` also runs in line on a stable compiler, which cannot
   tell it from `wasm32-wasip1`.
 
-## moirai-executor 0.14.2 — Unreleased
+### moirai-executor 0.15.0
 
 ### Changed
 
@@ -58,6 +244,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Linux `notify_all` is a system call even with no waiter, and it ran while the
   scheduler's wait lock was held; with two workers it was made about 1.8 times
   per region.
+
+## moirai-metrics 0.14.1
+
+### Breaking from published 0.13.0
+
+- Metric registration and Prometheus export now reject colliding or reserved
+  names; the infallible entry points panic rather than accepting duplicate
+  families. Migrate to the new `try_counter`, `try_gauge`, `try_histogram`
+  and `try_export` APIs for recoverable errors (#773).
+- The incompatible 0.14 line is required despite the patch suffix:
+  0.14.0 was never published. Both 0.13.0 and 0.14.1 have no Cargo features.
+
+### Changed
+
+- Registered metric lookups use one shared read lock and allocate nothing.
+  The crate no longer has normal dependencies on Core or Utils.
 
 ## [0.14.0] - Unreleased
 
@@ -199,7 +401,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   converts both ways (`from_rustls`/`into_rustls` and `From`), so existing
   code keeps working and new code need not name `rustls`. The raw
   re-exports (`moirai_tls::rustls`, `ServerName`, the `TlsStream` alias)
-  are unchanged and move behind a `rustls-compat` feature in 0.20.0. No
+  are unchanged and move behind a `rustls-compat` feature in 0.21.0. No
   existing signature changed; every new item has a doctest.
   - `moirai-tls`: `TlsServerName` (DNS names, IP literals and bracketed
     IPv6), `TlsCertificate` and `TlsPrivateKey` (DER or PEM; the key's

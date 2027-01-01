@@ -16,7 +16,7 @@ built by callers on top of this — the crate knows HTTP, not S3.
 
 ```toml
 [dependencies]
-moirai-http = "0.14"
+moirai-http = "0.15"
 ```
 
 ```rust
@@ -35,7 +35,8 @@ async fn fetch(url: &str) -> std::io::Result<()> {
 
 `Response` exposes `status`, `headers` (lowercased, in receive order), `body`,
 and `keep_alive`, plus `header(name)` for a case-insensitive lookup. Limits are
-configured on the client: `set_timeout`, `set_max_response_bytes`, and
+configured on the client: `set_timeout`, `set_max_response_size` (a typed
+`moirai_core::bytes::ByteSize`), and
 `set_max_idle_per_host`, plus `set_idle_timeout` and `set_max_redirects` for
 connection reuse and redirect chains. Redirects resolve relative references per
 RFC 3986, never forward credentials across origins, and preserve methods and

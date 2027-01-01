@@ -1,8 +1,9 @@
-use moirai_utils::CacheAligned;
 use std::collections::{HashMap, hash_map::Entry, hash_map::RandomState};
 use std::fmt;
 use std::hash::{BuildHasher, Hash};
 use std::sync::RwLock;
+
+use moirai_utils::CacheAligned;
 
 /// Default concurrent map segment count for optimal performance
 const DEFAULT_CONCURRENT_MAP_SEGMENTS: usize = 16;

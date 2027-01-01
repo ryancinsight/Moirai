@@ -28,6 +28,7 @@ proptest = { workspace = true }
 # that a positive assertion cannot express.
 static_assertions = "1.1"
 
+# loom model checker — only compiled under `--cfg loom` (see `tests/loom_wait_group.rs`).
 [target.'cfg(loom)'.dev-dependencies]
 loom = { workspace = true }
 

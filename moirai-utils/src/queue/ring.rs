@@ -168,15 +168,20 @@ impl<T> LockFreeQueue<T> {
             match diff.cmp(&0) {
                 CmpOrdering::Equal => {
                     // The ring can be larger than the requested capacity, so
-                    // fullness is the request, not the ring size.
-                    if self.holds_capacity(pos) {
+                    // fullness is the request, not the ring size. When
+                    // `capacity == ring_len`, `seq == pos` already proves the
+                    // slot is open for this generation (either on lap 0 or
+                    // reopened after a consumer claimed and advanced `head`),
+                    // so checking `head` is redundant and would needlessly
+                    // bounce the consumer's cache line.
+                    if self.capacity != self.ring_len && self.holds_capacity(pos) {
                         return Err(item);
                     }
 
                     match self.tail.compare_exchange_weak(
                         pos,
                         pos.wrapping_add(1),
-                        Ordering::Relaxed,
+                        Ordering::Release,
                         Ordering::Relaxed,
                     ) {
                         Ok(_) => {
@@ -354,14 +359,18 @@ impl<T> LockFreeQueue<T> {
     /// under continuous concurrent pushes.
     pub fn len(&self) -> usize {
         loop {
-            // Load tail, then head (Acquire), then verify tail did not advance.
-            // Because `claim_front` advances `head` with `Release` after
-            // acquiring the slot's published sequence, observing `head`
-            // establishes happens-before with the producer that advanced `tail`,
-            // so by CoWR a consistent `tail` read guarantees `head <= tail`
-            // (barring a full 2^W lap wraparound). `Relaxed` suffices on `tail`
-            // because only the `head` Acquire edge participates in that proof.
-            let tail = self.tail.load(Ordering::Relaxed);
+            // Load tail (Acquire), then head (Acquire), then verify tail did not
+            // advance. Both `Acquire` loads are required on weakly-ordered
+            // architectures (e.g. ARM64):
+            // 1. `tail` Acquire pairs with `try_enqueue`'s `tail` Release CAS and
+            //    prevents the subsequent `head` load from reordering before the
+            //    first `tail` load (which would pair an old `head` with a newer
+            //    consistent `tail`, falsely reporting `capacity` / full).
+            // 2. `head` Acquire pairs with `claim_front`'s `head` Release CAS and
+            //    prevents the second `tail` load from reordering before `head`,
+            //    guaranteeing that observing `head > tail` always sees a newer
+            //    `tail` on the recheck and retries instead of underflowing.
+            let tail = self.tail.load(Ordering::Acquire);
             let head = self.head.load(Ordering::Acquire);
             if self.tail.load(Ordering::Relaxed) == tail {
                 return tail.wrapping_sub(head).min(self.capacity);

@@ -5,6 +5,10 @@ on:
     paths:
       - '.github/workflows/rust-release.yml'
       - 'scripts/tests/test_rust_release_workflow.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
   release:
     types: [published]
   push:
@@ -26,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: crates-release-${{ github.event.release.tag_name || inputs.package || github.event_name }}
+  group: ${{ github.event_name == 'pull_request' && format('crates-verify-pr-{0}', github.event.pull_request.number) || format('crates-release-{0}', github.event.release.tag_name || inputs.package || github.event_name) }}
   cancel-in-progress: false
 
 jobs:
@@ -46,8 +50,12 @@ jobs:
         with:
           toolchain: 1.97.0
       - name: Check registry dependencies and package all release candidates together
-        run: |
-          cargo package --locked --registry crates-io -p moirai-async-macros -p moirai-utils -p moirai-core -p moirai-pal -p moirai-sync -p moirai-scheduler -p moirai-executor -p moirai-transport -p moirai-async -p moirai-iter -p moirai-metrics -p moirai-gpu -p moirai-parallel -p moirai-crypto -p moirai-tls -p moirai-http
+        run: >-
+          cargo package --locked --registry crates-io
+          -p moirai-async-macros -p moirai-utils -p moirai-core -p moirai-pal
+          -p moirai-sync -p moirai-scheduler -p moirai-executor -p moirai-transport
+          -p moirai-async -p moirai-iter -p moirai-metrics -p moirai-gpu
+          -p moirai-parallel -p moirai-crypto -p moirai-tls -p moirai-http -p moirai-quic -p moirai-runtime
 
   # Release and dispatch each validate exactly one Cargo package. An unrelated
   # crate with unreleased changes must not become part of this release.

@@ -135,17 +135,19 @@ impl ServerStats {
     ///
     /// ```
     /// use moirai_async::net::ServerStats;
+    /// use moirai_core::bytes::byte_size;
     /// use std::sync::atomic::Ordering;
     ///
     /// let stats = ServerStats::default();
     /// stats.total_connections.fetch_add(2, Ordering::Relaxed);
-    /// stats.bytes_sent.fetch_add(512, Ordering::Relaxed);
+    /// stats.record_sent(byte_size(512))?;
     /// assert_eq!(stats.total_connections(), 2);
     ///
     /// let snapshot = stats.snapshot();
     /// assert_eq!(snapshot.total_connections(), 2);
     /// assert_eq!(snapshot.active_connections(), 0);
-    /// assert_eq!(snapshot.bytes_sent(), 512);
+    /// assert_eq!(snapshot.data_sent(), Ok(byte_size(512)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     #[must_use]
     pub fn total_connections(&self) -> u64 {
@@ -160,12 +162,20 @@ impl ServerStats {
 
     /// Bytes received across all connections.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ServerStats::data_received` with `moirai_core::bytes::ByteSize`"
+    )]
     pub fn bytes_received(&self) -> u64 {
         self.bytes_received.load(Ordering::Relaxed)
     }
 
     /// Bytes sent across all connections.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ServerStats::data_sent` with `moirai_core::bytes::ByteSize`"
+    )]
     pub fn bytes_sent(&self) -> u64 {
         self.bytes_sent.load(Ordering::Relaxed)
     }
@@ -175,18 +185,18 @@ impl ServerStats {
     /// ```
     /// use moirai_async::net::ServerStats;
     /// use moirai_core::bytes::byte_size;
-    /// use std::sync::atomic::Ordering;
     ///
     /// let stats = ServerStats::default();
-    /// stats.bytes_received.fetch_add(512, Ordering::Relaxed);
+    /// stats.record_received(byte_size(512))?;
     /// assert_eq!(stats.data_received(), Ok(byte_size(512)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
     pub fn data_received(&self) -> Result<ByteSize, ByteSizeError> {
-        try_byte_size(self.bytes_received())
+        try_byte_size(self.bytes_received.load(Ordering::Relaxed))
     }
 
     /// Data sent across all connections, as a typed size.
@@ -194,18 +204,73 @@ impl ServerStats {
     /// ```
     /// use moirai_async::net::ServerStats;
     /// use moirai_core::bytes::byte_size;
-    /// use std::sync::atomic::Ordering;
     ///
     /// let stats = ServerStats::default();
-    /// stats.bytes_sent.fetch_add(256, Ordering::Relaxed);
+    /// stats.record_sent(byte_size(256))?;
     /// assert_eq!(stats.data_sent(), Ok(byte_size(256)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
     pub fn data_sent(&self) -> Result<ByteSize, ByteSizeError> {
-        try_byte_size(self.bytes_sent())
+        try_byte_size(self.bytes_sent.load(Ordering::Relaxed))
+    }
+
+    /// Add `size` to the data received across all connections.
+    ///
+    /// ```
+    /// use moirai_async::net::ServerStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = ServerStats::default();
+    /// stats.record_received(byte_size(512))?;
+    /// stats.record_received(byte_size(128))?;
+    /// assert_eq!(stats.data_received(), Ok(byte_size(640)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::NotWholeBytes`] when `size` is not a whole
+    /// number of bytes; nothing is recorded then.
+    #[inline]
+    pub fn record_received(&self, size: ByteSize) -> Result<(), ByteSizeError> {
+        self.add_received_bytes(byte_count_u64(size)?);
+        Ok(())
+    }
+
+    /// Add `size` to the data sent across all connections.
+    ///
+    /// ```
+    /// use moirai_async::net::ServerStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = ServerStats::default();
+    /// stats.record_sent(byte_size(256))?;
+    /// assert_eq!(stats.data_sent(), Ok(byte_size(256)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::NotWholeBytes`] when `size` is not a whole
+    /// number of bytes; nothing is recorded then.
+    #[inline]
+    pub fn record_sent(&self, size: ByteSize) -> Result<(), ByteSizeError> {
+        self.add_sent_bytes(byte_count_u64(size)?);
+        Ok(())
+    }
+
+    /// [`Self::record_received`] on a raw byte count, for the stream's hot path.
+    #[inline]
+    pub(crate) fn add_received_bytes(&self, bytes: u64) {
+        self.bytes_received.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// [`Self::record_sent`] on a raw byte count, for the stream's hot path.
+    #[inline]
+    pub(crate) fn add_sent_bytes(&self, bytes: u64) {
+        self.bytes_sent.fetch_add(bytes, Ordering::Relaxed);
     }
 
     /// Read every counter into a [`TcpServerStats`] value.
@@ -214,12 +279,12 @@ impl ServerStats {
     /// consistent per field, not across fields.
     #[must_use]
     pub fn snapshot(&self) -> TcpServerStats {
-        TcpServerStats {
-            total_connections: self.total_connections(),
-            active_connections: self.active_connections(),
-            bytes_received: self.bytes_received(),
-            bytes_sent: self.bytes_sent(),
-        }
+        TcpServerStats::from_bytes(
+            self.total_connections(),
+            self.active_connections(),
+            self.bytes_received.load(Ordering::Relaxed),
+            self.bytes_sent.load(Ordering::Relaxed),
+        )
     }
 }
 
@@ -239,29 +304,94 @@ pub struct ConnectionInfo {
     /// Instant the connection entered the pool.
     pub connected_at: Instant,
     /// Bytes received on this connection.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ConnectionInfo::data_received` with `moirai_core::bytes::ByteSize`"
+    )]
     pub bytes_received: u64,
     /// Bytes sent on this connection.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ConnectionInfo::data_sent` with `moirai_core::bytes::ByteSize`"
+    )]
     pub bytes_sent: u64,
     /// Instant of the most recent recorded activity.
     pub last_activity: Instant,
 }
 
 impl ConnectionInfo {
+    /// Connection information from its peer, timestamps and typed received
+    /// and sent sizes.
+    ///
+    /// ```
+    /// use moirai_async::ConnectionInfo;
+    /// use moirai_core::bytes::byte_size;
+    /// use std::time::Instant;
+    ///
+    /// let peer = "127.0.0.1:8080".parse().expect("socket address");
+    /// let now = Instant::now();
+    /// let info = ConnectionInfo::from_data(peer, now, byte_size(10), byte_size(20), now)?;
+    /// assert_eq!(info.peer_addr(), peer);
+    /// assert_eq!(info.connected_at(), now);
+    /// assert_eq!(info.data_received(), Ok(byte_size(10)));
+    /// assert_eq!(info.data_sent(), Ok(byte_size(20)));
+    /// assert_eq!(info.last_activity(), now);
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::NotWholeBytes`] when either size is not a
+    /// whole number of bytes.
+    pub fn from_data(
+        peer_addr: std::net::SocketAddr,
+        connected_at: Instant,
+        received: ByteSize,
+        sent: ByteSize,
+        last_activity: Instant,
+    ) -> Result<Self, ByteSizeError> {
+        Ok(Self::from_bytes(
+            peer_addr,
+            connected_at,
+            byte_count_u64(received)?,
+            byte_count_u64(sent)?,
+            last_activity,
+        ))
+    }
+
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
+    const fn from_bytes(
+        peer_addr: std::net::SocketAddr,
+        connected_at: Instant,
+        bytes_received: u64,
+        bytes_sent: u64,
+        last_activity: Instant,
+    ) -> Self {
+        Self {
+            peer_addr,
+            connected_at,
+            bytes_received,
+            bytes_sent,
+            last_activity,
+        }
+    }
+
     /// Peer address captured at accept or connect time.
     ///
     /// ```
     /// use moirai_async::ConnectionPool;
+    /// use moirai_core::bytes::byte_size;
     ///
     /// let pool = ConnectionPool::new(None);
     /// let peer = "127.0.0.1:8080".parse().expect("socket address");
     /// let id = pool.add_connection(peer);
-    /// pool.record_io(id, 10, 20);
+    /// pool.record_data(id, byte_size(10), byte_size(20))?;
     ///
     /// let info = pool.get_active_connections().remove(&id).expect("tracked");
     /// assert_eq!(info.peer_addr(), peer);
-    /// assert_eq!(info.bytes_received(), 10);
-    /// assert_eq!(info.bytes_sent(), 20);
+    /// assert_eq!(info.data_received(), Ok(byte_size(10)));
+    /// assert_eq!(info.data_sent(), Ok(byte_size(20)));
     /// assert!(info.last_activity() >= info.connected_at());
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     #[must_use]
     pub const fn peer_addr(&self) -> std::net::SocketAddr {
@@ -276,12 +406,22 @@ impl ConnectionInfo {
 
     /// Bytes received on this connection.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ConnectionInfo::data_received` with `moirai_core::bytes::ByteSize`"
+    )]
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub const fn bytes_received(&self) -> u64 {
         self.bytes_received
     }
 
     /// Bytes sent on this connection.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ConnectionInfo::data_sent` with `moirai_core::bytes::ByteSize`"
+    )]
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub const fn bytes_sent(&self) -> u64 {
         self.bytes_sent
     }
@@ -294,14 +434,16 @@ impl ConnectionInfo {
     ///
     /// let pool = ConnectionPool::new(None);
     /// let id = pool.add_connection("127.0.0.1:8080".parse().expect("socket address"));
-    /// pool.record_io(id, 10, 20);
+    /// pool.record_data(id, byte_size(10), byte_size(20))?;
     /// let info = pool.get_active_connections().remove(&id).expect("tracked");
     /// assert_eq!(info.data_received(), Ok(byte_size(10)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub fn data_received(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size(self.bytes_received)
     }
@@ -314,14 +456,16 @@ impl ConnectionInfo {
     ///
     /// let pool = ConnectionPool::new(None);
     /// let id = pool.add_connection("127.0.0.1:8080".parse().expect("socket address"));
-    /// pool.record_io(id, 10, 20);
+    /// pool.record_data(id, byte_size(10), byte_size(20))?;
     /// let info = pool.get_active_connections().remove(&id).expect("tracked");
     /// assert_eq!(info.data_sent(), Ok(byte_size(20)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub fn data_sent(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size(self.bytes_sent)
     }
@@ -499,16 +643,9 @@ impl ConnectionPool {
     fn insert_connection(&self, state: &mut PoolState, addr: std::net::SocketAddr) -> ConnectionId {
         let id = self.next_connection_id.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
-        state.active.insert(
-            id,
-            ConnectionInfo {
-                peer_addr: addr,
-                connected_at: now,
-                bytes_received: 0,
-                bytes_sent: 0,
-                last_activity: now,
-            },
-        );
+        state
+            .active
+            .insert(id, ConnectionInfo::from_bytes(addr, now, 0, 0, now));
         id
     }
 
@@ -534,7 +671,17 @@ impl ConnectionPool {
     /// Record I/O activity on a tracked connection, updating its byte counters
     /// and `last_activity` timestamp. No-op when the connection is no longer
     /// tracked (already removed or never pool-tracked).
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ConnectionPool::record_data` with `moirai_core::bytes::ByteSize`"
+    )]
     pub fn record_io(&self, id: ConnectionId, bytes_received: u64, bytes_sent: u64) {
+        self.record_bytes(id, bytes_received, bytes_sent);
+    }
+
+    /// [`Self::record_data`] on raw byte counts, for the stream's hot path.
+    #[allow(deprecated)] // The deprecated raw `ConnectionInfo` fields remain its storage until 0.17.0.
+    pub(crate) fn record_bytes(&self, id: ConnectionId, bytes_received: u64, bytes_sent: u64) {
         let mut state = self.lock_state();
         if let Some(info) = state.active.get_mut(&id) {
             info.bytes_received += bytes_received;
@@ -543,7 +690,9 @@ impl ConnectionPool {
         }
     }
 
-    /// [`Self::record_io`] with typed sizes.
+    /// Record I/O activity on a tracked connection, updating its data counters
+    /// and `last_activity` timestamp. No-op when the connection is no longer
+    /// tracked (already removed or never pool-tracked).
     ///
     /// ```
     /// use moirai_async::ConnectionPool;
@@ -553,8 +702,8 @@ impl ConnectionPool {
     /// let id = pool.add_connection("127.0.0.1:8080".parse().expect("socket address"));
     /// pool.record_data(id, byte_size(64), byte_size(32))?;
     /// let info = pool.get_active_connections().remove(&id).expect("tracked");
-    /// assert_eq!(info.bytes_received(), 64);
-    /// assert_eq!(info.bytes_sent(), 32);
+    /// assert_eq!(info.data_received(), Ok(byte_size(64)));
+    /// assert_eq!(info.data_sent(), Ok(byte_size(32)));
     /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
@@ -567,7 +716,7 @@ impl ConnectionPool {
         received: ByteSize,
         sent: ByteSize,
     ) -> Result<(), ByteSizeError> {
-        self.record_io(id, byte_count_u64(received)?, byte_count_u64(sent)?);
+        self.record_bytes(id, byte_count_u64(received)?, byte_count_u64(sent)?);
         Ok(())
     }
 
@@ -609,8 +758,16 @@ mod tests;
 #[derive(Debug, Clone)]
 pub struct ConnectionStats {
     /// Bytes read on the connection.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ConnectionStats::data_read` with `moirai_core::bytes::ByteSize`"
+    )]
     pub bytes_read: u64,
     /// Bytes written on the connection.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ConnectionStats::data_written` with `moirai_core::bytes::ByteSize`"
+    )]
     pub bytes_written: u64,
     /// Completed read operations.
     pub read_ops: u64,
@@ -639,8 +796,16 @@ pub struct TcpServerStats {
     /// Connections currently open.
     pub active_connections: u64,
     /// Bytes received across all connections.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `TcpServerStats::data_received` with `moirai_core::bytes::ByteSize`"
+    )]
     pub bytes_received: u64,
     /// Bytes sent across all connections.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `TcpServerStats::data_sent` with `moirai_core::bytes::ByteSize`"
+    )]
     pub bytes_sent: u64,
 }
 
@@ -652,25 +817,37 @@ pub struct UdpSocketStats {
     /// Datagrams received.
     pub packets_received: u64,
     /// Bytes sent.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpSocketStats::data_sent` with `moirai_core::bytes::ByteSize`"
+    )]
     pub bytes_sent: u64,
     /// Bytes received.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpSocketStats::data_received` with `moirai_core::bytes::ByteSize`"
+    )]
     pub bytes_received: u64,
 }
 
 impl ConnectionStats {
     /// Statistics from their four counters.
-    ///
-    /// ```
-    /// use moirai_async::ConnectionStats;
-    ///
-    /// let stats = ConnectionStats::new(100, 40, 3, 1);
-    /// assert_eq!(stats.bytes_read(), 100);
-    /// assert_eq!(stats.bytes_written(), 40);
-    /// assert_eq!(stats.read_ops(), 3);
-    /// assert_eq!(stats.write_ops(), 1);
-    /// ```
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ConnectionStats::from_data` with `moirai_core::bytes::ByteSize`"
+    )]
     pub const fn new(bytes_read: u64, bytes_written: u64, read_ops: u64, write_ops: u64) -> Self {
+        Self::from_bytes(bytes_read, bytes_written, read_ops, write_ops)
+    }
+
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
+    const fn from_bytes(
+        bytes_read: u64,
+        bytes_written: u64,
+        read_ops: u64,
+        write_ops: u64,
+    ) -> Self {
         Self {
             bytes_read,
             bytes_written,
@@ -681,12 +858,22 @@ impl ConnectionStats {
 
     /// Bytes read on the connection.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ConnectionStats::data_read` with `moirai_core::bytes::ByteSize`"
+    )]
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub const fn bytes_read(&self) -> u64 {
         self.bytes_read
     }
 
     /// Bytes written on the connection.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ConnectionStats::data_written` with `moirai_core::bytes::ByteSize`"
+    )]
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub const fn bytes_written(&self) -> u64 {
         self.bytes_written
     }
@@ -699,8 +886,10 @@ impl ConnectionStats {
     /// use moirai_core::bytes::byte_size;
     ///
     /// let stats = ConnectionStats::from_data(byte_size(100), byte_size(40), 3, 1)?;
-    /// assert_eq!(stats.bytes_read(), 100);
-    /// assert_eq!(stats.bytes_written(), 40);
+    /// assert_eq!(stats.data_read(), Ok(byte_size(100)));
+    /// assert_eq!(stats.data_written(), Ok(byte_size(40)));
+    /// assert_eq!(stats.read_ops(), 3);
+    /// assert_eq!(stats.write_ops(), 1);
     /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
@@ -713,7 +902,7 @@ impl ConnectionStats {
         read_ops: u64,
         write_ops: u64,
     ) -> Result<Self, ByteSizeError> {
-        Ok(Self::new(
+        Ok(Self::from_bytes(
             byte_count_u64(read)?,
             byte_count_u64(written)?,
             read_ops,
@@ -727,12 +916,15 @@ impl ConnectionStats {
     /// use moirai_async::ConnectionStats;
     /// use moirai_core::bytes::byte_size;
     ///
-    /// assert_eq!(ConnectionStats::new(100, 40, 3, 1).data_read(), Ok(byte_size(100)));
+    /// let stats = ConnectionStats::from_data(byte_size(100), byte_size(40), 3, 1)?;
+    /// assert_eq!(stats.data_read(), Ok(byte_size(100)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub fn data_read(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size(self.bytes_read)
     }
@@ -743,12 +935,15 @@ impl ConnectionStats {
     /// use moirai_async::ConnectionStats;
     /// use moirai_core::bytes::byte_size;
     ///
-    /// assert_eq!(ConnectionStats::new(100, 40, 3, 1).data_written(), Ok(byte_size(40)));
+    /// let stats = ConnectionStats::from_data(byte_size(100), byte_size(40), 3, 1)?;
+    /// assert_eq!(stats.data_written(), Ok(byte_size(40)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub fn data_written(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size(self.bytes_written)
     }
@@ -771,18 +966,20 @@ impl UdpStats {
     ///
     /// ```
     /// use moirai_async::net::UdpStats;
+    /// use moirai_core::bytes::byte_size;
     /// use std::sync::atomic::Ordering;
     ///
     /// let stats = UdpStats::default();
     /// stats.packets_sent.fetch_add(1, Ordering::Relaxed);
-    /// stats.bytes_sent.fetch_add(64, Ordering::Relaxed);
+    /// stats.record_sent(byte_size(64))?;
     /// assert_eq!(stats.packets_sent(), 1);
     ///
     /// let snapshot = stats.snapshot();
     /// assert_eq!(snapshot.packets_sent(), 1);
     /// assert_eq!(snapshot.packets_received(), 0);
-    /// assert_eq!(snapshot.bytes_sent(), 64);
-    /// assert_eq!(snapshot.bytes_received(), 0);
+    /// assert_eq!(snapshot.data_sent(), Ok(byte_size(64)));
+    /// assert_eq!(snapshot.data_received(), Ok(byte_size(0)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     #[must_use]
     pub fn packets_sent(&self) -> u64 {
@@ -797,12 +994,20 @@ impl UdpStats {
 
     /// Bytes sent.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpStats::data_sent` with `moirai_core::bytes::ByteSize`"
+    )]
     pub fn bytes_sent(&self) -> u64 {
         self.bytes_sent.load(Ordering::Relaxed)
     }
 
     /// Bytes received.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpStats::data_received` with `moirai_core::bytes::ByteSize`"
+    )]
     pub fn bytes_received(&self) -> u64 {
         self.bytes_received.load(Ordering::Relaxed)
     }
@@ -812,18 +1017,18 @@ impl UdpStats {
     /// ```
     /// use moirai_async::net::UdpStats;
     /// use moirai_core::bytes::byte_size;
-    /// use std::sync::atomic::Ordering;
     ///
     /// let stats = UdpStats::default();
-    /// stats.bytes_sent.fetch_add(64, Ordering::Relaxed);
+    /// stats.record_sent(byte_size(64))?;
     /// assert_eq!(stats.data_sent(), Ok(byte_size(64)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
     pub fn data_sent(&self) -> Result<ByteSize, ByteSizeError> {
-        try_byte_size(self.bytes_sent())
+        try_byte_size(self.bytes_sent.load(Ordering::Relaxed))
     }
 
     /// Data received, as a typed size.
@@ -831,18 +1036,74 @@ impl UdpStats {
     /// ```
     /// use moirai_async::net::UdpStats;
     /// use moirai_core::bytes::byte_size;
-    /// use std::sync::atomic::Ordering;
     ///
     /// let stats = UdpStats::default();
-    /// stats.bytes_received.fetch_add(48, Ordering::Relaxed);
+    /// stats.record_received(byte_size(48))?;
     /// assert_eq!(stats.data_received(), Ok(byte_size(48)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
     pub fn data_received(&self) -> Result<ByteSize, ByteSizeError> {
-        try_byte_size(self.bytes_received())
+        try_byte_size(self.bytes_received.load(Ordering::Relaxed))
+    }
+
+    /// Add `size` to the data sent.
+    ///
+    /// ```
+    /// use moirai_async::net::UdpStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = UdpStats::default();
+    /// stats.record_sent(byte_size(64))?;
+    /// stats.record_sent(byte_size(32))?;
+    /// assert_eq!(stats.data_sent(), Ok(byte_size(96)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::NotWholeBytes`] when `size` is not a whole
+    /// number of bytes; nothing is recorded then.
+    #[inline]
+    pub fn record_sent(&self, size: ByteSize) -> Result<(), ByteSizeError> {
+        self.add_sent_bytes(byte_count_u64(size)?);
+        Ok(())
+    }
+
+    /// Add `size` to the data received.
+    ///
+    /// ```
+    /// use moirai_async::net::UdpStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = UdpStats::default();
+    /// stats.record_received(byte_size(48))?;
+    /// assert_eq!(stats.data_received(), Ok(byte_size(48)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::NotWholeBytes`] when `size` is not a whole
+    /// number of bytes; nothing is recorded then.
+    #[inline]
+    pub fn record_received(&self, size: ByteSize) -> Result<(), ByteSizeError> {
+        self.add_received_bytes(byte_count_u64(size)?);
+        Ok(())
+    }
+
+    /// [`Self::record_sent`] on a raw byte count, for the socket's hot path.
+    #[inline]
+    pub(crate) fn add_sent_bytes(&self, bytes: u64) {
+        self.bytes_sent.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// [`Self::record_received`] on a raw byte count, for the socket's hot
+    /// path.
+    #[inline]
+    pub(crate) fn add_received_bytes(&self, bytes: u64) {
+        self.bytes_received.fetch_add(bytes, Ordering::Relaxed);
     }
 
     /// Read every counter into a [`UdpSocketStats`] value.
@@ -851,16 +1112,63 @@ impl UdpStats {
     /// consistent per field, not across fields.
     #[must_use]
     pub fn snapshot(&self) -> UdpSocketStats {
-        UdpSocketStats {
-            packets_sent: self.packets_sent(),
-            packets_received: self.packets_received(),
-            bytes_sent: self.bytes_sent(),
-            bytes_received: self.bytes_received(),
-        }
+        UdpSocketStats::from_bytes(
+            self.packets_sent(),
+            self.packets_received(),
+            self.bytes_sent.load(Ordering::Relaxed),
+            self.bytes_received.load(Ordering::Relaxed),
+        )
     }
 }
 
 impl TcpServerStats {
+    /// Statistics from the two connection counts and typed received and sent
+    /// sizes.
+    ///
+    /// ```
+    /// use moirai_async::TcpServerStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = TcpServerStats::from_data(5, 2, byte_size(128), byte_size(64))?;
+    /// assert_eq!(stats.total_connections(), 5);
+    /// assert_eq!(stats.active_connections(), 2);
+    /// assert_eq!(stats.data_received(), Ok(byte_size(128)));
+    /// assert_eq!(stats.data_sent(), Ok(byte_size(64)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::NotWholeBytes`] when either size is not a
+    /// whole number of bytes.
+    pub fn from_data(
+        total_connections: u64,
+        active_connections: u64,
+        received: ByteSize,
+        sent: ByteSize,
+    ) -> Result<Self, ByteSizeError> {
+        Ok(Self::from_bytes(
+            total_connections,
+            active_connections,
+            byte_count_u64(received)?,
+            byte_count_u64(sent)?,
+        ))
+    }
+
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
+    const fn from_bytes(
+        total_connections: u64,
+        active_connections: u64,
+        bytes_received: u64,
+        bytes_sent: u64,
+    ) -> Self {
+        Self {
+            total_connections,
+            active_connections,
+            bytes_received,
+            bytes_sent,
+        }
+    }
+
     /// Connections accepted over the server's lifetime.
     #[must_use]
     pub const fn total_connections(&self) -> u64 {
@@ -875,12 +1183,22 @@ impl TcpServerStats {
 
     /// Bytes received across all connections.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `TcpServerStats::data_received` with `moirai_core::bytes::ByteSize`"
+    )]
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub const fn bytes_received(&self) -> u64 {
         self.bytes_received
     }
 
     /// Bytes sent across all connections.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `TcpServerStats::data_sent` with `moirai_core::bytes::ByteSize`"
+    )]
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub const fn bytes_sent(&self) -> u64 {
         self.bytes_sent
     }
@@ -888,21 +1206,20 @@ impl TcpServerStats {
     /// Data received across all connections, as a typed size.
     ///
     /// ```
-    /// use moirai_async::TcpServerStats;
+    /// use moirai_async::net::ServerStats;
     /// use moirai_core::bytes::byte_size;
     ///
-    /// let stats = TcpServerStats {
-    ///     total_connections: 1,
-    ///     active_connections: 0,
-    ///     bytes_received: 128,
-    ///     bytes_sent: 64,
-    /// };
+    /// let live = ServerStats::default();
+    /// live.record_received(byte_size(128))?;
+    /// let stats = live.snapshot();
     /// assert_eq!(stats.data_received(), Ok(byte_size(128)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub fn data_received(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size(self.bytes_received)
     }
@@ -910,27 +1227,73 @@ impl TcpServerStats {
     /// Data sent across all connections, as a typed size.
     ///
     /// ```
-    /// use moirai_async::TcpServerStats;
+    /// use moirai_async::net::ServerStats;
     /// use moirai_core::bytes::byte_size;
     ///
-    /// let stats = TcpServerStats {
-    ///     total_connections: 1,
-    ///     active_connections: 0,
-    ///     bytes_received: 128,
-    ///     bytes_sent: 64,
-    /// };
+    /// let live = ServerStats::default();
+    /// live.record_sent(byte_size(64))?;
+    /// let stats = live.snapshot();
     /// assert_eq!(stats.data_sent(), Ok(byte_size(64)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub fn data_sent(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size(self.bytes_sent)
     }
 }
 
 impl UdpSocketStats {
+    /// Statistics from the two datagram counts and typed sent and received
+    /// sizes.
+    ///
+    /// ```
+    /// use moirai_async::UdpSocketStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = UdpSocketStats::from_data(3, 1, byte_size(96), byte_size(48))?;
+    /// assert_eq!(stats.packets_sent(), 3);
+    /// assert_eq!(stats.packets_received(), 1);
+    /// assert_eq!(stats.data_sent(), Ok(byte_size(96)));
+    /// assert_eq!(stats.data_received(), Ok(byte_size(48)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::NotWholeBytes`] when either size is not a
+    /// whole number of bytes.
+    pub fn from_data(
+        packets_sent: u64,
+        packets_received: u64,
+        sent: ByteSize,
+        received: ByteSize,
+    ) -> Result<Self, ByteSizeError> {
+        Ok(Self::from_bytes(
+            packets_sent,
+            packets_received,
+            byte_count_u64(sent)?,
+            byte_count_u64(received)?,
+        ))
+    }
+
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
+    const fn from_bytes(
+        packets_sent: u64,
+        packets_received: u64,
+        bytes_sent: u64,
+        bytes_received: u64,
+    ) -> Self {
+        Self {
+            packets_sent,
+            packets_received,
+            bytes_sent,
+            bytes_received,
+        }
+    }
+
     /// Datagrams sent.
     #[must_use]
     pub const fn packets_sent(&self) -> u64 {
@@ -945,12 +1308,22 @@ impl UdpSocketStats {
 
     /// Bytes sent.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpSocketStats::data_sent` with `moirai_core::bytes::ByteSize`"
+    )]
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub const fn bytes_sent(&self) -> u64 {
         self.bytes_sent
     }
 
     /// Bytes received.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpSocketStats::data_received` with `moirai_core::bytes::ByteSize`"
+    )]
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub const fn bytes_received(&self) -> u64 {
         self.bytes_received
     }
@@ -958,21 +1331,20 @@ impl UdpSocketStats {
     /// Data sent, as a typed size.
     ///
     /// ```
-    /// use moirai_async::UdpSocketStats;
+    /// use moirai_async::net::UdpStats;
     /// use moirai_core::bytes::byte_size;
     ///
-    /// let stats = UdpSocketStats {
-    ///     packets_sent: 2,
-    ///     packets_received: 1,
-    ///     bytes_sent: 96,
-    ///     bytes_received: 48,
-    /// };
+    /// let live = UdpStats::default();
+    /// live.record_sent(byte_size(96))?;
+    /// let stats = live.snapshot();
     /// assert_eq!(stats.data_sent(), Ok(byte_size(96)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub fn data_sent(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size(self.bytes_sent)
     }
@@ -980,21 +1352,20 @@ impl UdpSocketStats {
     /// Data received, as a typed size.
     ///
     /// ```
-    /// use moirai_async::UdpSocketStats;
+    /// use moirai_async::net::UdpStats;
     /// use moirai_core::bytes::byte_size;
     ///
-    /// let stats = UdpSocketStats {
-    ///     packets_sent: 2,
-    ///     packets_received: 1,
-    ///     bytes_sent: 96,
-    ///     bytes_received: 48,
-    /// };
+    /// let live = UdpStats::default();
+    /// live.record_received(byte_size(48))?;
+    /// let stats = live.snapshot();
     /// assert_eq!(stats.data_received(), Ok(byte_size(48)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the counter is above
     /// [`moirai_core::bytes::MAX_BYTES`].
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub fn data_received(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size(self.bytes_received)
     }
