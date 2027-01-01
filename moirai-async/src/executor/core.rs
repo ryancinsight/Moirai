@@ -49,6 +49,8 @@ impl Drop for PollPanicGuard<'_> {
 /// [`TaskRef`], eliminating one `Weak` field and one extra atomic upgrade per
 /// wake.
 pub(super) struct ExecutorShared {
+    /// Also accessible when the last external waker cancels a pending task.
+    pub(super) stats: AsyncExecutorStats,
     /// Platform-specific I/O reactor.
     pub(super) reactor: IoReactor,
     /// Run queue for ready tasks.
@@ -58,6 +60,16 @@ pub(super) struct ExecutorShared {
     /// `SeqCst` Dekker handshake so wakes arriving while the executor is awake
     /// skip the `eventfd`/`kevent` syscall completely.
     pub(super) reactor_parked: CacheAligned<AtomicBool>,
+}
+
+// A root result may be published by another driver or closed by the last
+// external waker, without enqueuing a task. Pair its release with the same
+// park handshake used by the run queue. Reuse the executor allocation.
+impl std::task::Wake for ExecutorShared {
+    fn wake(self: Arc<Self>) {
+        std::sync::atomic::fence(Ordering::SeqCst);
+        self.wake_reactor_if_parked();
+    }
 }
 
 impl ExecutorShared {
@@ -81,8 +93,6 @@ impl ExecutorShared {
 pub struct AsyncExecutor {
     /// Consolidated shared state (reactor + run queue + park flag).
     pub(super) shared: Arc<ExecutorShared>,
-    /// Runtime statistics
-    stats: AsyncExecutorStats,
     /// Executor running state
     running: Arc<AtomicBool>,
     /// Monotonic task identifier source.
@@ -94,6 +104,7 @@ impl AsyncExecutor {
     pub fn new() -> std::io::Result<Self> {
         let reactor = IoReactor::new()?;
         let shared = Arc::new(ExecutorShared {
+            stats: AsyncExecutorStats::default(),
             reactor,
             run_queue: moirai_utils::queue::LockFreeQueue::new(),
             reactor_parked: CacheAligned::new(AtomicBool::new(false)),
@@ -101,7 +112,6 @@ impl AsyncExecutor {
 
         Ok(Self {
             shared,
-            stats: AsyncExecutorStats::default(),
             running: Arc::new(AtomicBool::new(false)),
             next_task_id: AtomicU64::new(0),
         })
@@ -125,8 +135,14 @@ impl AsyncExecutor {
         let task_id = TaskId::new(self.next_task_id.fetch_add(1, Ordering::Relaxed));
         let (task, handle_task) = TaskRef::allocate(future, Arc::downgrade(&self.shared));
         // Account before publication, since a concurrent poll can finish immediately.
-        self.stats.tasks_spawned.fetch_add(1, Ordering::Relaxed);
-        self.stats.tasks_pending.fetch_add(1, Ordering::Relaxed);
+        self.shared
+            .stats
+            .tasks_spawned
+            .fetch_add(1, Ordering::Relaxed);
+        self.shared
+            .stats
+            .tasks_pending
+            .fetch_add(1, Ordering::Relaxed);
         self.shared.enqueue(task);
 
         AsyncHandle {
@@ -155,7 +171,7 @@ impl AsyncExecutor {
             while self.running.load(Ordering::Acquire) {
                 self.process_pending_tasks();
 
-                let has_tasks = self.stats.tasks_pending.load(Ordering::Acquire) > 0;
+                let has_tasks = self.shared.stats.tasks_pending.load(Ordering::Acquire) > 0;
 
                 if !has_tasks {
                     // Acquire: also an exit decision, so it needs the same
@@ -164,11 +180,11 @@ impl AsyncExecutor {
                     if !self.running.load(Ordering::Acquire) {
                         break;
                     }
-                    self.park_reactor_until_wake()?;
+                    self.park_reactor_until_wake(|| false)?;
                 } else {
                     let run_queue_empty = self.shared.run_queue.is_empty();
                     if run_queue_empty {
-                        self.park_reactor_until_wake()?;
+                        self.park_reactor_until_wake(|| false)?;
                     } else {
                         self.shared
                             .reactor
@@ -180,13 +196,15 @@ impl AsyncExecutor {
         })
     }
 
-    /// Dekker-guarded blocking reactor wait: publishes `reactor_parked = true`
-    /// with `SeqCst`, re-checks `run_queue` and `running`, and clears the flag
-    /// unconditionally before returning.
-    fn park_reactor_until_wake(&self) -> std::io::Result<()> {
+    /// Publish the park flag and fence before rechecking every wake source.
+    /// If a root result arrived before its waker saw the flag, this recheck
+    /// observes it even when the run queue is empty.
+    fn park_reactor_until_wake(&self, root_done: impl FnOnce() -> bool) -> std::io::Result<()> {
         self.shared.reactor_parked.store(true, Ordering::Release);
         std::sync::atomic::fence(Ordering::SeqCst);
-        let outcome = if !self.shared.run_queue.is_empty() || !self.running.load(Ordering::Acquire)
+        let outcome = if root_done()
+            || !self.shared.run_queue.is_empty()
+            || !self.running.load(Ordering::Acquire)
         {
             Ok(())
         } else {
@@ -242,7 +260,7 @@ impl AsyncExecutor {
 
                 let mut panic_guard = PollPanicGuard {
                     task: &task,
-                    stats: &self.stats,
+                    stats: &self.shared.stats,
                     disarmed: false,
                 };
 
@@ -261,9 +279,16 @@ impl AsyncExecutor {
                     task.header().state.load(Ordering::Relaxed) & STATE_COMPLETED,
                     0
                 );
-                self.stats.tasks_completed.fetch_add(1, Ordering::Relaxed);
-                self.stats.tasks_pending.fetch_sub(1, Ordering::Relaxed);
-                self.stats
+                self.shared
+                    .stats
+                    .tasks_completed
+                    .fetch_add(1, Ordering::Relaxed);
+                self.shared
+                    .stats
+                    .tasks_pending
+                    .fetch_sub(1, Ordering::Relaxed);
+                self.shared
+                    .stats
                     .total_execution_time
                     .fetch_add(task_start.elapsed(), Ordering::Relaxed);
                 drop(task);
@@ -309,12 +334,20 @@ impl AsyncExecutor {
     /// Get current executor statistics.
     pub fn stats(&self) -> ExecutorStats {
         ExecutorStats {
-            tasks_spawned: self.stats.tasks_spawned.load(Ordering::Relaxed),
-            tasks_completed: self.stats.tasks_completed.load(Ordering::Relaxed),
-            tasks_pending: self.stats.tasks_pending.load(Ordering::Relaxed),
-            total_execution_time: self.stats.total_execution_time.load(Ordering::Relaxed),
-            waker_notifications: self.stats.waker_notifications.load(Ordering::Relaxed),
-            io_operations: self.stats.io_operations.load(Ordering::Relaxed),
+            tasks_spawned: self.shared.stats.tasks_spawned.load(Ordering::Relaxed),
+            tasks_completed: self.shared.stats.tasks_completed.load(Ordering::Relaxed),
+            tasks_pending: self.shared.stats.tasks_pending.load(Ordering::Relaxed),
+            total_execution_time: self
+                .shared
+                .stats
+                .total_execution_time
+                .load(Ordering::Relaxed),
+            waker_notifications: self
+                .shared
+                .stats
+                .waker_notifications
+                .load(Ordering::Relaxed),
+            io_operations: self.shared.stats.io_operations.load(Ordering::Relaxed),
         }
     }
 
@@ -325,7 +358,8 @@ impl AsyncExecutor {
         T: Send + 'static,
     {
         let handle = self.spawn(future);
-        let mut cx = Context::from_waker(Waker::noop());
+        let wake = Waker::from(Arc::clone(&self.shared));
+        let mut cx = Context::from_waker(&wake);
         let mut pin_handle = std::pin::pin!(handle);
 
         struct RunningGuard<'a>(&'a std::sync::atomic::AtomicBool);
@@ -356,7 +390,7 @@ impl AsyncExecutor {
                     Some(std::time::Duration::from_millis(0))
                 };
                 let result = if timeout.is_none() {
-                    self.park_reactor_until_wake()
+                    self.park_reactor_until_wake(|| pin_handle.task.result_slot().is_completed())
                 } else {
                     self.shared.reactor.run_iteration(timeout)
                 };

@@ -37,6 +37,10 @@ impl<T> AsyncResultSlot<T> {
         self.cell.close();
     }
 
+    pub(super) fn is_completed(&self) -> bool {
+        self.cell.is_completed()
+    }
+
     pub(super) fn is_aborted(&self) -> bool {
         self.cell.is_closed()
     }

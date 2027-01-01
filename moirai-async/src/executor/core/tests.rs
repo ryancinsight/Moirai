@@ -133,16 +133,9 @@ fn running_claim_blocks_a_concurrent_polling_thread() {
     // running `process_pending_tasks` on one executor (`run` takes `&self`,
     // and the executor is shared as an `Arc` in-tree).
     //
-    // `process_pending_tasks` clears `is_queued` before polling, so a wake
-    // during a poll re-enqueues the task and a second thread can dequeue it
-    // while the first still holds `future_lock`. If that thread tested
-    // `completed` *before* taking the lock, it would pass the test, block on
-    // the lock, and then poll a future the first thread had completed
-    // meanwhile — which panics with "resumed after completion".
-    //
-    // The interleaving is forced deterministically (no timing): this thread
-    // holds `future_lock` and marks the task completed while a second thread
-    // is provably parked inside `process_pending_tasks` on that same lock.
+    // A duplicate queue entry must not confer poll ownership while another
+    // thread holds the running claim. Completion remains terminal after that
+    // claim is released.
     let executor = Arc::new(AsyncExecutor::new().unwrap());
     let polls = Arc::new(AtomicUsize::new(0));
 
@@ -378,4 +371,48 @@ fn block_on_restores_running_flag_on_panic_and_activates_own_reactor() {
         !executor.running.load(Ordering::Acquire),
         "block_on must restore running = false even when the future panics"
     );
+}
+
+#[test]
+fn dropping_last_external_waker_unblocks_parked_block_on() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::mpsc::sync_channel;
+    use std::time::Duration;
+
+    let executor = Arc::new(AsyncExecutor::new().unwrap());
+    let driver = Arc::clone(&executor);
+    let (tx, rx) = sync_channel(1);
+    let (done, observed) = sync_channel(1);
+    let worker = std::thread::spawn(move || {
+        let err = catch_unwind(AssertUnwindSafe(|| {
+            driver.block_on(std::future::poll_fn(move |cx| {
+                tx.send(cx.waker().clone()).unwrap();
+                Poll::<()>::Pending
+            }));
+        }))
+        .expect_err("a task with no remaining poller must abort");
+        assert_eq!(
+            err.downcast_ref::<&str>(),
+            Some(&"spawned async task terminated before producing a result")
+        );
+        done.send(()).unwrap();
+    });
+
+    let budget = Duration::from_secs(5);
+    let last = rx.recv_timeout(budget).unwrap();
+    let start = Instant::now();
+    while !executor.shared.reactor_parked.load(Ordering::Acquire) {
+        assert!(start.elapsed() < budget, "executor never parked");
+        std::thread::yield_now();
+    }
+    // No enqueue follows this close. The result waiter alone must wake the driver.
+    drop(last);
+    let woke = observed.recv_timeout(budget);
+    if woke.is_err() {
+        executor.reactor().wake().unwrap();
+    }
+    worker.join().unwrap();
+    woke.expect("a terminal result must interrupt the reactor wait without a queued task");
+    assert_eq!(executor.stats().tasks_pending, 0);
+    assert_eq!(executor.stats().tasks_completed, 0);
 }
