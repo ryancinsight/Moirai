@@ -67,9 +67,23 @@ fn active_shard_count(max_buffers: usize, max_bytes: u64) -> usize {
     max_buffers.clamp(1, SHARD_COUNT).min(byte_limited_shards)
 }
 
+#[inline]
+fn pop_fitting<T>(bin: &mut VecDeque<Retained<T>>, min_size: u64) -> Option<Retained<T>> {
+    if bin.back().is_some_and(|retained| retained.size >= min_size) {
+        return bin.pop_back();
+    }
+    let pos = bin.iter().rposition(|retained| retained.size >= min_size)?;
+    bin.remove(pos)
+}
+
 struct Retained<T> {
     item: T,
     size: u64,
+}
+
+struct ShardAccounting {
+    retained_bytes: AtomicU64,
+    retained_count: AtomicUsize,
 }
 
 struct Shard<T> {
@@ -77,20 +91,29 @@ struct Shard<T> {
     // every size above 2^62 so the fixed layout covers the full u64 range.
     // SpinLock is cache-line aligned, preventing false sharing.
     bins: [SpinLock<VecDeque<Retained<T>>>; BIN_COUNT],
+    /// Precomputed per-shard capacity limits (immutable after construction).
+    max_buffers: usize,
+    max_bytes: u64,
     /// Bit `b` is set while `bins[b]` holds at least one item, allowing
     /// `take_at_least` to skip empty bins in O(1) via `trailing_zeros()`.
     occupied_bins: CacheAligned<AtomicU64>,
-    retained_bytes: CacheAligned<AtomicU64>,
-    retained_count: CacheAligned<AtomicUsize>,
+    /// Count and byte totals are always mutated together in `try_reserve` and
+    /// `release`, so co-locating them on one cache line halves cross-thread
+    /// RFO cache-line transfers without adding contention.
+    accounting: CacheAligned<ShardAccounting>,
 }
 
 impl<T> Shard<T> {
-    fn new() -> Self {
+    fn new(max_buffers: usize, max_bytes: u64) -> Self {
         Self {
             bins: std::array::from_fn(|_| SpinLock::new(VecDeque::new())),
+            max_buffers,
+            max_bytes,
             occupied_bins: CacheAligned::new(AtomicU64::new(0)),
-            retained_bytes: CacheAligned::new(AtomicU64::new(0)),
-            retained_count: CacheAligned::new(AtomicUsize::new(0)),
+            accounting: CacheAligned::new(ShardAccounting {
+                retained_bytes: AtomicU64::new(0),
+                retained_count: AtomicUsize::new(0),
+            }),
         }
     }
 
@@ -110,6 +133,7 @@ impl<T> Shard<T> {
         // Each update rejects before crossing its cap. If the byte reservation
         // fails, the count rollback removes the only partial reservation.
         if self
+            .accounting
             .retained_count
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 count.checked_add(1).filter(|next| *next <= max_buffers)
@@ -120,13 +144,16 @@ impl<T> Shard<T> {
         }
 
         if self
+            .accounting
             .retained_bytes
             .try_update(Ordering::AcqRel, Ordering::Acquire, |bytes| {
                 bytes.checked_add(size).filter(|next| *next <= max_bytes)
             })
             .is_err()
         {
-            self.retained_count.fetch_sub(1, Ordering::Release);
+            self.accounting
+                .retained_count
+                .fetch_sub(1, Ordering::Release);
             return false;
         }
 
@@ -134,8 +161,12 @@ impl<T> Shard<T> {
     }
 
     fn release(&self, size: u64) {
-        self.retained_bytes.fetch_sub(size, Ordering::Release);
-        self.retained_count.fetch_sub(1, Ordering::Release);
+        self.accounting
+            .retained_bytes
+            .fetch_sub(size, Ordering::Release);
+        self.accounting
+            .retained_count
+            .fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -147,6 +178,7 @@ impl<T> Shard<T> {
 /// across shards. The final size class covers the full range through [`u64::MAX`].
 pub struct ShardedResourcePool<T> {
     shards: [Shard<T>; SHARD_COUNT],
+    active_shards: usize,
     max_buffers: usize,
     max_bytes: u64,
     #[cfg(test)]
@@ -158,10 +190,7 @@ impl<T> std::fmt::Debug for ShardedResourcePool<T> {
         f.debug_struct("ShardedResourcePool")
             .field("max_buffers", &self.max_buffers)
             .field("max_bytes", &self.max_bytes)
-            .field(
-                "active_shards",
-                &active_shard_count(self.max_buffers, self.max_bytes),
-            )
+            .field("active_shards", &self.active_shards)
             .finish_non_exhaustive()
     }
 }
@@ -183,8 +212,27 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
     /// A pool with a raw `u64` byte budget. The checked atomic reservation
     /// keeps the exact `u64`, so a test can still reach `u64::MAX`.
     pub(crate) fn from_bytes(max_buffers: usize, max_bytes: u64) -> Self {
+        let active_shards = active_shard_count(max_buffers, max_bytes);
+        let active_shards_u64 =
+            u64::try_from(active_shards).expect("invariant: active shard count fits in u64");
+        let base_buffers = max_buffers / active_shards;
+        let rem_buffers = max_buffers % active_shards;
+        let base_bytes = max_bytes / active_shards_u64;
+        let rem_bytes = max_bytes % active_shards_u64;
+        let shards = std::array::from_fn(|idx| {
+            if idx < active_shards {
+                let idx_u64 = u64::try_from(idx).expect("invariant: shard index fits in u64");
+                Shard::new(
+                    base_buffers + usize::from(idx < rem_buffers),
+                    base_bytes + u64::from(idx_u64 < rem_bytes),
+                )
+            } else {
+                Shard::new(0, 0)
+            }
+        });
         Self {
-            shards: std::array::from_fn(|_| Shard::new()),
+            shards,
+            active_shards,
             max_buffers,
             max_bytes,
             #[cfg(test)]
@@ -219,29 +267,41 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
     /// Retrieve the thread-local shard index.
     #[inline]
     fn get_shard_index(&self) -> usize {
+        if self.active_shards == 1 {
+            return 0;
+        }
         thread_local! {
             // clippy 1.97.0 false positive: initialiser is already
-            // `const { Cell::new(None) }`. Retire when toolchain advances
+            // `const { Cell::new(0) }`. Retire when toolchain advances
             // past the regression (ATLAS-MNEMOSYNE-CI-1).
             #[allow(clippy::missing_const_for_thread_local)]
-            static THREAD_HASH: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+            static THREAD_HASH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
         }
-        THREAD_HASH.with(|cell| {
-            let hash = if let Some(hash) = cell.get() {
-                hash
+        let hash = THREAD_HASH.with(|cell| {
+            let cached = cell.get();
+            if cached != 0 {
+                cached
             } else {
                 let thread_id = std::thread::current().id();
                 let mut hasher = DefaultHasher::new();
                 thread_id.hash(&mut hasher);
-                let hash = hasher.finish();
-                cell.set(Some(hash));
-                hash
-            };
-            let active_shards = u64::try_from(active_shard_count(self.max_buffers, self.max_bytes))
+                let computed = hasher.finish();
+                let non_zero = if computed == 0 { 1 } else { computed };
+                cell.set(non_zero);
+                non_zero
+            }
+        });
+        if self.active_shards.is_power_of_two() {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                (hash as usize) & (self.active_shards - 1)
+            }
+        } else {
+            let active_shards = u64::try_from(self.active_shards)
                 .expect("invariant: active shard count fits in u64");
             usize::try_from(hash % active_shards)
                 .expect("invariant: reduced shard index fits in usize")
-        })
+        }
     }
 
     /// Retrieve a resource of at least `size` from the pool, or `None`.
@@ -286,20 +346,22 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
     pub(crate) fn take_at_least_bytes(&self, size: u64) -> Option<T> {
         let local_idx = self.get_shard_index();
         let start_bin = bin_index(size);
+        let candidate_filter = !0u64 << start_bin;
+        let larger_filter = if start_bin + 1 < BIN_COUNT {
+            !0u64 << (start_bin + 1)
+        } else {
+            0
+        };
 
-        // Try local shard first
+        // Try local shard first. Reading `occupied_bins` directly avoids two
+        // extra cache-line Acquire loads (`retained_count` and `retained_bytes`)
+        // on every hit and every empty-shard miss.
         let local_shard = &self.shards[local_idx];
-
-        if local_shard.retained_count.load(Ordering::Acquire) > 0
-            && local_shard.retained_bytes.load(Ordering::Acquire) >= size
-        {
-            let occupied = local_shard.occupied_bins.load(Ordering::Acquire);
-            if (occupied & (1u64 << start_bin)) != 0 {
+        let local_occupied = local_shard.occupied_bins.load(Ordering::Acquire);
+        if (local_occupied & candidate_filter) != 0 {
+            if (local_occupied & (1u64 << start_bin)) != 0 {
                 let mut guard = local_shard.bins[start_bin].lock();
-                if let Some(pos) = guard.iter().rposition(|retained| retained.size >= size) {
-                    let retained = guard
-                        .remove(pos)
-                        .expect("invariant: position came from the same guarded bin");
+                if let Some(retained) = pop_fitting(&mut guard, size) {
                     if guard.is_empty() {
                         local_shard.mark_bin_empty(start_bin);
                     }
@@ -310,11 +372,7 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
             }
 
             // 2. Search only occupied larger bins (all elements are >= size)
-            let mut larger_mask = if start_bin + 1 < BIN_COUNT {
-                occupied & !((1u64 << (start_bin + 1)) - 1)
-            } else {
-                0
-            };
+            let mut larger_mask = local_occupied & larger_filter;
             while larger_mask != 0 {
                 let b = larger_mask.trailing_zeros() as usize;
                 larger_mask &= larger_mask - 1;
@@ -331,27 +389,21 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
         }
 
         // Steal from other shards using non-blocking try_lock
-        let active_shards = active_shard_count(self.max_buffers, self.max_bytes);
+        let active_shards = self.active_shards;
         for i in 1..active_shards {
             let other_idx = (local_idx + i) % active_shards;
             let other_shard = &self.shards[other_idx];
 
-            // Fast path check: if the other shard does not have any items or does not have enough bytes, skip it.
-            if other_shard.retained_count.load(Ordering::Acquire) == 0
-                || other_shard.retained_bytes.load(Ordering::Acquire) < size
-            {
+            let occupied = other_shard.occupied_bins.load(Ordering::Acquire);
+            if (occupied & candidate_filter) == 0 {
                 continue;
             }
 
-            let occupied = other_shard.occupied_bins.load(Ordering::Acquire);
             // 1. Search start_bin of other shard
             if (occupied & (1u64 << start_bin)) != 0
                 && let Some(mut guard) = other_shard.bins[start_bin].try_lock()
-                && let Some(pos) = guard.iter().rposition(|retained| retained.size >= size)
+                && let Some(retained) = pop_fitting(&mut guard, size)
             {
-                let retained = guard
-                    .remove(pos)
-                    .expect("invariant: position came from the same guarded bin");
                 if guard.is_empty() {
                     other_shard.mark_bin_empty(start_bin);
                 }
@@ -361,11 +413,7 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
             }
 
             // 2. Search only occupied larger bins of other shard
-            let mut larger_mask = if start_bin + 1 < BIN_COUNT {
-                occupied & !((1u64 << (start_bin + 1)) - 1)
-            } else {
-                0
-            };
+            let mut larger_mask = occupied & larger_filter;
             while larger_mask != 0 {
                 let b = larger_mask.trailing_zeros() as usize;
                 larger_mask &= larger_mask - 1;
@@ -391,41 +439,39 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
     }
 
     fn recycle_in_shard(&self, item: T, local_idx: usize) {
-        let active_shards = active_shard_count(self.max_buffers, self.max_bytes);
-        let active_shards_u64 =
-            u64::try_from(active_shards).expect("invariant: active shard count fits in u64");
-        let local_idx_u64 = u64::try_from(local_idx).expect("invariant: shard index fits in u64");
-        let shard_max_buffers = self.max_buffers / active_shards
-            + usize::from(local_idx < self.max_buffers % active_shards);
-        let shard_max_bytes = self.max_bytes / active_shards_u64
-            + u64::from(local_idx_u64 < self.max_bytes % active_shards_u64);
+        let local_shard = &self.shards[local_idx];
+        let shard_max_buffers = local_shard.max_buffers;
+        let shard_max_bytes = local_shard.max_bytes;
         let size = item.size();
         if size > shard_max_bytes || shard_max_buffers == 0 {
             return;
         }
 
-        let local_shard = &self.shards[local_idx];
         let bin_idx = bin_index(size);
 
         // The target-bin guard covers reservation through publication. `clear`
         // acquires every bin guard before draining or resetting counters, so it
         // cannot publish a zero-counter state between these two mutations.
         let mut target_guard = local_shard.bins[bin_idx].lock();
-        let mut remaining_evictions = local_shard.retained_count.load(Ordering::Acquire);
-        loop {
-            if local_shard.try_reserve(size, shard_max_buffers, shard_max_bytes) {
-                #[cfg(test)]
-                self.test_hook.pause_after_reservation(local_idx, bin_idx);
+        if local_shard.try_reserve(size, shard_max_buffers, shard_max_bytes) {
+            #[cfg(test)]
+            self.test_hook.pause_after_reservation(local_idx, bin_idx);
 
-                let was_empty = target_guard.is_empty();
-                target_guard.push_back(Retained { item, size });
-                if was_empty {
-                    local_shard.mark_bin_non_empty(bin_idx);
-                }
-                drop(target_guard);
-                return;
+            let was_empty = target_guard.is_empty();
+            target_guard.push_back(Retained { item, size });
+            if was_empty {
+                local_shard.mark_bin_non_empty(bin_idx);
             }
+            drop(target_guard);
+            return;
+        }
 
+        // Cold eviction path: only load the eviction bound when reservation fails.
+        let mut remaining_evictions = local_shard
+            .accounting
+            .retained_count
+            .load(Ordering::Acquire);
+        loop {
             if remaining_evictions == 0 {
                 drop(target_guard);
                 drop(item);
@@ -436,15 +482,17 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
             // Locked bins may contain in-flight reservations. Skipping them
             // avoids a lock cycle; failure to find an evictable item rejects the
             // new item rather than exceeding either retention limit.
-            for b in 0..BIN_COUNT {
+            let mut candidate_bins =
+                local_shard.occupied_bins.load(Ordering::Acquire) | (1u64 << bin_idx);
+            while candidate_bins != 0 {
+                let b = candidate_bins.trailing_zeros() as usize;
+                candidate_bins &= candidate_bins - 1;
                 if b == bin_idx {
                     removed = target_guard.pop_front();
                     if removed.is_some() && target_guard.is_empty() {
                         local_shard.mark_bin_empty(b);
                     }
-                } else if (local_shard.occupied_bins.load(Ordering::Acquire) & (1u64 << b)) != 0
-                    && let Some(mut guard) = local_shard.bins[b].try_lock()
-                {
+                } else if let Some(mut guard) = local_shard.bins[b].try_lock() {
                     removed = guard.pop_front();
                     if removed.is_some() && guard.is_empty() {
                         local_shard.mark_bin_empty(b);
@@ -465,6 +513,18 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
             drop(target_guard);
             drop(removed);
             target_guard = local_shard.bins[bin_idx].lock();
+            if local_shard.try_reserve(size, shard_max_buffers, shard_max_bytes) {
+                #[cfg(test)]
+                self.test_hook.pause_after_reservation(local_idx, bin_idx);
+
+                let was_empty = target_guard.is_empty();
+                target_guard.push_back(Retained { item, size });
+                if was_empty {
+                    local_shard.mark_bin_non_empty(bin_idx);
+                }
+                drop(target_guard);
+                return;
+            }
         }
     }
 
@@ -475,8 +535,7 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
     /// `recycle` or `take_at_least` either completes before the reset or starts
     /// after it, and cannot publish a resource behind zero counters.
     pub fn clear(&self) {
-        let active_shards = active_shard_count(self.max_buffers, self.max_bytes);
-        for (shard_idx, shard) in self.shards.iter().take(active_shards).enumerate() {
+        for (shard_idx, shard) in self.shards.iter().take(self.active_shards).enumerate() {
             #[cfg(not(test))]
             let _ = shard_idx;
             let mut drained: [Option<VecDeque<Retained<T>>>; BIN_COUNT] =
@@ -492,8 +551,8 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
                 drained[bin_idx] = Some(std::mem::take(&mut **guard));
             }
             shard.occupied_bins.store(0, Ordering::Release);
-            shard.retained_bytes.store(0, Ordering::Release);
-            shard.retained_count.store(0, Ordering::Release);
+            shard.accounting.retained_bytes.store(0, Ordering::Release);
+            shard.accounting.retained_count.store(0, Ordering::Release);
 
             drop(guards);
             drop(drained);
