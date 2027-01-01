@@ -22,10 +22,18 @@ const DEFAULT_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WebSocketConfig {
     /// Maximum bytes read for the HTTP request head.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `WebSocketConfig::max_header_size`/`WebSocketConfig::with_max_header_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub max_header_bytes: usize,
     /// Maximum number of HTTP request headers.
     pub max_header_count: usize,
     /// Maximum payload bytes in one binary message.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `WebSocketConfig::max_message_size`/`WebSocketConfig::with_max_message_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub max_message_bytes: usize,
     /// Deadline for reading and answering the HTTP upgrade.
     pub handshake_timeout: Duration,
@@ -34,6 +42,8 @@ pub struct WebSocketConfig {
 }
 
 impl Default for WebSocketConfig {
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     fn default() -> Self {
         Self {
             max_header_bytes: DEFAULT_MAX_HEADER_BYTES,
@@ -48,6 +58,8 @@ impl Default for WebSocketConfig {
 impl WebSocketConfig {
     /// Construct a WebSocket policy with explicit bounds and deadlines.
     #[must_use]
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     pub const fn new(
         max_header_bytes: usize,
         max_header_count: usize,
@@ -69,6 +81,8 @@ impl WebSocketConfig {
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the raw limit is above
     /// [`moirai_core::bytes::MAX_BYTES`], such as a `usize::MAX` "no limit".
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     pub fn max_header_size(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size_usize(self.max_header_bytes)
     }
@@ -78,6 +92,8 @@ impl WebSocketConfig {
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the raw limit is above
     /// [`moirai_core::bytes::MAX_BYTES`], such as a `usize::MAX` "no limit".
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     pub fn max_message_size(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size_usize(self.max_message_bytes)
     }
@@ -87,6 +103,8 @@ impl WebSocketConfig {
     /// # Errors
     /// Returns [`ByteSizeError`] when `size` is not a whole number of bytes or
     /// does not fit in `usize`.
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     pub fn with_max_header_size(mut self, size: ByteSize) -> Result<Self, ByteSizeError> {
         self.max_header_bytes = byte_count(size)?;
         Ok(self)
@@ -97,6 +115,8 @@ impl WebSocketConfig {
     /// # Errors
     /// Returns [`ByteSizeError`] when `size` is not a whole number of bytes or
     /// does not fit in `usize`.
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     pub fn with_max_message_size(mut self, size: ByteSize) -> Result<Self, ByteSizeError> {
         self.max_message_bytes = byte_count(size)?;
         Ok(self)
@@ -159,6 +179,20 @@ impl WebSocketConfig {
         self.frame_timeout
     }
 
+    /// Maximum request-head bytes, for the handshake's hot path.
+    #[allow(deprecated)] // Reads the deprecated raw storage without converting.
+    pub(crate) const fn header_bytes(&self) -> usize {
+        self.max_header_bytes
+    }
+
+    /// Maximum message payload bytes, for the frame codec's hot path.
+    #[allow(deprecated)] // Reads the deprecated raw storage without converting.
+    pub(crate) const fn message_bytes(&self) -> usize {
+        self.max_message_bytes
+    }
+
+    // The deprecated raw fields remain this type's storage until 0.17.0.
+    #[allow(deprecated)]
     pub(crate) fn validate(self) -> io::Result<()> {
         if self.max_header_bytes == 0
             || self.max_header_count == 0
@@ -237,11 +271,7 @@ where
     config.validate()?;
     let (request, remainder) = timeout(
         config.handshake_timeout,
-        read_request_head(
-            &mut stream,
-            config.max_header_bytes,
-            config.max_header_count,
-        ),
+        read_request_head(&mut stream, config.header_bytes(), config.max_header_count),
     )
     .await
     .map_err(|_| timed_out("WebSocket handshake read"))??;

@@ -170,10 +170,19 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
     /// Construct a new pool with the given capacity limits.
     ///
     /// `max_bytes` is a `u64` byte count; [`Self::with_byte_budget`] takes it
-    /// as a typed [`ByteSize`]. The checked atomic reservation below keeps the
-    /// exact `u64`.
+    /// as a typed [`ByteSize`].
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ShardedResourcePool::with_byte_budget` with `moirai_core::bytes::ByteSize`"
+    )]
     pub fn new(max_buffers: usize, max_bytes: u64) -> Self {
+        Self::from_bytes(max_buffers, max_bytes)
+    }
+
+    /// A pool with a raw `u64` byte budget. The checked atomic reservation
+    /// keeps the exact `u64`, so a test can still reach `u64::MAX`.
+    pub(crate) fn from_bytes(max_buffers: usize, max_bytes: u64) -> Self {
         Self {
             shards: std::array::from_fn(|_| Shard::new()),
             max_buffers,
@@ -185,24 +194,24 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
 
     /// Construct a new pool whose retained resources total at most `max_size`.
     ///
-    /// A typed size holds at most [`moirai_core::bytes::MAX_BYTES`]; an
-    /// unbounded `u64::MAX` budget goes through [`Self::new`].
+    /// A typed size holds at most [`moirai_core::bytes::MAX_BYTES`], about
+    /// 2 EiB, which is the budget to pass for an effectively unbounded pool.
     ///
     /// # Errors
     ///
     /// Returns [`ByteSizeError::NotWholeBytes`] when `max_size` is not a whole
     /// number of bytes.
     pub fn with_byte_budget(max_buffers: usize, max_size: ByteSize) -> Result<Self, ByteSizeError> {
-        Ok(Self::new(max_buffers, byte_count_u64(max_size)?))
+        Ok(Self::from_bytes(max_buffers, byte_count_u64(max_size)?))
     }
 
     /// The byte budget shared by every shard.
     ///
     /// # Errors
     ///
-    /// Returns [`ByteSizeError::TooLarge`] when the pool was built with
-    /// [`Self::new`] and a `max_bytes` above [`moirai_core::bytes::MAX_BYTES`],
-    /// such as `u64::MAX` for an unbounded budget.
+    /// Returns [`ByteSizeError::TooLarge`] when the pool was built with the
+    /// deprecated raw `new` and a `max_bytes` above
+    /// [`moirai_core::bytes::MAX_BYTES`], such as `u64::MAX`.
     pub fn byte_budget(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size(self.max_bytes)
     }
@@ -235,7 +244,7 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
         })
     }
 
-    /// [`Self::take_at_least`] for a typed minimum size.
+    /// Retrieve a resource of at least `size` from the pool, or `None`.
     ///
     /// ```
     /// use moirai_core::bytes::byte_size;
@@ -261,11 +270,20 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
     /// Returns [`ByteSizeError::NotWholeBytes`] when `size` is not a whole
     /// number of bytes; the pool is unchanged.
     pub fn take_at_least_size(&self, size: ByteSize) -> Result<Option<T>, ByteSizeError> {
-        Ok(self.take_at_least(byte_count_u64(size)?))
+        Ok(self.take_at_least_bytes(byte_count_u64(size)?))
     }
 
-    /// Retrieve a resource of size >= `size` from the pool, or return `None`.
+    /// Retrieve a resource of size >= `size` bytes from the pool, or `None`.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `ShardedResourcePool::take_at_least_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub fn take_at_least(&self, size: u64) -> Option<T> {
+        self.take_at_least_bytes(size)
+    }
+
+    /// [`Self::take_at_least_size`] on a raw `u64` byte count.
+    pub(crate) fn take_at_least_bytes(&self, size: u64) -> Option<T> {
         let local_idx = self.get_shard_index();
         let start_bin = bin_index(size);
 

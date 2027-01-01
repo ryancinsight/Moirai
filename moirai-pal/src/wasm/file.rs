@@ -98,7 +98,16 @@ impl WebFile {
 
     /// Returns the validated browser file size in bytes.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `WebFile::byte_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub fn size(&self) -> u64 {
+        self.size_bytes
+    }
+
+    /// The validated browser file size in bytes, for crate-internal metadata.
+    pub(crate) const fn size_in_bytes(&self) -> u64 {
         self.size_bytes
     }
 

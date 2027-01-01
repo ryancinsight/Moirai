@@ -16,6 +16,13 @@ The first breaking theme after the 0.15 provider release (see
   `moirai-core`; they were hidden and deprecated since 0.14.0. Collect ordered
   parallel output with `HybridExecutor::map_collect_chunks_or_inline`, which
   owns the exactly-once write contract.
+- Move every raw byte budget to its typed `moirai_core::bytes::ByteSize`
+  sibling from 0.14.10 (roadmap 0.16.0; removal in 0.17.0). Build sizes with
+  `byte_size`/`try_byte_size` and read them with `byte_count`/`byte_count_u64`.
+  Typed getters return `Result`, since a raw count can exceed `MAX_BYTES`;
+  typed setters and constructors reject partial or oversized sizes. A
+  `usize::MAX`/`u64::MAX` "no limit" has no typed form; pass `MAX_BYTES`
+  (about 2 EiB) for an effectively unbounded budget.
 
 ### Breaking
 
@@ -24,6 +31,43 @@ The first breaking theme after the 0.15 provider release (see
   user, now keeps them as a private module (`moirai-executor`'s
   `hybrid::map_output`), so the collector's behaviour and tests are
   unchanged.
+
+### Deprecated
+
+- `moirai-core`: `SharedMemory::create`, `open` and (Unix) `create_with_mode`
+  for `create_sized`, `open_sized` and `create_with_mode_sized`.
+- `moirai-http`: the `ServerConfig` fields `max_header_bytes`,
+  `max_body_bytes` and `max_response_bytes` for `max_header_size`/
+  `with_max_header_size`, `max_body_size`/`with_max_body_size` and
+  `max_response_size`/`with_max_response_size`; the `WebSocketConfig` fields
+  `max_header_bytes` and `max_message_bytes` for `max_header_size`/
+  `with_max_header_size` and `max_message_size`/`with_max_message_size`;
+  `HttpClient::set_max_response_bytes` for `set_max_response_size`;
+  `codec::read_response` for `codec::read_response_within`.
+- `moirai-pal`: `UdpBufferConfig::with_receive`, `with_send`, `receive` and
+  `send` for `with_receive_size`, `with_send_size`, `receive_size` and
+  `send_size`; the `UdpBufferSizes` fields and getters `receive`/`send` for
+  `receive_size`/`send_size`; `WebSocketLimits::new` and `max_message_bytes`
+  for `with_message_size` and `max_message_size`; (wasm32)
+  `DroppedFile::size_bytes` and `DroppedFileAccess::size_bytes` for `size`,
+  `WebFile::size` for `byte_size`, `WebLocation::parameter` for
+  `parameter_within`.
+- `moirai-sync`: `ShardedResourcePool::new` and `take_at_least` for
+  `with_byte_budget` and `take_at_least_size`.
+- `moirai-async`: `bytes_received`/`bytes_sent` getters on `ServerStats` and
+  `UdpStats`, and getters plus fields on `TcpServerStats`, `UdpSocketStats`
+  and `ConnectionInfo`, for `data_received`/`data_sent`; `bytes_read`/
+  `bytes_written` getters and fields on `ConnectionStats` and `FileStats` for
+  `data_read`/`data_written`; `ConnectionStats::new` for `from_data`;
+  `ConnectionPool::record_io` for `record_data`.
+- `moirai-parallel`: `units_per_task` for `units_per_task_of`.
+
+Left raw, with no typed sibling: the `ServerConfig::new` and
+`WebSocketConfig::new` byte arguments, the `UdpBufferConfig` fields (QUIC
+still builds them until #831), the `ServerStats`/`UdpStats` atomic counters
+(their only write path), `SizeBounded::size` (the implementor hook under
+`byte_size`), `PerformanceMetrics::memory_used_bytes` (callers build the
+struct), `pub const` limits and the `unit_bytes` kernel arguments.
 
 ## moirai-core 0.15.4 — Unreleased
 

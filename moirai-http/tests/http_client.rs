@@ -3,6 +3,7 @@
 
 use moirai_async::io::{AsyncReadExt, AsyncWriteExt};
 use moirai_async::net::{TcpListener, TcpStream};
+use moirai_core::bytes::byte_size;
 use moirai_http::{HttpClient, WebSocketConfig, accept_websocket};
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream};
@@ -235,8 +236,8 @@ fn websocket_loopback_round_trip_releases_tracked_connection() {
         .expect("WebSocket server exchange must succeed");
     assert_eq!(stats.total_connections, 1);
     assert_eq!(stats.active_connections, 0);
-    assert!(stats.bytes_received > 0);
-    assert!(stats.bytes_sent > 0);
+    assert!(stats.data_received().expect("counter fits") > byte_size(0));
+    assert!(stats.data_sent().expect("counter fits") > byte_size(0));
 }
 
 #[derive(Debug)]

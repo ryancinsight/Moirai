@@ -22,17 +22,11 @@ pub struct UdpBufferConfig {
 impl UdpBufferConfig {
     /// Request a native receive-buffer size in bytes.
     ///
-    /// ```
-    /// use moirai_pal::net::UdpBufferConfig;
-    /// use std::num::NonZeroUsize;
-    ///
-    /// let size = NonZeroUsize::new(64 * 1024).expect("non-zero");
-    /// let buffers = UdpBufferConfig::default().with_receive(size);
-    /// assert_eq!(buffers.receive(), Some(size));
-    /// assert_eq!(buffers.send(), None);
-    /// buffers.validate().expect("fits the native option");
-    /// ```
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpBufferConfig::with_receive_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub const fn with_receive(mut self, size: NonZeroUsize) -> Self {
         self.receive = Some(size);
         self
@@ -40,6 +34,10 @@ impl UdpBufferConfig {
 
     /// Request a native send-buffer size in bytes.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpBufferConfig::with_send_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub const fn with_send(mut self, size: NonZeroUsize) -> Self {
         self.send = Some(size);
         self
@@ -47,12 +45,20 @@ impl UdpBufferConfig {
 
     /// Requested native receive-buffer size in bytes, if any.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpBufferConfig::receive_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub const fn receive(&self) -> Option<NonZeroUsize> {
         self.receive
     }
 
     /// Requested native send-buffer size in bytes, if any.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpBufferConfig::send_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub const fn send(&self) -> Option<NonZeroUsize> {
         self.send
     }
@@ -68,9 +74,11 @@ impl UdpBufferConfig {
     ///
     /// let buffers = UdpBufferConfig::default().with_receive_size(Some(byte_size(64 * 1024)))?;
     /// assert_eq!(buffers.receive_size(), Ok(Some(byte_size(64 * 1024))));
+    /// assert_eq!(buffers.send_size(), Ok(None));
+    /// buffers.validate()?;
     ///
     /// let cleared = buffers.with_receive_size(None)?;
-    /// assert_eq!(cleared.receive(), None);
+    /// assert_eq!(cleared.receive_size(), Ok(None));
     /// assert!(UdpBufferConfig::default().with_receive_size(Some(byte_size(0))).is_err());
     /// # Ok::<(), std::io::Error>(())
     /// ```
@@ -96,7 +104,7 @@ impl UdpBufferConfig {
     ///
     /// let buffers = UdpBufferConfig::default().with_send_size(Some(byte_size(32 * 1024)))?;
     /// assert_eq!(buffers.send_size(), Ok(Some(byte_size(32 * 1024))));
-    /// assert_eq!(buffers.with_send_size(None)?.send(), None);
+    /// assert_eq!(buffers.with_send_size(None)?.send_size(), Ok(None));
     /// # Ok::<(), std::io::Error>(())
     /// ```
     ///
@@ -115,8 +123,10 @@ impl UdpBufferConfig {
     /// use moirai_pal::net::UdpBufferConfig;
     /// use std::num::NonZeroUsize;
     ///
-    /// let size = NonZeroUsize::new(4096).expect("non-zero");
-    /// let buffers = UdpBufferConfig::default().with_receive(size);
+    /// let buffers = UdpBufferConfig {
+    ///     receive: NonZeroUsize::new(4096),
+    ///     send: None,
+    /// };
     /// assert_eq!(buffers.receive_size(), Ok(Some(byte_size(4096))));
     /// assert_eq!(UdpBufferConfig::default().receive_size(), Ok(None));
     /// ```
@@ -135,8 +145,10 @@ impl UdpBufferConfig {
     /// use moirai_pal::net::UdpBufferConfig;
     /// use std::num::NonZeroUsize;
     ///
-    /// let size = NonZeroUsize::new(8192).expect("non-zero");
-    /// let buffers = UdpBufferConfig::default().with_send(size);
+    /// let buffers = UdpBufferConfig {
+    ///     receive: None,
+    ///     send: NonZeroUsize::new(8192),
+    /// };
     /// assert_eq!(buffers.send_size(), Ok(Some(byte_size(8192))));
     /// ```
     ///
@@ -199,31 +211,38 @@ fn buffer_size(request: Option<NonZeroUsize>) -> Result<Option<ByteSize>, ByteSi
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UdpBufferSizes {
     /// Value returned by SO_RCVBUF in bytes.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpBufferSizes::receive_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub receive: usize,
     /// Value returned by SO_SNDBUF in bytes.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpBufferSizes::send_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub send: usize,
 }
 
 impl UdpBufferSizes {
     /// Value returned by `SO_RCVBUF` in bytes.
-    ///
-    /// ```
-    /// use moirai_pal::net::UdpBufferSizes;
-    /// use std::net::UdpSocket;
-    ///
-    /// let socket = UdpSocket::bind("127.0.0.1:0")?;
-    /// let sizes = UdpBufferSizes::read(&socket)?;
-    /// assert!(sizes.receive() > 0);
-    /// assert!(sizes.send() > 0);
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpBufferSizes::receive_size` with `moirai_core::bytes::ByteSize`"
+    )]
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub const fn receive(&self) -> usize {
         self.receive
     }
 
     /// Value returned by `SO_SNDBUF` in bytes.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `UdpBufferSizes::send_size` with `moirai_core::bytes::ByteSize`"
+    )]
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub const fn send(&self) -> usize {
         self.send
     }
@@ -233,14 +252,18 @@ impl UdpBufferSizes {
     /// ```
     /// use moirai_core::bytes::byte_size;
     /// use moirai_pal::net::UdpBufferSizes;
+    /// use std::net::UdpSocket;
     ///
-    /// let sizes = UdpBufferSizes { receive: 4096, send: 8192 };
-    /// assert_eq!(sizes.receive_size(), Ok(byte_size(4096)));
+    /// let socket = UdpSocket::bind("127.0.0.1:0")?;
+    /// let sizes = UdpBufferSizes::read(&socket)?;
+    /// assert!(sizes.receive_size()? > byte_size(0));
+    /// # Ok::<(), std::io::Error>(())
     /// ```
     ///
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the value is above
     /// [`moirai_core::bytes::MAX_BYTES`].
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub fn receive_size(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size_usize(self.receive)
     }
@@ -261,6 +284,7 @@ impl UdpBufferSizes {
     /// # Errors
     /// Returns [`ByteSizeError::TooLarge`] when the value is above
     /// [`moirai_core::bytes::MAX_BYTES`].
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub fn send_size(&self) -> Result<ByteSize, ByteSizeError> {
         try_byte_size_usize(self.send)
     }
@@ -269,6 +293,7 @@ impl UdpBufferSizes {
     ///
     /// # Errors
     /// Propagates a native socket-option read error.
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
     pub fn read(socket: &UdpSocket) -> io::Result<Self> {
         let socket = SockRef::from(socket);
         Ok(Self {
@@ -350,23 +375,24 @@ impl UdpConfig {
     /// Set the native queue requests.
     ///
     /// ```
+    /// use moirai_core::bytes::byte_size;
     /// use moirai_pal::net::{MulticastConfig, UdpBufferConfig, UdpConfig};
     /// use std::net::Ipv4Addr;
-    /// use std::num::NonZeroUsize;
     ///
-    /// let size = NonZeroUsize::new(32 * 1024).expect("non-zero");
+    /// let size = byte_size(32 * 1024);
     /// let multicast = MulticastConfig::V4 {
     ///     group: Ipv4Addr::new(239, 1, 2, 3),
     ///     interface: Ipv4Addr::UNSPECIFIED,
     /// };
     /// let config = UdpConfig::default()
-    ///     .with_buffers(UdpBufferConfig::default().with_send(size))
+    ///     .with_buffers(UdpBufferConfig::default().with_send_size(Some(size))?)
     ///     .with_broadcast(true)
     ///     .with_multicast(Some(multicast));
     ///
-    /// assert_eq!(config.buffers().send(), Some(size));
+    /// assert_eq!(config.buffers().send_size(), Ok(Some(size)));
     /// assert!(config.broadcast());
     /// assert_eq!(config.multicast(), Some(multicast));
+    /// # Ok::<(), std::io::Error>(())
     /// ```
     #[must_use]
     pub const fn with_buffers(mut self, buffers: UdpBufferConfig) -> Self {

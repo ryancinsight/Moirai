@@ -62,7 +62,7 @@ async fn read_request_inner<S: AsyncRead + Unpin>(
     config: &ServerConfig,
 ) -> io::Result<HttpRequest> {
     let (head, mut body) =
-        read_request_head(stream, config.max_header_bytes, config.max_header_count).await?;
+        read_request_head(stream, config.header_bytes(), config.max_header_count).await?;
     if head.version() != "HTTP/1.1" {
         return Err(invalid_data("HTTP server requires HTTP/1.1"));
     }
@@ -72,7 +72,7 @@ async fn read_request_inner<S: AsyncRead + Unpin>(
             "HTTP/1.1 request requires a non-empty Host header",
         ));
     }
-    let body_length = request_body_length(&head, config.max_body_bytes)?;
+    let body_length = request_body_length(&head, config.body_bytes())?;
     let remaining = body_length
         .checked_sub(body.len())
         .ok_or_else(|| invalid_data("HTTP request contains bytes beyond Content-Length"))?;
@@ -115,7 +115,7 @@ impl HttpConnection<AwaitingResponse> {
                 "HTTP response header count exceeds configured bound",
             ));
         }
-        let head = encode_response_head(&response, config.max_response_bytes)?;
+        let head = encode_response_head(&response, config.response_bytes())?;
 
         let body = if state.suppress_body {
             &[][..]

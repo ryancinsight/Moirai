@@ -125,21 +125,8 @@ fn encode_request_head(
     Ok(req)
 }
 
-/// [`read_response`] with a typed response limit.
-///
-/// # Errors
-/// As [`read_response`], and `InvalidInput` when `max_response_size` is not a
-/// whole number of bytes or does not fit in `usize`.
-pub async fn read_response_within<S: AsyncReadExt + Unpin>(
-    stream: &mut S,
-    is_head: bool,
-    max_response_size: moirai_core::bytes::ByteSize,
-) -> io::Result<Response> {
-    let max_response_bytes = moirai_core::bytes::byte_count(max_response_size)?;
-    read_response(stream, is_head, max_response_bytes).await
-}
-
-/// Parse a full HTTP response from `stream`. `is_head` suppresses body reading.
+/// Parse a full HTTP response of at most `max_response_size` from `stream`.
+/// `is_head` suppresses body reading. The limit covers headers and body.
 ///
 /// Interim `1xx` responses other than `101` are read and discarded until the
 /// final response arrives (RFC 9110 §15.2). `keep_alive` is set only when
@@ -148,10 +135,38 @@ pub async fn read_response_within<S: AsyncReadExt + Unpin>(
 /// pooled connection never carries a later message's bytes.
 ///
 /// # Errors
-/// Propagates I/O errors and returns `InvalidData` on malformed responses,
+/// Returns `InvalidInput` when `max_response_size` is not a whole number of
+/// bytes or does not fit in `usize`. Propagates I/O errors and returns
+/// `InvalidData` on malformed or oversized responses,
 /// conflicting or non-digit `Content-Length` values, or more than 32 interim
 /// responses.
+pub async fn read_response_within<S: AsyncReadExt + Unpin>(
+    stream: &mut S,
+    is_head: bool,
+    max_response_size: moirai_core::bytes::ByteSize,
+) -> io::Result<Response> {
+    let max_response_bytes = moirai_core::bytes::byte_count(max_response_size)?;
+    read_response_bytes(stream, is_head, max_response_bytes).await
+}
+
+/// Parse a full HTTP response of at most `max_response_bytes` from `stream`.
+///
+/// # Errors
+/// As [`read_response_within`], without the `InvalidInput` case.
+#[deprecated(
+    since = "0.16.0",
+    note = "use `read_response_within` with `moirai_core::bytes::ByteSize`"
+)]
 pub async fn read_response<S: AsyncReadExt + Unpin>(
+    stream: &mut S,
+    is_head: bool,
+    max_response_bytes: usize,
+) -> io::Result<Response> {
+    read_response_bytes(stream, is_head, max_response_bytes).await
+}
+
+/// [`read_response_within`] on a raw limit, for the client's hot path.
+pub(crate) async fn read_response_bytes<S: AsyncReadExt + Unpin>(
     stream: &mut S,
     is_head: bool,
     max_response_bytes: usize,
@@ -422,7 +437,7 @@ mod tests {
     }
 
     pub(super) fn read(data: Vec<u8>, max: usize) -> io::Result<Response> {
-        moirai::block_on(read_response(&mut MockReader::new(data), false, max))
+        moirai::block_on(read_response_bytes(&mut MockReader::new(data), false, max))
     }
 
     #[test]
@@ -533,7 +548,7 @@ mod tests {
                 max_read: 1,
                 ..MockReader::new(wire.to_vec())
             };
-            let response = moirai::block_on(read_response(&mut reader, false, wire.len()))
+            let response = moirai::block_on(read_response_bytes(&mut reader, false, wire.len()))
                 .expect("parse response at the inclusive limit");
             assert_eq!(response.body, b"hello");
             assert_eq!(response.keep_alive, keep_alive);
@@ -560,7 +575,7 @@ mod tests {
             max_read: 137,
             ..MockReader::new(wire)
         };
-        let response = moirai::block_on(read_response(&mut reader, false, len))
+        let response = moirai::block_on(read_response_bytes(&mut reader, false, len))
             .expect("parse data split across framing reads and body windows");
         assert_eq!(response.body, expected);
         assert_eq!(reader.pos, len);
@@ -576,7 +591,7 @@ mod tests {
                 max_read: 1,
                 ..MockReader::new(wire.to_vec())
             };
-            let err = moirai::block_on(read_response(&mut reader, false, 4096))
+            let err = moirai::block_on(read_response_bytes(&mut reader, false, 4096))
                 .expect_err("partial body framing must fail");
             assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
         }
