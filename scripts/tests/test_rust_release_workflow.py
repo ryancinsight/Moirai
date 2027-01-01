@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -59,20 +61,106 @@ def run(
 
 
 class RustReleaseWorkflowTests(unittest.TestCase):
-    def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
-        text = WORKFLOW.read_text(encoding="utf-8")
+    def assert_empty_cohort(self, text: str) -> None:
+        # This source contract accepts only the canonical release workflow
+        # mapping shape, not a subset of YAML key spellings. Otherwise quoted
+        # escapes, explicit pairs or a second `with` mapping can override an
+        # apparently valid empty selector without matching a key regex.
+        lines = text.splitlines()
+        # YAML permits any positive indentation width; an odd-width outer
+        # map can make the visible canonical job map a nested merge value.
+        # Reject alternate indentation before reasoning about fixed levels.
+        for line in lines:
+            content = line.lstrip()
+            if not content or content.startswith("#"):
+                continue
+            prefix = line[:len(line) - len(content)]
+            self.assertTrue(all(char == " " for char in prefix))
+            self.assertEqual(len(prefix) % 2, 0, f"noncanonical indentation: {line!r}")
+        root_keys = [line for line in lines if line and not line[0].isspace()
+                     and not line.startswith("#")]
+        self.assertEqual(root_keys, [
+            "name: Crates.io Release", "on:", "permissions:", "concurrency:", "jobs:",
+        ])
+        jobs = lines[lines.index("jobs:") + 1:]
+        # An extra nested prefix before the first two-space key is not a
+        # canonical jobs mapping, even if every indentation width is even.
+        first_job = next((line for line in jobs if line.strip()
+                          and not line.lstrip().startswith("#")), "")
+        self.assertEqual(first_job, "  verify-packages:")
+        job_keys = [line for line in jobs if re.match(r"^  \S", line)
+                    and not line.lstrip().startswith("#")]
+        self.assertEqual(job_keys, [
+            "  verify-packages:", "  release-package:", "  semver:",
+            "  publish:", "  publish-pending:",
+        ])
         pending = yaml_block(text, "publish-pending:", 2)
-        self.assertIn(
-            "uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@",
-            pending,
+        body = pending.splitlines()
+        self.assertEqual(len(body), 10)
+        self.assertRegex(
+            body[2],
+            r"^    uses: ryancinsight/atlas/\.github/workflows/crates-publish-pending\.yml@[0-9a-f]{40}$",
         )
-        self.assertRegex(pending, r"(?m)^      cohort-json: '\{\}'$")
-        self.assertEqual(text.count("cohort-json: '{}'"), 1)
+        self.assertRegex(body[7], r'^      rust-toolchain: "\d+\.\d+\.\d+"$')
+        self.assertEqual(body, [
+            "  publish-pending:",
+            "    if: github.event_name == 'push' || github.event_name == 'schedule'",
+            body[2],
+            "    permissions:",
+            "      contents: write # release tags for the published versions",
+            "      id-token: write # OIDC trusted publishing; no stored registry token.",
+            "    with:",
+            body[7],
+            "      semver-baseline-source: locked-registry",
+            "      cohort-json: '{}'",
+        ])
+        self.assertEqual(lines[lines.index("  publish-pending:"):], body)
 
         manual = yaml_block(text, "publish:", 2)
         self.assertIn("github.event_name == 'workflow_dispatch'", manual)
         self.assertIn("startsWith(github.event.release.tag_name, 'crate-')", manual)
         self.assertNotIn("cohort-json", manual)
+
+    def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assert_empty_cohort(text)
+        pending = yaml_block(text, "publish-pending:", 2)
+        uses = next(line.strip() for line in pending.splitlines()
+                    if line.strip().startswith("uses: "))
+        for damaged in (
+            text.replace("cohort-json: '{}'", "cohort-json: '" + json.dumps({"moirai-runtime": "0.0.0"}) + "'"),
+            text.replace("cohort-json: '{}'", "cohort-json: '" + json.dumps({"moirai-quic": "0.0.0"}) + "'"),
+            re.sub(r"(?m)^ +cohort-json: .*\n", "", text),
+            text + "\n      cohort-json: '{}'\n",
+            text + "\n      cohort-json: '" + json.dumps({"moirai-runtime": "0.0.0"}) + "'\n",
+            text + "\n      cohort-json : '{}'\n",
+            text + "\n      'cohort-json': '{}'\n",
+            text + '\n      "cohort-json": {}\n',
+            text + '\n      "cohort\\u002djson": \'{"moirai-runtime":"0.0.0"}\'\n',
+            text + '\n      ? cohort-json\n      : \'{"moirai-runtime":"0.0.0"}\'\n',
+            text + '\n    with: {cohort-json: \'{"moirai-runtime":"0.0.0"}\'}\n',
+            text + "\n    'with': {cohort-json: '{}'}\n",
+            text + "\n  'publish-pending': {}\n",
+            text + '\n? jobs\n: {}\n',
+            # A one-space map overrides the explicit pending job through
+            # YAML merge semantics; the two-space map then isn't the jobs map.
+            text.replace(
+                "jobs:\n",
+                "jobs:\n publish-pending: {if: \"github.event_name == 'push' || "
+                "github.event_name == 'schedule'\", " + uses + ", "
+                "permissions: {contents: write, id-token: write}, "
+                "with: {rust-toolchain: \"1.97.0\", semver-baseline-source: locked-registry, "
+                "cohort-json: '{\"moirai-runtime\":\"0.0.0\"}'}}\n <<:\n",
+                1,
+            ),
+            text.replace("jobs:\n", "jobs:\n x:\n", 1),
+            text.replace("jobs:\n", "jobs:\n    x:\n", 1),
+            text.replace("jobs:\n", "jobs:\n  <<:\n", 1),
+            text.replace("jobs:\n", "jobs:\n\tx:\n", 1),
+            text.replace("jobs:\n", "jobs:\n\u00a0x:\n", 1),
+        ):
+            with self.subTest(damaged=damaged[-120:]), self.assertRaises(AssertionError):
+                self.assert_empty_cohort(damaged)
 
     def assert_transport_qualification(self, release: str, native: str) -> None:
         paths = yaml_block(release, "pull_request:", 2)
@@ -82,7 +170,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("cargo package --locked --registry crates-io", package_gate)
         self.assertNotIn("--no-verify", package_gate)
         selected = {"moirai-http", "moirai-tls", "moirai-quic"}
-        self.assertLessEqual(selected, set(re.findall(r" -p ([A-Za-z0-9_-]+)", package_gate)))
+        self.assertLessEqual(selected | {"moirai-runtime"}, set(re.findall(r" -p ([A-Za-z0-9_-]+)", package_gate)))
         native_gate = yaml_block(native, "native:", 2)
         self.assertIn("runner: [ubuntu-24.04, macos-15, windows-latest]", native_gate)
         for command in ("cargo clippy --locked", "cargo nextest run --locked"):
@@ -100,6 +188,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
         for bad in (
             release.replace("      - '**/Cargo.toml'\n", ""),
             release.replace("-p moirai-quic", ""),
+            release.replace("-p moirai-runtime", ""),
             release.replace("cargo package --locked", "cargo package --no-verify --locked"),
         ):
             with self.assertRaises(AssertionError):
@@ -220,6 +309,54 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             self.assertEqual(planned.stdout, "")
             self.assertEqual(output.read_text(encoding="utf-8"), "count=0\n")
             self.assertEqual(list(workspace.iterdir()), [])
+
+            # Derive real local identities afresh rather than freeze an old
+            # released version. The at-rest selector stays empty; separately
+            # prove that the pinned parser admits a deliberate exact scope
+            # while rejecting stale, foreign and duplicate scopes.
+            scope_control = run(
+                [sys.executable, "-c", textwrap.dedent("""\
+                    import json, pathlib, runpy, sys, tomllib
+                    api = runpy.run_path(sys.argv[1])
+                    root = pathlib.Path(sys.argv[2])
+                    parse, select = api['parse_cohort'], api['cohort_packages']
+                    ws = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']
+                    packages = []
+                    for relative in ws['members']:
+                        p = tomllib.loads((root / relative / 'Cargo.toml').read_text())['package']
+                        version = p['version']
+                        if isinstance(version, dict):
+                            version = ws['package']['version']
+                        policy = p.get('publish')
+                        packages.append({'name': p['name'], 'version': version,
+                                         'publish': [] if policy is False else policy})
+                    local = {p['name']: p['version'] for p in packages}
+                    assert len(local) == len(packages)
+                    name, other = 'moirai-runtime', 'moirai-quic'
+                    version = local[name]
+                    wrong = '0.0.0' if version != '0.0.0' else '0.0.1'
+                    expected = {name: version}
+                    cohort = parse(json.dumps(expected))
+                    assert {p['name']: p['version'] for p in select(packages, cohort)} == expected
+                    assert select(packages, cohort, names=[name])
+                    assert select(packages, {}) == []
+                    entry = json.dumps(name) + ':' + json.dumps(version)
+                    assert 'unregistered-fixture' not in local
+                    for bad in [lambda: parse('{' + entry + ',' + entry + '}'),
+                                lambda: select(packages, {**cohort, 'unregistered-fixture': '1.0.0'}),
+                                lambda: select(packages, {name: wrong}),
+                                lambda: select(packages, cohort, names=[other]),
+                                lambda: select(packages, cohort, names=[name, name])]:
+                        try:
+                            bad()
+                        except SystemExit:
+                            pass
+                        else:
+                            raise AssertionError('unsafe scope was accepted')
+                    """), str(helper), str(ROOT)],
+                cwd=workspace,
+            )
+            self.assertEqual(scope_control.returncode, 0, scope_control.stderr)
 
             # Metrics 0.14.1's breaking notes must not classify Sync 0.14.1.
             # Keep the global history and require the nearest package changelog
