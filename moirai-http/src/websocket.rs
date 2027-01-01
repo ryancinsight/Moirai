@@ -83,7 +83,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocketStream<S> {
         if self.closed {
             return Err(closed_error());
         }
-        if payload.len() > self.config.max_message_bytes {
+        if payload.len() > self.config.message_bytes() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "WebSocket message exceeds configured byte bound",
@@ -176,7 +176,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocketStream<S> {
             }
             let mask = self.read_mask().await?;
             if opcode == BINARY {
-                if payload_length > self.config.max_message_bytes {
+                if payload_length > self.config.message_bytes() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "WebSocket message exceeds configured byte bound",

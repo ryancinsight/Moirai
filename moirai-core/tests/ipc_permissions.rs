@@ -3,6 +3,7 @@
 //! memory descriptors do not support the previous fchmod fixture.
 #![cfg(all(unix, feature = "std"))]
 
+use moirai_core::bytes::byte_size;
 use moirai_core::ipc::{IpcError, SharedMemory, SharedQueue};
 use std::{
     ffi::CString,
@@ -76,8 +77,8 @@ fn verify_cleanup(name: &str) {
 fn created_segments_are_owner_read_write_only() {
     let _trace = trace();
     let name = format!("/moi_{:x}_owner", std::process::id());
-    let creator =
-        tracing::info_span!("arrange").in_scope(|| create(|| SharedMemory::create(&name, 4096)));
+    let creator = tracing::info_span!("arrange")
+        .in_scope(|| create(|| SharedMemory::create_sized(&name, byte_size(4096))));
     let status = tracing::info_span!("act").in_scope(|| inspect(&name).expect("live segment"));
     tracing::info_span!("assert").in_scope(|| {
         assert_eq!(status.st_mode & 0o777, 0o600);
@@ -92,10 +93,11 @@ fn created_segments_are_owner_read_write_only() {
 fn create_with_mode_opt_in_round_trips_at_0600() {
     let _trace = trace();
     let name = format!("/moi_{:x}_explicit", std::process::id());
-    let creator = tracing::info_span!("arrange")
-        .in_scope(|| create(|| SharedMemory::create_with_mode(&name, 4096, 0o600)));
+    let creator = tracing::info_span!("arrange").in_scope(|| {
+        create(|| SharedMemory::create_with_mode_sized(&name, byte_size(4096), 0o600))
+    });
     let opener = tracing::info_span!("act")
-        .in_scope(|| SharedMemory::open(&name, 4096).expect("owner can open"));
+        .in_scope(|| SharedMemory::open_sized(&name, byte_size(4096)).expect("owner can open"));
     tracing::info_span!("assert").in_scope(|| {
         // SAFETY: neither handle writes during the shared borrow.
         assert_eq!(unsafe { opener.as_slice() }.len(), 4096);
@@ -111,11 +113,13 @@ fn open_rejects_group_or_other_accessible_segments() {
     let name = format!("/moi_{:x}_raw", std::process::id());
     for mode in [0o640, 0o604, 0o666] {
         let creator = tracing::info_span!("arrange", mode).in_scope(|| {
-            let creator = create(|| SharedMemory::create_with_mode(&name, 4096, mode));
+            let creator =
+                create(|| SharedMemory::create_with_mode_sized(&name, byte_size(4096), mode));
             assert!(verify_mode(&name, mode) >= 4096);
             creator
         });
-        let result = tracing::info_span!("act").in_scope(|| SharedMemory::open(&name, 4096));
+        let result = tracing::info_span!("act")
+            .in_scope(|| SharedMemory::open_sized(&name, byte_size(4096)));
         tracing::info_span!("assert").in_scope(|| {
             assert!(matches!(result, Err(IpcError::PermissionDenied)));
             drop(creator);
@@ -139,7 +143,7 @@ fn open_rejects_a_squatted_queue_segment() {
     let (queue, memory) = tracing::info_span!("act").in_scope(|| {
         (
             SharedQueue::<u32>::open(&name, 4),
-            SharedMemory::open(&name, total),
+            SharedMemory::open_sized(&name, byte_size(total)),
         )
     });
     tracing::info_span!("assert").in_scope(|| {

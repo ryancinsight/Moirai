@@ -143,7 +143,7 @@ pub struct SharedMemory {
 
 /// Default POSIX creation mode: owner read/write only. A umask only clears
 /// bits, so `0o600` reaches the object intact; only the explicit
-/// [`SharedMemory::create_with_mode`] opt-in adds group/other bits.
+/// [`SharedMemory::create_with_mode_sized`] opt-in adds group/other bits.
 #[cfg(unix)]
 const DEFAULT_SEGMENT_MODE: u32 = 0o600;
 
@@ -172,7 +172,7 @@ impl SharedMemory {
     /// Create a new shared memory segment, visible only to the creating user.
     ///
     /// The object is created mode `0o600`, so no other user can read or write
-    /// it however permissive the umask is. [`SharedMemory::open`] refuses any
+    /// it however permissive the umask is. [`SharedMemory::open_sized`] refuses any
     /// segment that is not owned by the current effective user or that carries
     /// group/other permission bits, which is what stops another local user
     /// from pre-creating (squatting) a predictable queue name and then reading
@@ -184,8 +184,8 @@ impl SharedMemory {
     /// an unbacked page. `reserve_backing_store` covers the Unix targets that
     /// cannot make that reservation.
     #[cfg(unix)]
-    pub fn create(name: &str, size: usize) -> Result<Self, IpcError> {
-        Self::create_with_mode(name, size, DEFAULT_SEGMENT_MODE)
+    pub(crate) fn create_bytes(name: &str, size: usize) -> Result<Self, IpcError> {
+        Self::create_with_mode_bytes(name, size, DEFAULT_SEGMENT_MODE)
     }
 
     /// Create a new shared memory segment with an explicit POSIX mode.
@@ -193,13 +193,17 @@ impl SharedMemory {
     /// This is the opt-in for callers that manage access out of band (for
     /// example a broker that hands the name to a known peer and polices reads
     /// itself). Only the low nine bits of `mode` reach `shm_open`; the umask
-    /// still applies on top of them. Note that [`SharedMemory::open`] only
+    /// still applies on top of them. Note that [`SharedMemory::open_sized`] only
     /// attaches to segments owned by the current effective user with no
     /// group/other permission bits, so a segment created with such bits set
     /// cannot be reopened through `open` — by design, since widening the mode
     /// reopens the squatting and eavesdropping attacks `create` closes.
     #[cfg(unix)]
-    pub fn create_with_mode(name: &str, size: usize, mode: u32) -> Result<Self, IpcError> {
+    pub(crate) fn create_with_mode_bytes(
+        name: &str,
+        size: usize,
+        mode: u32,
+    ) -> Result<Self, IpcError> {
         use std::ffi::CString;
 
         let mapping_length = unix_mapping_length(size)?;
@@ -279,7 +283,7 @@ impl SharedMemory {
     /// another user or carrying group/other bits — otherwise a local user
     /// could squat a predictable queue name and read or inject its messages.
     #[cfg(unix)]
-    pub fn open(name: &str, size: usize) -> Result<Self, IpcError> {
+    pub(crate) fn open_bytes(name: &str, size: usize) -> Result<Self, IpcError> {
         use std::ffi::CString;
 
         let mapping_length = unix_mapping_length(size)?;
@@ -347,7 +351,7 @@ impl SharedMemory {
 
     /// Create a new shared memory segment
     #[cfg(windows)]
-    pub fn create(name: &str, size: usize) -> Result<Self, IpcError> {
+    pub(crate) fn create_bytes(name: &str, size: usize) -> Result<Self, IpcError> {
         if size == 0 {
             return Err(IpcError::InvalidArgument);
         }
@@ -408,7 +412,7 @@ impl SharedMemory {
 
     /// Open an existing shared memory segment
     #[cfg(windows)]
-    pub fn open(name: &str, size: usize) -> Result<Self, IpcError> {
+    pub(crate) fn open_bytes(name: &str, size: usize) -> Result<Self, IpcError> {
         if size == 0 {
             return Err(IpcError::InvalidArgument);
         }
@@ -474,13 +478,61 @@ impl SharedMemory {
     }
 }
 
+impl SharedMemory {
+    /// Create a new shared memory segment of `size` bytes.
+    ///
+    /// # Errors
+    /// As [`SharedMemory::create_sized`].
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `SharedMemory::create_sized` with `moirai_core::bytes::ByteSize`"
+    )]
+    pub fn create(name: &str, size: usize) -> Result<Self, IpcError> {
+        Self::create_bytes(name, size)
+    }
+
+    /// Create a new shared memory segment of `size` bytes with an explicit
+    /// POSIX mode.
+    ///
+    /// # Errors
+    /// As [`SharedMemory::create_with_mode_sized`].
+    #[cfg(unix)]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `SharedMemory::create_with_mode_sized` with `moirai_core::bytes::ByteSize`"
+    )]
+    pub fn create_with_mode(name: &str, size: usize, mode: u32) -> Result<Self, IpcError> {
+        Self::create_with_mode_bytes(name, size, mode)
+    }
+
+    /// Open an existing shared memory segment of at least `size` bytes.
+    ///
+    /// # Errors
+    /// As [`SharedMemory::open_sized`].
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `SharedMemory::open_sized` with `moirai_core::bytes::ByteSize`"
+    )]
+    pub fn open(name: &str, size: usize) -> Result<Self, IpcError> {
+        Self::open_bytes(name, size)
+    }
+}
+
 /// A typed segment size as the raw byte length the platform calls take.
 fn segment_length(size: ByteSize) -> Result<usize, IpcError> {
     byte_count(size).map_err(|_| IpcError::InvalidArgument)
 }
 
 impl SharedMemory {
-    /// [`SharedMemory::create`] with a typed segment size.
+    /// Create a new shared memory segment of `size`, visible only to the
+    /// creating user.
+    ///
+    /// On Unix the object is created mode `0o600` whatever the umask, and
+    /// [`SharedMemory::open_sized`] refuses a segment owned by another user or
+    /// carrying group/other bits, so another local user cannot squat a
+    /// predictable name. The object's backing store is reserved here, so a
+    /// segment larger than the store fails with the kernel's `ENOSPC` instead
+    /// of raising `SIGBUS` on the first write to an unbacked page.
     ///
     /// ```
     /// # #[cfg(unix)] {
@@ -496,13 +548,20 @@ impl SharedMemory {
     ///
     /// # Errors
     /// Returns [`IpcError::InvalidArgument`] when `size` is not a whole number
-    /// of bytes, does not fit in `usize`, or is zero, and otherwise the errors
-    /// of [`SharedMemory::create`].
+    /// of bytes, does not fit in `usize`, or is zero, and otherwise the
+    /// platform's error for the name or the mapping.
     pub fn create_sized(name: &str, size: ByteSize) -> Result<Self, IpcError> {
-        Self::create(name, segment_length(size)?)
+        Self::create_bytes(name, segment_length(size)?)
     }
 
-    /// [`SharedMemory::create_with_mode`] with a typed segment size.
+    /// Create a new shared memory segment of `size` with an explicit POSIX
+    /// mode.
+    ///
+    /// The opt-in for callers that manage access out of band. Only the low
+    /// nine bits of `mode` reach `shm_open`, and the umask still applies.
+    /// [`SharedMemory::open_sized`] attaches only to segments owned by the
+    /// current effective user with no group/other bits, so a segment created
+    /// with such bits cannot be reopened through it.
     ///
     /// ```
     /// use moirai_core::bytes::byte_size;
@@ -515,14 +574,18 @@ impl SharedMemory {
     ///
     /// # Errors
     /// Returns [`IpcError::InvalidArgument`] when `size` is not a whole number
-    /// of bytes, does not fit in `usize`, or is zero, and otherwise the errors
-    /// of [`SharedMemory::create_with_mode`].
+    /// of bytes, does not fit in `usize`, or is zero, and otherwise the
+    /// platform's error for the name or the mapping.
     #[cfg(unix)]
     pub fn create_with_mode_sized(name: &str, size: ByteSize, mode: u32) -> Result<Self, IpcError> {
-        Self::create_with_mode(name, segment_length(size)?, mode)
+        Self::create_with_mode_bytes(name, segment_length(size)?, mode)
     }
 
-    /// [`SharedMemory::open`] with a typed segment size.
+    /// Open an existing shared memory segment of at least `size`.
+    ///
+    /// A segment smaller than `size` is rejected, since the pages past its end
+    /// are not backed. On Unix a segment owned by another user or carrying
+    /// group/other bits is rejected with [`IpcError::PermissionDenied`].
     ///
     /// ```
     /// # #[cfg(unix)] {
@@ -537,10 +600,10 @@ impl SharedMemory {
     ///
     /// # Errors
     /// Returns [`IpcError::InvalidArgument`] when `size` is not a whole number
-    /// of bytes, does not fit in `usize`, or is zero, and otherwise the errors
-    /// of [`SharedMemory::open`].
+    /// of bytes, does not fit in `usize`, or is zero, or the segment is
+    /// smaller than `size`, and otherwise the platform's error.
     pub fn open_sized(name: &str, size: ByteSize) -> Result<Self, IpcError> {
-        Self::open(name, segment_length(size)?)
+        Self::open_bytes(name, segment_length(size)?)
     }
 }
 

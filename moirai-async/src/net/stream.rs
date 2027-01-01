@@ -76,7 +76,7 @@ impl TcpStream {
     fn record_io(&self, bytes_received: u64, bytes_sent: u64) {
         if let Some(id) = self.connection_id {
             self.connection_pool
-                .record_io(id, bytes_received, bytes_sent);
+                .record_bytes(id, bytes_received, bytes_sent);
         }
     }
 
