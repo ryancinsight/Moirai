@@ -100,8 +100,9 @@ struct), `pub const` limits and the `unit_bytes` kernel arguments.
 
 ## moirai-tls — Unreleased
 
-- [patch] The crate docs now say the raw `rustls` re-exports move behind the
-  `rustls-compat` feature in 0.21.0, as the roadmap has it, not 0.15.0.
+- [patch] The crate docs and README now say the raw `rustls` re-exports move
+  behind the `rustls-compat` feature in 0.21.0, as the roadmap has it, not
+  0.15.0.
 
 ## moirai-core 0.15.4 — Unreleased
 
