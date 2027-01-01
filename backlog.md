@@ -7,6 +7,10 @@
 
 ## Scheduler memory ownership [patch]
 
+- [patch] Scheduler 0.15.4 keeps the resize model on the production
+  synchronization imports. Track the intermittent Nextest handle diagnostic
+  in #1047 and the shared endpoint allocation in
+  [Mnemosyne #466](https://github.com/ryancinsight/Mnemosyne/issues/466).
 - [patch] Scheduler 0.15.3 routes descriptors, slots and states through
   Mnemosyne and removes the retirement vector. Check hosted integration
   and the published archive. The endpoint Arc still uses the process

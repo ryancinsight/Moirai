@@ -5,6 +5,14 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-scheduler 0.15.4 — Unreleased
+
+### Fixed
+
+- [patch] The resize-gate model now uses the deque synchronization provider
+  for shared ownership and atomics. Standalone model builds no longer
+  import unused atomic operations (#1047).
+
 ## moirai-scheduler 0.15.3 — Unreleased
 
 ### Fixed

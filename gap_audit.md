@@ -1,5 +1,19 @@
 # Moirai gap audit
 
+## Resize-gate model imports [patch]
+
+At 18237556 the standalone model compiled the full deque import list but
+used only two of its atomic names. The following check failed on both
+unused imports and now passes for Scheduler 0.15.4 (#1047).
+
+`RUSTFLAGS="--cfg loom" cargo rustc --locked -p moirai-scheduler --test loom_chase_lev_resize_gate -- -D warnings`
+
+Select the atomic module and Arc together under the same cfg. Production
+and the model now import their individual operations at the point of use.
+The model denies unused imports. The gate source, memory orderings and
+exploration bounds are unchanged. The concurrent 20-case run did not
+reproduce the intermittent Nextest handle warning. Its cause remains open.
+
 ## Package verification concurrency [patch] — #1062
 
 On 2fdd8032, PRs #1056, #1057 and #1058 shared the same group. Both
