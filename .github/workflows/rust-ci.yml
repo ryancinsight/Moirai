@@ -678,6 +678,10 @@ jobs:
               complete_empties_waiter_before_publishing_ready \
               reentrant_wake_can_take_and_unwind close_exposes_an_empty_slot_before_join \
               --test-threads=1
+            MIRIFLAGS="-Zmiri-seed=1 -Zmiri-preemption-rate=1.0 $model" \
+              cargo miri test --locked -p moirai-async --lib -- \
+              single_allocation_task_round_trips over_aligned_and_zst_tasks \
+              concurrent_future_drop_panic_and_handle_teardown --test-threads=1
           done
 
       - name: Interpret the utility queue and result-cell tests
