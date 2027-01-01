@@ -1,5 +1,20 @@
 # Moirai gap audit
 
+## Core 0.15.4 — POSIX ownership tests [patch]
+
+On macOS at bedbc950 both permissive-mode fixtures stopped at fchmod
+before calling the open APIs. A dedicated integration binary serializes
+creation under a temporary mask, restores it on scope exit and observes
+the actual permissions with fstat. The production queue constructor
+supplies the header and mapping lifetime. The test no longer writes a
+guessed field offset. Every creator owns unlink on unwind and normal
+completion checks that the name disappeared.
+
+All four cases pass with inherited masks 000, 022, 077 and 777.
+The default suite passes 156 tests and std without the provider passes
+155. Hosted Linux and macOS results remain pending. No production
+permission or mapping logic changed.
+
 ## Core 0.15.3 — Hosted no-default coverage [patch]
 
 At b46cc46e the no-default suite failed compilation with 47 unit and
@@ -13,7 +28,7 @@ Without std, both constructors preserve the ID and a handle for a 128-byte
 output occupies exactly the ID size. The native minimal and no-std marker
 suites each pass 42 tests. Mnemosyne alone passes 43 including the hook
 test. This checks host execution of a no_std library. Bare-metal execution
-is outside this evidence. Two macOS IPC fixtures still fail with std (#1055).
+is outside this evidence. Core 0.15.4 addresses the two macOS fixtures (#1055).
 
 ## Chase-Lev buffer ownership [patch]
 
