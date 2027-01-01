@@ -209,7 +209,7 @@ fn async_iterator_comparison(c: &mut Criterion) {
     let data = source_data();
     let delayed_data = delayed_source_data();
     let runtime = Builder::new_multi_thread()
-        .worker_threads(num_cpus::get().max(1))
+        .worker_threads(std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get))
         .enable_all()
         .build()
         .expect("tokio benchmark runtime must build");

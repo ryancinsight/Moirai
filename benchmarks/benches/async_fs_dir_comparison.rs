@@ -93,7 +93,7 @@ fn async_fs_dir_comparison(c: &mut Criterion) {
     let moirai_dir_all_path = benchmark_path("moirai-dir-all");
     let tokio_dir_all_path = benchmark_path("tokio-dir-all");
     let runtime = Builder::new_multi_thread()
-        .worker_threads(num_cpus::get().max(1))
+        .worker_threads(std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get))
         .enable_all()
         .build()
         .expect("tokio benchmark runtime must build");
