@@ -21,6 +21,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selection as slots and states. Growth links the displaced generation
   directly, removing the retirement vector and its separate mutex (#1041).
 
+## moirai-core 0.15.4 — Unreleased
+
+### Fixed
+
+- [patch] Exercise shared-memory access checks on Darwin using explicit
+  creation modes and a real queue in an isolated test process (#1055).
+
+## moirai-core 0.15.3 — Unreleased
+
+### Fixed
+
+- [patch] Restore hosted no-default Core tests for both allocator choices
+  and check handle identity with and without result storage (#1054).
+
 ## CI — Unreleased
 
 - [patch] Isolate package verification by pull request while preserving
@@ -33,6 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [patch] Route Chase-Lev state arrays through the same allocator as task
   slots. Default builds now report both regions through Mnemosyne hooks.
   Verify growth across signed index wrap (#1041, #1042).
+
+## moirai-core 0.15.2 — Unreleased
+
+### Changed
+
+- Allocate fixed pool slots with Core's cache-aligned allocator. Default
+  builds use Mnemosyne for LockFreeStack, GlobalPool and MemoryPool (#1052).
 
 ## moirai-http 0.15.0, moirai-tls 0.15.0, moirai-quic 0.13.0 — Unreleased
 

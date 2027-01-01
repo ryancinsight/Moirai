@@ -8,6 +8,16 @@ concurrency library: the task, executor, and scheduler traits every other Moirai
 crate builds on, plus the channel, communication, memory-pool, and coroutine
 primitives they share.
 
+Fixed slots in `LockFreeStack`, `GlobalPool` and `MemoryPool` use one
+cache-aligned region per nonempty pool. The default `mnemosyne` feature
+selects Mnemosyne for allocation and release. Disabling that feature
+selects the host allocator. Payloads retain their own allocation policy.
+
+Run the portable contracts with `cargo nextest run -p moirai-core --no-default-features`.
+Add `--features mnemosyne` to exercise provider ownership without the std
+API. The host test harness supplies threads and panic handling. Enabling
+`std` in Core also enables channels and blocking task results.
+
 Modules: `task`, `executor`, `scheduler`, `error`, `channel`, `communication`,
 `memory`, `pool`, `coroutine`, `ipc`, `platform`.
 

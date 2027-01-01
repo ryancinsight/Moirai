@@ -11,7 +11,9 @@
 //! (generation counter packed beside the index) is analogous but the list
 //! discipline differs materially.
 
+mod storage;
 use crate::platform::*;
+use storage::Nodes;
 
 /// Sentinel index terminating a freelist chain.
 const SENTINEL: u32 = u32::MAX;
@@ -65,7 +67,8 @@ struct AlignedAtomicUsize(AtomicUsize);
 ///
 /// # Safety
 /// This implementation uses a pre-allocated array of slots with a generation counter
-/// packed in an `AtomicU64` to prevent ABA problems and use-after-free without blocking.
+/// packed in an `AtomicU64`. The tag distinguishes head changes until its
+/// 32-bit generation wraps. The outstanding wraparound proof is tracked in #1053.
 ///
 /// # Capacity
 /// The slot array is fixed at construction; [`Self::push`] returns the item back
@@ -77,7 +80,7 @@ struct AlignedAtomicUsize(AtomicUsize);
 /// - Pop: O(1) amortized, < 30ns
 /// - Thread-safe: All operations are lock-free
 pub struct LockFreeStack<T> {
-    nodes: Box<[StackNode<T>]>,
+    nodes: Nodes<T>,
     occupied_head: AlignedAtomicU64,
     free_head: AlignedAtomicU64,
     len: AlignedAtomicUsize,
@@ -106,26 +109,8 @@ impl<T> LockFreeStack<T> {
     /// Panics if `capacity >= u32::MAX` (the sentinel index must stay unused).
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
-        assert!(
-            capacity < SENTINEL as usize,
-            "LockFreeStack capacity must be < u32::MAX"
-        );
-        let mut nodes = Vec::with_capacity(capacity);
-        for i in 0..capacity {
-            nodes.push(StackNode {
-                data: UnsafeCell::new(MaybeUninit::uninit()),
-                next: AtomicU32::new(
-                    u32::try_from(i).expect("invariant: i < capacity < u32::MAX (asserted above)")
-                        + 1,
-                ),
-            });
-        }
-        if capacity > 0 {
-            nodes[capacity - 1].next.store(SENTINEL, Ordering::Relaxed);
-        }
-
         Self {
-            nodes: nodes.into_boxed_slice(),
+            nodes: Nodes::new(capacity),
             occupied_head: AlignedAtomicU64(AtomicU64::new(
                 PackedState {
                     index: SENTINEL,

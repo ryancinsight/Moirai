@@ -20,10 +20,25 @@ this release.
 - [x] [patch] Observe zero owner-thread host allocations across growth and shrink and eleven matched Mnemosyne allocations and frees. Verify recovery after a claim unwinds and preserve endpoint unwind traits.
 - [ ] [patch] Qualify hosted checks and the registry archive after approval. Audit the shared endpoint separately.
 
+### Core 0.15.4 [patch]
+
+- [x] [patch] Verify exact modes, public admission and cleanup under four inherited masks (#1055).
+- [ ] [patch] Confirm hosted macOS and Linux coverage and the published archive.
+
+### Core 0.15.3 [patch]
+
+- [x] [patch] Exercise no-default, no-std marker and Mnemosyne-only configurations (#1054).
+- [ ] [patch] Verify hosted CI and packaged feature tests after integration.
+
+### Core 0.15.2 [patch]
+
+- [x] [patch] Verify allocation ownership and remote unwind and segment alignment for fixed pool slots (#1052).
+- [ ] [patch] Verify hosted checks and published Core consumption.
+
 ### Package verification [patch]
 
 - [x] [patch] Check distinct PR keys and stable release keys (#1062).
-- [ ] [patch] Verify hosted package receipts for overlapping PRs.
+- [x] [patch] Verify hosted package receipts for overlapping PRs #1046 and #1049.
 
 ### Scheduler 0.15.2 [patch]
 
