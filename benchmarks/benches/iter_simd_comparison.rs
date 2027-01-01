@@ -2,8 +2,9 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use moirai_iter::simd_iter::SimdSliceIter;
+use std::hint::black_box;
 
 const WORK_ITEMS: usize = 32 * 1024;
 
