@@ -225,6 +225,29 @@ pub struct UdpBufferSizes {
 }
 
 impl UdpBufferSizes {
+    /// Buffer sizes from typed receive and send sizes.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_pal::net::UdpBufferSizes;
+    ///
+    /// let sizes = UdpBufferSizes::from_sizes(byte_size(64 * 1024), byte_size(32 * 1024))?;
+    /// assert_eq!(sizes.receive_size(), Ok(byte_size(64 * 1024)));
+    /// assert_eq!(sizes.send_size(), Ok(byte_size(32 * 1024)));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError`] when either size is not a whole number of
+    /// bytes or does not fit in `usize`.
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
+    pub fn from_sizes(receive: ByteSize, send: ByteSize) -> Result<Self, ByteSizeError> {
+        Ok(Self {
+            receive: byte_count(receive)?,
+            send: byte_count(send)?,
+        })
+    }
+
     /// Value returned by `SO_RCVBUF` in bytes.
     #[must_use]
     #[deprecated(

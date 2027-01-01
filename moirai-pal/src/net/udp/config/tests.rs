@@ -301,6 +301,16 @@ fn typed_buffer_sizes_round_trip_clear_and_reject_out_of_range() {
         );
     }
 
+    let sizes = UdpBufferSizes::from_sizes(byte_size(4096), byte_size(2048)).expect("whole bytes");
+    assert_eq!(
+        (sizes.receive_size(), sizes.send_size()),
+        (Ok(byte_size(4096)), Ok(byte_size(2048)))
+    );
+    assert_eq!(
+        UdpBufferSizes::from_sizes(partial, byte_size(1)),
+        Err(ByteSizeError::NotWholeBytes)
+    );
+
     let unbounded = UdpBufferConfig {
         receive: Some(NonZeroUsize::MAX),
         send: Some(NonZeroUsize::MAX),

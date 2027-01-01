@@ -37,7 +37,7 @@ Every `rustls` type on the API has a Moirai-owned counterpart
 `TlsClientConfig`, `TlsServerConfig`, `TlsClientStream`, `TlsAcceptor`,
 `TlsServerStream`, `TlsError`) that converts to and from the raw type. The
 raw `rustls` re-exports remain and move behind a `rustls-compat` feature in
-0.15.0.
+0.21.0.
 
 Full documentation: <https://docs.rs/moirai-tls>
 
