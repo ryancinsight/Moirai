@@ -5,6 +5,11 @@ use super::slab::SlabAllocator;
 use super::stack::LockFreeStack;
 use super::wrapper::TaskWrapper;
 use crate::{Priority, TaskId};
+use std::{
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 
 #[test]
 fn test_lock_free_stack() {

@@ -54,6 +54,25 @@ still builds them until #831), the `ServerStats`/`UdpStats` atomic counters
 `byte_size`), `PerformanceMetrics::memory_used_bytes` (callers build the
 struct), `pub const` limits and the `unit_bytes` kernel arguments.
 
+## moirai-core 0.15.4 — Unreleased
+
+### Fixed
+
+- [patch] Exercise shared-memory access checks on Darwin using explicit
+  creation modes and a real queue in an isolated test process (#1055).
+
+## moirai-core 0.15.3 — Unreleased
+
+### Fixed
+
+- [patch] Restore hosted no-default Core tests for both allocator choices
+  and check handle identity with and without result storage (#1054).
+
+## CI — Unreleased
+
+- [patch] Isolate package verification by pull request while preserving
+  publication concurrency and the empty automatic cohort (#1062).
+
 ## moirai-scheduler 0.15.2 — Unreleased
 
 ### Fixed
@@ -61,6 +80,13 @@ struct), `pub const` limits and the `unit_bytes` kernel arguments.
 - [patch] Route Chase-Lev state arrays through the same allocator as task
   slots. Default builds now report both regions through Mnemosyne hooks.
   Verify growth across signed index wrap (#1041, #1042).
+
+## moirai-core 0.15.2 — Unreleased
+
+### Changed
+
+- Allocate fixed pool slots with Core's cache-aligned allocator. Default
+  builds use Mnemosyne for LockFreeStack, GlobalPool and MemoryPool (#1052).
 
 ## moirai-http 0.15.0, moirai-tls 0.15.0, moirai-quic 0.13.0 — Unreleased
 
