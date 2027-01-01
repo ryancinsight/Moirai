@@ -7,7 +7,7 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion, Throughput};
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
 use moirai_transport::{
     payload::{DevicePayloadRegion, ThreadPayloadRegion, TransportPayload},
     safe_channel::{
@@ -15,6 +15,7 @@ use moirai_transport::{
     },
     Address, TransportManager,
 };
+use std::hint::black_box;
 use std::sync::Arc;
 
 const PAYLOAD_REPETITIONS: usize = 8;

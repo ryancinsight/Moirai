@@ -2,9 +2,10 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use moirai_iter::ParallelSliceMut as MoiraiParallelSliceMut;
 use rayon::slice::ParallelSliceMut as RayonParallelSliceMut;
+use std::hint::black_box;
 
 /// Small input: recursion stays shallow, so this row measures per-call overhead
 /// rather than the parallel decomposition.

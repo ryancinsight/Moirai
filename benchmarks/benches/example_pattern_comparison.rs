@@ -6,9 +6,10 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use criterion::{criterion_group, criterion_main, Criterion};
 use moirai::Moirai;
 use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
+use std::hint::black_box;
 use std::time::Duration;
 use tokio::sync::mpsc;
 

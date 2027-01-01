@@ -2,7 +2,7 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
+use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use moirai_iter::parallel::Either as MoiraiEither;
 use moirai_iter::parallel::IndexedParallelIterator as MoiraiIndexedParallelIterator;
 use moirai_iter::parallel::IntoParallelIterator as MoiraiIntoParallelIterator;
@@ -12,6 +12,7 @@ use rayon::iter::Either as RayonEither;
 use rayon::iter::IndexedParallelIterator as RayonIndexedParallelIterator;
 use rayon::prelude::*;
 use std::collections::LinkedList;
+use std::hint::black_box;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 

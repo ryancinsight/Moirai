@@ -2,7 +2,8 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
+use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
+use std::hint::black_box;
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Builder;
@@ -191,7 +192,7 @@ fn async_fs_comparison(c: &mut Criterion) {
     let moirai_remove_path = benchmark_path("moirai-remove");
     let tokio_remove_path = benchmark_path("tokio-remove");
     let runtime = Builder::new_multi_thread()
-        .worker_threads(num_cpus::get().max(1))
+        .worker_threads(std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get))
         .enable_all()
         .build()
         .expect("tokio benchmark runtime must build");
