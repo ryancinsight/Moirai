@@ -2,6 +2,12 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Cross-feature memory ownership [arch]
+
+- [arch] Seek sign-off on [ADR 0097](docs/adr/0097-memory-ownership.md)
+  for #1041. Require provider support for standalone Core before retiring
+  the host path. Keep #1059 open until published alignment tests pass.
+
 ## Scheduler memory ownership [patch]
 
 - [patch] Scheduler 0.15.2 uses one allocator selection for Chase-Lev

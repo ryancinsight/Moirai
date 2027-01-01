@@ -1,5 +1,38 @@
 # Moirai gap audit
 
+## Cross-feature memory ownership [arch]
+
+At fc999087, running `cargo tree --locked -p moirai-scheduler
+--no-default-features -e normal --format '{p} {f}'` shows Scheduler
+without features and Core with default, mnemosyne and std.
+
+On arm64 macOS the local integration of #1058 and #1049 (6e8d467f)
+used a System counter and Mnemosyne hooks. An external consumer pushed
+one minimum capacity of distinct integers, popped in reverse order,
+shrank to the minimum and dropped the deque. Both direct dependencies
+disabled defaults. The second run enabled Scheduler's mnemosyne feature.
+
+| Configuration | Host allocations | Provider allocations | Provider frees |
+| --- | ---: | ---: | ---: |
+| Combined candidate, defaults off | 10 | 0 | 0 |
+| Combined candidate, feature enabled | 1 | 9 | 9 |
+| Local Region and Shared trial, defaults off | 0 | 10 | 10 |
+| Local Region and Shared trial, feature enabled | 0 | 10 | 10 |
+
+The trial used Mnemosyne ee866d4 for hosted Scheduler storage in both
+modes. The two-slot pool recorded one provider allocation and one free
+in all runs because Scheduler enabled Core defaults. Standalone Core
+without defaults still used the host. Its 42 tests passed on a hosted
+target. That result cannot prove freestanding support.
+
+The trial passed 206 default Core and Scheduler tests and 50 Scheduler
+tests without defaults. A 16-slot deque held two nonempty 4 MiB-aligned
+values. The owner popped 71 and the stealer took 29. All 73 release
+Loom models passed twice. Nextest flagged two Async output handles on
+the first run (#1047). The repeat was clean. Loom used model storage
+and instrumented reference counts. These measurements cover a local
+experiment, outside the release graph. See [ADR 0097](docs/adr/0097-memory-ownership.md).
+
 ## Chase-Lev buffer ownership [patch]
 
 At fa4107fb the new public deque test observed only two Mnemosyne frees

@@ -10,6 +10,12 @@ Parallel, Transport and Iterator. GPU advances separately to 0.14.0 in the
 same release. Runtime, QUIC, WebView and the Python wheel remain outside
 this release.
 
+### Architecture review [arch]
+
+[ADR 0097](adr/0097-memory-ownership.md) is proposed for #1041.
+The feature change is outside the current patch scope. Implementation
+awaits sign-off and provider qualification.
+
 ### Scheduler 0.15.2 [patch]
 
 - [x] [patch] Count both ring regions through growth, shrink and cross-thread final release. Check signed wrap with an observed capacity change.
