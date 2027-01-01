@@ -105,3 +105,8 @@ fn one_region_per_nonempty_pool_returns_to_its_owner() {
         assert_eq!(starts, ends);
     });
 }
+
+// Moving the owning handle never relocates even a !Unpin payload.
+static_assertions::assert_impl_all!(LockFreeStack<std::marker::PhantomPinned>: Unpin);
+static_assertions::assert_impl_all!(MemoryPool<std::marker::PhantomPinned>: Unpin);
+static_assertions::assert_impl_all!(GlobalPool<std::marker::PhantomPinned>: Unpin);

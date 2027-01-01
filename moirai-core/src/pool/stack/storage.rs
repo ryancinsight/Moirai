@@ -103,3 +103,7 @@ impl<T> Drop for Nodes<T> {
         }
     }
 }
+
+// As with the previous boxed slice, moving the handle only transfers the
+// base and count. No slot or payload moves with it.
+impl<T> Unpin for Nodes<T> {}

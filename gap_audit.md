@@ -52,7 +52,9 @@ storage requirement in [Mnemosyne #472](https://github.com/ryancinsight/Mnemosyn
 A raw slice pointer initially removed by-value UnwindSafe. The private owner
 now uses PhantomData for node ownership and stores a byte pointer. The remote test moves
 the stack through catch_unwind and all 223 applicable SemVer checks pass.
-This change preserves the list protocol. Generation recurrence is #1053.
+Review also caught an unintended Unpin bound from PhantomData. Compile-time
+checks cover all three owners with a PhantomPinned payload. Moving a handle
+preserves every slot address. This change preserves the list protocol. Generation recurrence is #1053.
 
 Core passes 153 of 155 default tests on macOS. The same two IPC fixtures
 fail on the unchanged base (#1055). The no-default library builds, while
