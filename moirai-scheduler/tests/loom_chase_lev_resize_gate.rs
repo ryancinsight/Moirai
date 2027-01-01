@@ -25,11 +25,13 @@
 //! `RUSTFLAGS="--cfg loom" cargo nextest run -p moirai-scheduler --test loom_chase_lev_resize_gate --release`
 
 #![cfg(loom)]
+#![deny(unused_imports)]
 
 use loom::model::Builder;
-use loom::sync::atomic::{AtomicUsize, Ordering};
-use loom::sync::{Arc, mpsc};
+use loom::sync::mpsc;
 use loom::thread;
+use loom_interop::Arc;
+use loom_interop::atomic::{AtomicUsize, Ordering};
 
 #[path = "../src/deque/chase_lev/contention.rs"]
 mod contention;
