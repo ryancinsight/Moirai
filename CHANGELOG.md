@@ -98,6 +98,12 @@ struct), `pub const` limits and the `unit_bytes` kernel arguments.
   `quickcheck`/`quickcheck_macros` entries. The benchmarks crate takes
   criterion from the workspace requirement.
 
+## moirai-python — Unreleased
+
+- [patch] Build the bindings on PyO3 0.30.1. The binding code needed no
+  change. Build with maturin 1.17.3, and add CPython 3.14 to the release
+  wheels and the package classifiers.
+
 ## moirai-core 0.15.4 — Unreleased
 
 ### Fixed
