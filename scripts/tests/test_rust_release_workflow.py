@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "rust-release.yml"
 ATLAS = "https://github.com/ryancinsight/atlas.git"
 COMMAND_TIMEOUT_SECONDS = 60
-TRANSPORT_COHORT = {"moirai-tls": "0.15.0", "moirai-http": "0.15.0", "moirai-quic": "0.13.0"}
+RUNTIME_COHORT = {"moirai-runtime": "0.15.0"}
 
 
 def yaml_block(text: str, heading: str, indent: int) -> str:
@@ -63,13 +63,13 @@ def run(
 
 
 class RustReleaseWorkflowTests(unittest.TestCase):
-    def assert_transport_scope(self, text: str) -> None:
+    def assert_runtime_scope(self, text: str) -> None:
         pending = yaml_block(text, "publish-pending:", 2)
         self.assertIn(
             "uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@",
             pending,
         )
-        selector = json.dumps(TRANSPORT_COHORT, separators=(",", ":"))
+        selector = json.dumps(RUNTIME_COHORT, separators=(",", ":"))
         self.assertIn(f"      cohort-json: '{selector}'", pending.splitlines())
         self.assertEqual(len(re.findall(r"(?m)^ +cohort-json:", text)), 1)
         manual = yaml_block(text, "publish:", 2)
@@ -77,36 +77,25 @@ class RustReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("startsWith(github.event.release.tag_name, 'crate-')", manual)
         self.assertNotIn("cohort-json", manual)
 
-    def test_pending_publisher_receives_only_transport_cohort(self) -> None:
+    def test_pending_publisher_receives_only_runtime_cohort(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
-        self.assert_transport_scope(text)
+        self.assert_runtime_scope(text)
         for damaged in (
-            text.replace('"moirai-tls":"0.15.0",', ""),
-            text.replace('"moirai-http":"0.15.0"', '"moirai-http":"0.14.1"'),
-            text.replace('"moirai-quic":"0.13.0"', '"moirai-quic":"0.13.0","moirai-runtime":"0.14.0"'),
+            text.replace('"moirai-runtime":"0.15.0"', '"moirai-runtime":"0.14.0"'),
+            text.replace('"moirai-runtime":"0.15.0"', '"moirai-runtime":"0.15.0","moirai-quic":"0.13.0"'),
             re.sub(r"(?m)^ +cohort-json: .*\n", "", text),
         ):
             with self.assertRaises(AssertionError):
-                self.assert_transport_scope(damaged)
-        workspace = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
+                self.assert_runtime_scope(damaged)
         lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))
         local = {p["name"]: p["version"] for p in lock["package"] if "source" not in p}
-        for name, version in TRANSPORT_COHORT.items():
-            manifest = tomllib.loads((ROOT / name / "Cargo.toml").read_text(encoding="utf-8"))
-            self.assertEqual((manifest["package"]["name"], manifest["package"]["version"]), (name, version))
-            self.assertEqual(local[name], version)
-            self.assertEqual(workspace["dependencies"][name]["version"], version)
-            self.assertIsNot(manifest["package"].get("publish"), False)
-        # The publish command owns dependency ordering: HTTP's manifest makes
-        # TLS a prerequisite, rather than relying on JSON insertion order.
-        http = tomllib.loads((ROOT / "moirai-http" / "Cargo.toml").read_text(encoding="utf-8"))
-        self.assertEqual(http["dependencies"]["moirai-tls"], {"workspace": True})
-        for provider, version in {"moirai-core": "0.15.1", "moirai-async": "0.15.1",
-                                  "moirai-pal": "0.15.1", "moirai-executor": "0.15.1",
-                                  "moirai-crypto": "0.13.0"}.items():
-            self.assertEqual(workspace["dependencies"][provider]["version"], version)
-            self.assertEqual(local[provider], version)
-            self.assertNotIn(provider, TRANSPORT_COHORT)
+        manifest = tomllib.loads((ROOT / "moirai" / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertEqual(
+            (manifest["package"]["name"], manifest["package"]["version"]),
+            ("moirai-runtime", "0.15.0"),
+        )
+        self.assertEqual(local["moirai-runtime"], "0.15.0")
+        self.assertIsNot(manifest["package"].get("publish"), False)
 
     def assert_transport_qualification(self, release: str, native: str) -> None:
         paths = yaml_block(release, "pull_request:", 2)
@@ -277,19 +266,19 @@ class RustReleaseWorkflowTests(unittest.TestCase):
                     cohort = parse(json.dumps(expected))
                     assert {p['name']: p['version'] for p in select(packages, cohort)} == expected
                     assert select(packages, {}) == []
-                    assert select(packages, cohort, names=['moirai-tls'])
-                    for bad in [lambda: parse('{"moirai-tls":"0.15.0","moirai-tls":"0.15.0"}'),
+                    assert select(packages, cohort, names=['moirai-runtime'])
+                    for bad in [lambda: parse('{"moirai-runtime":"0.15.0","moirai-runtime":"0.15.0"}'),
                                 lambda: select(packages, {**cohort, 'foreign': '1.0.0'}),
-                                lambda: select(packages, {**cohort, 'moirai-tls': '0.14.1'}),
-                                lambda: select(packages, cohort, names=['moirai-runtime']),
-                                lambda: select(packages, cohort, names=['moirai-tls', 'moirai-tls'])]:
+                                lambda: select(packages, {**cohort, 'moirai-runtime': '0.14.0'}),
+                                lambda: select(packages, cohort, names=['moirai-quic']),
+                                lambda: select(packages, cohort, names=['moirai-runtime', 'moirai-runtime'])]:
                         try:
                             bad()
                         except SystemExit:
                             pass
                         else:
                             raise AssertionError('unsafe scope was accepted')
-                    """), str(helper), str(ROOT), json.dumps(TRANSPORT_COHORT)],
+                    """), str(helper), str(ROOT), json.dumps(RUNTIME_COHORT)],
                 cwd=workspace,
             )
             self.assertEqual(scope_control.returncode, 0, scope_control.stderr)

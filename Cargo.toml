@@ -58,7 +58,7 @@ moirai-tls = { path = "moirai-tls", version = "0.15.0" }
 moirai-crypto = { path = "moirai-crypto", version = "0.13.0" }
 moirai-http = { path = "moirai-http", version = "0.15.0" }
 moirai-quic = { path = "moirai-quic", version = "0.13.0" }
-moirai-metrics = { path = "moirai-metrics", version = "0.14.0" }
+moirai-metrics = { path = "moirai-metrics", version = "0.14.1" }
 moirai-utils = { path = "moirai-utils", version = "0.14.0", default-features = false }
 moirai-gpu = { path = "moirai-gpu", version = "0.14.0" }
 melinoe = { version = "0.10.2", default-features = false }

@@ -55,7 +55,7 @@ jobs:
           -p moirai-async-macros -p moirai-utils -p moirai-core -p moirai-pal
           -p moirai-sync -p moirai-scheduler -p moirai-executor -p moirai-transport
           -p moirai-async -p moirai-iter -p moirai-metrics -p moirai-gpu
-          -p moirai-parallel -p moirai-crypto -p moirai-tls -p moirai-http -p moirai-quic
+          -p moirai-parallel -p moirai-crypto -p moirai-tls -p moirai-http -p moirai-quic -p moirai-runtime
 
   # Release and dispatch each validate exactly one Cargo package. An unrelated
   # crate with unreleased changes must not become part of this release.
@@ -130,4 +130,4 @@ jobs:
     with:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
-      cohort-json: '{"moirai-tls":"0.15.0","moirai-http":"0.15.0","moirai-quic":"0.13.0"}'
+      cohort-json: '{"moirai-runtime":"0.15.0"}'
