@@ -5,6 +5,13 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-core 0.15.4 — Unreleased
+
+### Fixed
+
+- [patch] Exercise shared-memory access checks on Darwin using explicit
+  creation modes and a real queue in an isolated test process (#1055).
+
 ## moirai-core 0.15.3 — Unreleased
 
 ### Fixed

@@ -10,6 +10,11 @@ Parallel, Transport and Iterator. GPU advances separately to 0.14.0 in the
 same release. Runtime, QUIC, WebView and the Python wheel remain outside
 this release.
 
+### Core 0.15.4 [patch]
+
+- [x] [patch] Verify exact modes, public admission and cleanup under four inherited masks (#1055).
+- [ ] [patch] Confirm hosted macOS and Linux coverage and the published archive.
+
 ### Core 0.15.3 [patch]
 
 - [x] [patch] Exercise no-default, no-std marker and Mnemosyne-only configurations (#1054).
@@ -18,7 +23,7 @@ this release.
 ### Core 0.15.2 [patch]
 
 - [x] [patch] Verify allocation ownership and remote unwind and segment alignment for fixed pool slots (#1052).
-- [ ] [patch] Resolve #1055 and verify hosted checks and published Core consumption.
+- [ ] [patch] Verify hosted checks and published Core consumption.
 
 ### Scheduler 0.15.2 [patch]
 
