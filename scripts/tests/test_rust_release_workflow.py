@@ -67,12 +67,27 @@ class RustReleaseWorkflowTests(unittest.TestCase):
         # escapes, explicit pairs or a second `with` mapping can override an
         # apparently valid empty selector without matching a key regex.
         lines = text.splitlines()
+        # YAML permits any positive indentation width; an odd-width outer
+        # map can make the visible canonical job map a nested merge value.
+        # Reject alternate indentation before reasoning about fixed levels.
+        for line in lines:
+            content = line.lstrip()
+            if not content or content.startswith("#"):
+                continue
+            prefix = line[:len(line) - len(content)]
+            self.assertTrue(all(char == " " for char in prefix))
+            self.assertEqual(len(prefix) % 2, 0, f"noncanonical indentation: {line!r}")
         root_keys = [line for line in lines if line and not line[0].isspace()
                      and not line.startswith("#")]
         self.assertEqual(root_keys, [
             "name: Crates.io Release", "on:", "permissions:", "concurrency:", "jobs:",
         ])
         jobs = lines[lines.index("jobs:") + 1:]
+        # An extra nested prefix before the first two-space key is not a
+        # canonical jobs mapping, even if every indentation width is even.
+        first_job = next((line for line in jobs if line.strip()
+                          and not line.lstrip().startswith("#")), "")
+        self.assertEqual(first_job, "  verify-packages:")
         job_keys = [line for line in jobs if re.match(r"^  \S", line)
                     and not line.lstrip().startswith("#")]
         self.assertEqual(job_keys, [
@@ -109,6 +124,9 @@ class RustReleaseWorkflowTests(unittest.TestCase):
     def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assert_empty_cohort(text)
+        pending = yaml_block(text, "publish-pending:", 2)
+        uses = next(line.strip() for line in pending.splitlines()
+                    if line.strip().startswith("uses: "))
         for damaged in (
             text.replace("cohort-json: '{}'", "cohort-json: '" + json.dumps({"moirai-runtime": "0.0.0"}) + "'"),
             text.replace("cohort-json: '{}'", "cohort-json: '" + json.dumps({"moirai-quic": "0.0.0"}) + "'"),
@@ -124,6 +142,22 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             text + "\n    'with': {cohort-json: '{}'}\n",
             text + "\n  'publish-pending': {}\n",
             text + '\n? jobs\n: {}\n',
+            # A one-space map overrides the explicit pending job through
+            # YAML merge semantics; the two-space map then isn't the jobs map.
+            text.replace(
+                "jobs:\n",
+                "jobs:\n publish-pending: {if: \"github.event_name == 'push' || "
+                "github.event_name == 'schedule'\", " + uses + ", "
+                "permissions: {contents: write, id-token: write}, "
+                "with: {rust-toolchain: \"1.97.0\", semver-baseline-source: locked-registry, "
+                "cohort-json: '{\"moirai-runtime\":\"0.0.0\"}'}}\n <<:\n",
+                1,
+            ),
+            text.replace("jobs:\n", "jobs:\n x:\n", 1),
+            text.replace("jobs:\n", "jobs:\n    x:\n", 1),
+            text.replace("jobs:\n", "jobs:\n  <<:\n", 1),
+            text.replace("jobs:\n", "jobs:\n\tx:\n", 1),
+            text.replace("jobs:\n", "jobs:\n\u00a0x:\n", 1),
         ):
             with self.subTest(damaged=damaged[-120:]), self.assertRaises(AssertionError):
                 self.assert_empty_cohort(damaged)
