@@ -4,6 +4,7 @@ mod blocking;
 mod ordering;
 use crate::blocking::test_hooks::{self, PoolScope};
 use crate::io::{AsyncLength, AsyncReadAt};
+use moirai_core::bytes::byte_size;
 use std::io::SeekFrom;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -79,8 +80,8 @@ fn test_file_options() {
 #[test]
 fn test_file_stats() {
     let stats = FileStats::default();
-    assert_eq!(stats.bytes_read, 0);
-    assert_eq!(stats.bytes_written, 0);
+    assert_eq!(stats.data_read(), Ok(byte_size(0)));
+    assert_eq!(stats.data_written(), Ok(byte_size(0)));
     assert_eq!(stats.read_operations, 0);
     assert_eq!(stats.write_operations, 0);
     assert_eq!(stats.seek_operations, 0);
@@ -108,7 +109,7 @@ fn test_file_write_read_append_and_stats_values() {
         let bytes_read = file.read(&mut prefix).await.expect("read must succeed");
         assert_eq!(bytes_read, 5);
         assert_eq!(&prefix, b"alpha");
-        assert_eq!(file.stats().bytes_read, 5);
+        assert_eq!(file.stats().data_read(), Ok(byte_size(5)));
         assert_eq!(file.stats().read_operations, 1);
 
         let position = file
@@ -156,7 +157,7 @@ fn test_file_positioned_read_preserves_cursor_length_and_stream_stats() {
             u64::try_from(expected.len()).expect("fixture length fits u64")
         );
         assert!(!file.is_empty().await.expect("empty query must succeed"));
-        assert_eq!(file.stats().bytes_read, 2);
+        assert_eq!(file.stats().data_read(), Ok(byte_size(2)));
         assert_eq!(file.stats().read_operations, 1);
     });
 }
@@ -273,8 +274,10 @@ fn test_recursive_directory_values() {
 
 #[test]
 fn file_stats_typed_sizes_reject_counters_above_the_byte_budget() {
-    use moirai_core::bytes::{ByteSizeError, MAX_BYTES, byte_size};
+    use moirai_core::bytes::{ByteSizeError, MAX_BYTES};
 
+    // No typed form builds a counter above MAX_BYTES; only the raw fields can.
+    #[allow(deprecated)]
     let stats = FileStats {
         bytes_read: MAX_BYTES + 1,
         bytes_written: 2048,

@@ -1,4 +1,5 @@
 use super::*;
+use moirai_core::bytes::byte_size;
 
 #[test]
 fn test_tcp_loopback_read_write_and_stats_values() {
@@ -44,8 +45,8 @@ fn test_tcp_loopback_read_write_and_stats_values() {
         let stats = listener.stats();
         assert_eq!(stats.total_connections, 1);
         assert_eq!(stats.active_connections, 1);
-        assert_eq!(stats.bytes_received, 4);
-        assert_eq!(stats.bytes_sent, 4);
+        assert_eq!(stats.data_received(), Ok(byte_size(4)));
+        assert_eq!(stats.data_sent(), Ok(byte_size(4)));
     });
 }
 
@@ -82,7 +83,7 @@ fn test_tcp_shutdown_write_sends_eof_and_stats_values() {
 
         let stats = listener.stats();
         assert_eq!(stats.total_connections, 1);
-        assert_eq!(stats.bytes_sent, 6);
+        assert_eq!(stats.data_sent(), Ok(byte_size(6)));
     });
 }
 
