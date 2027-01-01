@@ -69,13 +69,13 @@ impl Ring {
             let seq = slot.sequence.load(Ordering::Acquire);
             match (seq.wrapping_sub(pos) as isize).cmp(&0) {
                 CmpOrdering::Equal => {
-                    if self.holds_capacity(pos) {
+                    if self.capacity != self.ring_len && self.holds_capacity(pos) {
                         return Err(item);
                     }
                     match self.tail.compare_exchange_weak(
                         pos,
                         pos.wrapping_add(1),
-                        Ordering::Relaxed,
+                        Ordering::Release,
                         Ordering::Relaxed,
                     ) {
                         Ok(_) => {
@@ -147,6 +147,17 @@ impl Ring {
         loop {
             if let Some(item) = self.try_dequeue() {
                 return item;
+            }
+            thread::yield_now();
+        }
+    }
+
+    fn len(&self) -> usize {
+        loop {
+            let tail = self.tail.load(Ordering::Acquire);
+            let head = self.head.load(Ordering::Acquire);
+            if self.tail.load(Ordering::Relaxed) == tail {
+                return tail.wrapping_sub(head).min(self.capacity);
             }
             thread::yield_now();
         }
@@ -240,5 +251,30 @@ fn loom_mpmc_full_ring_wraps_through_reopen() {
         let received = [ring.dequeue(), ring.dequeue(), ring.dequeue()];
         producer.join().expect("producer");
         assert_eq!(received, [1, 2, 3]);
+    });
+}
+
+/// A concurrent reader calling `len()` while a single worker enqueues and
+/// immediately dequeues one item at a time must never observe `len > 1` (or
+/// underflow-wrapped `capacity`).
+#[test]
+fn loom_mpmc_len_never_overcounts_single_item_churn() {
+    bounded().check(|| {
+        let ring = Arc::new(Ring::with_capacity(2));
+        let worker = {
+            let ring = Arc::clone(&ring);
+            thread::spawn(move || {
+                for item in 1..=2 {
+                    assert_eq!(ring.try_enqueue(item), Ok(()));
+                    assert_eq!(ring.try_dequeue(), Some(item));
+                }
+            })
+        };
+        let len = ring.len();
+        assert!(
+            len <= 1,
+            "queue with <= 1 item at a time reported len={len}"
+        );
+        worker.join().expect("worker");
     });
 }
