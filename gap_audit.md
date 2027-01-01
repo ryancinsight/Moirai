@@ -1,5 +1,13 @@
 # Moirai gap audit
 
+## Ordered map length errors [patch]
+
+At 9a324a06 both short and long iterators invoked the panic hook on
+scheduled and shutdown paths under the workspace release profile. The
+collector now leaves failed chunks unpublished, joins peers and returns
+the existing error after cleanup (#1076). A panic inside user code still
+requires unwinding for recovery.
+
 ## Ordered map completion [patch]
 
 At 80f0d49a, the public map with one more chunk than a cache line holds

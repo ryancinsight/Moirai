@@ -4,6 +4,7 @@
 
 ## Ordered map storage [patch]
 
+- [patch] #1076 verify malformed iterator cleanup in the release consumer.
 - [patch] #1074 verify completion ownership in the published Executor
   0.15.3 consumer. Keep public result ownership in the #1041 audit.
 

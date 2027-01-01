@@ -2,7 +2,7 @@
 
 use std::{num::NonZeroUsize, ops::Range};
 
-use moirai_core::error::ExecutorResult;
+use moirai_core::error::{ExecutorError, ExecutorResult, TaskError};
 
 use super::HybridExecutor;
 use super::map_output::MapOutput;
@@ -45,7 +45,8 @@ impl<S: WorkScheduler> HybridExecutor<S> {
     /// when `chunk` panicked, or yielded a different number of values than its
     /// range holds, on any lane, and `SpawnFailed(Cancelled)` or another
     /// scheduling error when a chunk was dropped unrun. Values already produced
-    /// are dropped.
+    /// are dropped. Length errors are reported even with panic=abort.
+    /// Panics from user code require unwinding for recovery.
     pub fn map_collect_chunks_or_inline<'scope, C, R, F, I>(
         &'scope self,
         len: usize,
@@ -71,7 +72,9 @@ impl<S: WorkScheduler> HybridExecutor<S> {
             // returning, so each output chunk has one writer.
             unsafe { chunks.write_chunk(index, values) };
         })?;
-        Ok(output.into_vec())
+        output
+            .try_into_vec()
+            .ok_or(ExecutorError::SpawnFailed(TaskError::Panicked))
     }
 }
 

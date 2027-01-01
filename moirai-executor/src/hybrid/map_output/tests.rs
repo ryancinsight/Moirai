@@ -38,7 +38,7 @@ fn completed_chunks_transfer_the_original_allocation() {
         writer.finish(&mut *completed.add(1));
     };
 
-    let result = output.into_vec();
+    let result = output.try_into_vec().expect("fully initialized");
     assert_eq!(result.as_ptr(), values.cast::<i32>());
     assert_eq!(result, [10, 11, 12, 13, 14]);
 }
@@ -123,7 +123,10 @@ fn zero_sized_outputs_retain_their_logical_length() {
         writer.finish(&mut *completed);
     };
 
-    assert_eq!(output.into_vec(), [(), (), ()]);
+    assert_eq!(
+        output.try_into_vec().expect("fully initialized"),
+        [(), (), ()]
+    );
 }
 
 #[test]
@@ -154,7 +157,7 @@ fn borrowed_chunks_transfer_the_original_allocation_in_order() {
         }
     });
 
-    let values = output.into_vec();
+    let values = output.try_into_vec().expect("fully initialized");
     assert_eq!(values, [1, 2, 3, 4, 5]);
     assert_eq!(values.as_ptr(), address);
 }
@@ -166,11 +169,8 @@ fn borrowed_chunks_reject_invalid_lengths_and_duplicate_writes() {
     let chunks = output.chunks();
 
     for (len, expected) in [(1, 1), (3, 4)] {
-        let result = std::panic::catch_unwind(|| {
-            // SAFETY: these sequential calls have exclusive access to index zero.
-            unsafe { chunks.write_chunk(0, (0..len).map(|_| Tracked(&drops))) };
-        });
-        result.expect_err("invariant: the iterator yields the wrong chunk length");
+        // SAFETY: these sequential calls have exclusive access to index zero.
+        unsafe { chunks.write_chunk(0, (0..len).map(|_| Tracked(&drops))) };
         assert_eq!(drops.load(Ordering::Relaxed), expected);
     }
 
@@ -223,10 +223,10 @@ fn disjoint_writers_leave_a_hole_and_drop_only_published_ranges() {
                 });
             }
         });
-        let result = std::panic::catch_unwind(|| output.into_vec());
+        let result = output.try_into_vec();
         drop(act);
         let _assert = tracing::info_span!("assert").entered();
-        assert!(result.is_err());
+        assert!(result.is_none());
         for (i, slot) in drops.iter().enumerate() {
             assert_eq!(slot.load(Ordering::Relaxed), usize::from(i / 2 != missing));
         }

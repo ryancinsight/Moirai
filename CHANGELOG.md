@@ -33,6 +33,11 @@ The first breaking theme after the 0.15 provider release (see
   Small maps keep flags inline. Core allocates larger tables through
   Mnemosyne by default. The caller receives the original output vector.
 
+### Fixed
+
+- [patch] #1076 return the documented error for short and long map
+  iterators without invoking a panic, including in release builds.
+
 ## moirai-core 0.15.4 — Unreleased
 
 ### Fixed

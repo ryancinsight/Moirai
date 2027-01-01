@@ -85,28 +85,25 @@ impl<T> MapOutput<T> {
 
     /// Convert the fully initialized storage without allocating or copying.
     ///
-    /// # Panics
-    ///
-    /// Panics if any chunk has not completely initialized its slots.
-    #[track_caller]
-    pub fn into_vec(mut self) -> Vec<T> {
+    /// A missing publication keeps all published values with the owner
+    /// for cleanup. No panic or unwinding is needed for a length error.
+    pub fn try_into_vec(mut self) -> Option<Vec<T>> {
         // Exactly one byte per chunk. The checked range function partitions
         // 0..len, and finish publishes only completely initialized ranges.
-        assert!(
-            self.completed.flags().iter().all(|&flag| flag == 1),
-            "invariant: parallel map chunks initialized the complete output"
-        );
+        if !self.completed.flags().iter().all(|&flag| flag == 1) {
+            return None;
+        }
         let mut values = ManuallyDrop::new(mem::take(&mut self.values));
         // SAFETY: the disjoint chunk ranges are contiguous from zero to
         // `values.len()`, and a range is published only after its writer has
         // initialized every slot. `MaybeUninit<T>` has the same layout as `T`;
         // `ManuallyDrop` transfers the allocation to the returned vector.
         unsafe {
-            Vec::from_raw_parts(
+            Some(Vec::from_raw_parts(
                 values.as_mut_ptr().cast::<T>(),
                 values.len(),
                 values.capacity(),
-            )
+            ))
         }
     }
 }
@@ -165,9 +162,9 @@ impl<T> MapOutputChunks<'_, T> {
     ///
     /// # Panics
     ///
-    /// Panics for an invalid index, a completed chunk, or an iterator whose
-    /// yield count differs from the chunk length. A panicking iterator leaves
-    /// no values owned by the chunk.
+    /// Panics for an invalid index or a completed chunk. A length
+    /// mismatch instead leaves the slot unpublished and releases its
+    /// initialized prefix, including in abort-on-panic builds.
     #[track_caller]
     pub unsafe fn write_chunk(&self, index: usize, values: impl IntoIterator<Item = T>) {
         let range = self
@@ -184,10 +181,9 @@ impl<T> MapOutputChunks<'_, T> {
         assert_eq!(*completed, 0, "invariant: the chunk is unpublished");
 
         for value in values {
-            assert!(
-                writer.initialized < writer.len,
-                "invariant: the mapper yields at most one value per output slot"
-            );
+            if writer.initialized == writer.len {
+                return;
+            }
             // SAFETY: the writer retains an uninitialized slot and owns its range.
             unsafe { writer.push(value) };
         }
@@ -249,10 +245,9 @@ impl<T> ChunkWriter<T> {
 
     /// Publish ownership of a completely initialized chunk range.
     fn finish(mut self, completed: &mut u8) {
-        assert_eq!(
-            self.initialized, self.len,
-            "invariant: parallel map chunk initialized every output slot"
-        );
+        if self.initialized != self.len {
+            return;
+        }
         self.armed = false;
         *completed = 1;
     }

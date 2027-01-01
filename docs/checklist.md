@@ -7,6 +7,7 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
 **Executor patch target 0.15.3**
 
+- [x] [patch] #1076 verify length rejection without invoking the panic hook.
 - [x] [patch] #1074 verify per-chunk flags and release on failure.
 - [ ] [patch] #1074 verify the hosted build and registry consumer.
 
