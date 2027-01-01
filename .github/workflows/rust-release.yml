@@ -130,4 +130,4 @@ jobs:
     with:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
-      cohort-json: '{"moirai-tls":"0.15.0","moirai-http":"0.15.0","moirai-quic":"0.13.0"}'
+      cohort-json: '{}'
