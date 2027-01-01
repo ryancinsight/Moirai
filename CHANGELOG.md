@@ -25,6 +25,11 @@ The first breaking theme after the 0.15 provider release (see
   `hybrid::map_output`), so the collector's behaviour and tests are
   unchanged.
 
+## moirai-python — Unreleased
+
+- [patch] Build the bindings on PyO3 0.30.1. The binding code needed no
+  change.
+
 ## moirai-core 0.15.4 — Unreleased
 
 ### Fixed
