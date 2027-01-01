@@ -656,7 +656,10 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
                 let b = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
                 let mut guard = if non_blocking {
-                    shard.bins[b].try_lock()?
+                    let Some(guard) = shard.bins[b].try_lock() else {
+                        continue;
+                    };
+                    guard
                 } else {
                     shard.bins[b].lock()
                 };
@@ -1113,5 +1116,35 @@ mod bidi_tests {
         assert_eq!(drained, vec![Item { id: 11, size: 256 }]);
         assert!(single_shard.is_empty());
         assert_eq!(single_shard.retained_bytes(), 0);
+    }
+
+    #[test]
+    fn take_in_range_skips_contended_remote_bin_and_scans_remaining_bins() {
+        let pool = ShardedResourcePool::from_bytes(8, 8192);
+        assert!(pool.active_shards >= 2);
+        let local_idx = pool.get_shard_index();
+        let remote_idx = (local_idx + 1) % pool.active_shards;
+
+        // Populate two distinct bins on a remote shard within the requested range.
+        pool.recycle_on_shard(Item { id: 1, size: 128 }, remote_idx);
+        pool.recycle_on_shard(Item { id: 2, size: 256 }, remote_idx);
+        assert_eq!(pool.retained_count(), 2);
+        assert_eq!(pool.retained_bytes(), 384);
+
+        // Hold the lower occupied bin's lock so `try_lock` fails on that bin.
+        let contended_bin = bin_index(128);
+        let contended_guard = pool.shards[remote_idx].bins[contended_bin].lock();
+
+        // `take_in_range` must skip the contended bin and steal the uncontended
+        // 256-byte item from the next occupied bin on the same remote shard.
+        let stolen = pool.take_in_range(64, 512);
+        assert_eq!(stolen, Some(Item { id: 2, size: 256 }));
+        assert_eq!(pool.retained_count(), 1);
+        assert_eq!(pool.retained_bytes(), 128);
+
+        drop(contended_guard);
+        assert_eq!(pool.take_in_range(64, 512), Some(Item { id: 1, size: 128 }));
+        assert_eq!(pool.retained_count(), 0);
+        assert_eq!(pool.retained_bytes(), 0);
     }
 }
