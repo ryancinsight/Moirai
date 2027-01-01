@@ -2,11 +2,15 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Core feature coverage [patch]
+
+- [patch] Verify the hosted no-default and Mnemosyne test jobs (#1054).
+  Preserve the standard channel and blocking-result cases in the std build.
+
 ## Core pool storage [patch]
 
 - [patch] #1052 moves fixed slots to the Core allocator. Verify the published
-  consumer after hosted checks. Track the minimal test harness in #1054
-  and macOS IPC fixtures in #1055.
+  consumer after hosted checks. Track macOS IPC fixtures in #1055.
 - [arch] #1053 requires a wrap-safe freelist ownership argument.
 
 ## Scheduler memory ownership [patch]

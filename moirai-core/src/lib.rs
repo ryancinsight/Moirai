@@ -12,6 +12,11 @@
 #[cfg(not(feature = "std"))]
 extern crate alloc;
 
+// Hosted unit tests use threads and unwind checks even when testing the
+// no_std implementation. Keep the library feature selection unchanged.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 // Platform abstraction layer
 pub mod platform;
 
