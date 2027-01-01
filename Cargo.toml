@@ -91,7 +91,7 @@ bytemuck = "1.14"
 # Development and testing dependencies only (not used in runtime)
 criterion = "0.5"
 fastrand = "2.0"
-proptest = "1.4"
+proptest = "1.12"
 quickcheck = "1.0"
 quickcheck_macros = "1.0"
 pyo3 = "0.30.1"
