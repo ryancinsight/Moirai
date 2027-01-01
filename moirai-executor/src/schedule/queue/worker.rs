@@ -278,14 +278,20 @@ impl WorkerQueueOwner {
                 let first_job = batch
                     .next()
                     .expect("invariant: successful batch contains one job");
+                // Credit `self.shared.len` BEFORE publishing stolen jobs to
+                // `self.local_queues` and `self.shared.local_active_planes` so
+                // concurrent thieves stealing from us cannot underflow
+                // `self.shared.len` past 0 or observe a false-empty count.
+                let remaining = batch.size_hint().0;
+                if remaining > 0 {
+                    self.shared.len.fetch_add(remaining, Ordering::Relaxed);
+                }
                 let mut pushed_count = 0;
                 for job in batch {
                     self.push_local_plane(index, job);
                     pushed_count += 1;
                 }
-                if pushed_count > 0 {
-                    self.shared.len.fetch_add(pushed_count, Ordering::Relaxed);
-                }
+                debug_assert_eq!(pushed_count, remaining);
                 target.len.fetch_sub(pushed_count + 1, Ordering::Relaxed);
                 return Some(first_job);
             }
@@ -293,21 +299,26 @@ impl WorkerQueueOwner {
 
         // 2. Try to steal from target's injector
         if let Some((_priority, first_job)) = target.injector.try_dequeue() {
+            // Buffer up to 15 extra tasks on the stack so we credit
+            // `self.shared.len` in a single atomic RMW BEFORE publishing any
+            // of them to `self.local_queues` and `self.shared.local_active_planes`.
+            let mut stolen: [Option<(Priority, ScheduledJob)>; 15] = [const { None }; 15];
             let mut pushed_count = 0;
-            // Dequeue a batch (up to 15 more tasks to form a batch of 16)
-            while pushed_count < 15 {
-                match target.injector.try_dequeue() {
-                    Some((p, job)) => {
-                        self.push_local_plane(p.index(), job);
-                        pushed_count += 1;
-                    }
-                    _ => {
-                        break;
-                    }
+            while pushed_count < stolen.len() {
+                if let Some(item) = target.injector.try_dequeue() {
+                    stolen[pushed_count] = Some(item);
+                    pushed_count += 1;
+                } else {
+                    break;
                 }
             }
             if pushed_count > 0 {
                 self.shared.len.fetch_add(pushed_count, Ordering::Relaxed);
+                for slot in &mut stolen[..pushed_count] {
+                    if let Some((p, job)) = slot.take() {
+                        self.push_local_plane(p.index(), job);
+                    }
+                }
             }
             target.len.fetch_sub(pushed_count + 1, Ordering::Relaxed);
             return Some(first_job);
