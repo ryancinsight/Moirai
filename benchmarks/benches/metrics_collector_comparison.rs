@@ -5,8 +5,9 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use criterion::{criterion_group, criterion_main, Criterion};
 use moirai_metrics::{MetricsCollector, MetricsSnapshot, PrometheusExporter};
+use std::hint::black_box;
 
 const METRIC_COUNT: usize = 32;
 

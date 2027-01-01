@@ -2,8 +2,9 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use moirai_async::io::{AsyncReadExt as MoiraiAsyncReadExt, AsyncWriteExt as MoiraiAsyncWriteExt};
+use std::hint::black_box;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream as StdTcpStream};
 use std::thread;

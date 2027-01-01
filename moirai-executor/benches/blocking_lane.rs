@@ -8,9 +8,10 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use moirai_core::Priority;
 use moirai_executor::schedule::{BlockingTask, ThreadScheduler};
+use std::hint::black_box;
 
 fn blocking_lane_schedule_join(c: &mut Criterion) {
     let scheduler = ThreadScheduler::new(1, "criterion-blocking-lane").unwrap();

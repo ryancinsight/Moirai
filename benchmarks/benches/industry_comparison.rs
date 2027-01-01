@@ -6,9 +6,10 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use moirai::Moirai;
 use rayon::prelude::*;
+use std::hint::black_box;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const TASK_COUNTS: &[usize] = &[100, 1_000, 10_000];

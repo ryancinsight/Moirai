@@ -22,8 +22,9 @@
 //! Both rows assert exactly-once transfer over their payloads: every pushed
 //! value is either stolen or still resident, counted once.
 
-use criterion::{black_box, BenchmarkId, Criterion, Throughput};
+use criterion::{BenchmarkId, Criterion, Throughput};
 use moirai_scheduler::{ChaseLevDeque, DeferredReclaim, DequeCapacity, StealResult};
+use std::hint::black_box;
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},

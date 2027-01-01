@@ -88,6 +88,16 @@ struct), `pub const` limits and the `unit_bytes` kernel arguments.
   workspace no longer builds `getrandom` 0.3. `getrandom` 0.2 remains only
   through `ring` and the benchmarks' `rand` 0.8.
 
+## Benchmarks — Unreleased
+
+- [patch] Take `criterion` 0.8 across the workspace's benchmark suites, and
+  use `std::hint::black_box` in place of the deprecated
+  `criterion::black_box`. Drop the benchmarks' unused `rand` 0.8
+  dev-dependency and its `num_cpus` dependency (now
+  `std::thread::available_parallelism`), and the workspace's unused
+  `quickcheck`/`quickcheck_macros` entries. The benchmarks crate takes
+  criterion from the workspace requirement.
+
 ## moirai-core 0.15.4 — Unreleased
 
 ### Fixed
