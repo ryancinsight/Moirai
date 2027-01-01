@@ -232,7 +232,7 @@ manifest bumps. Other Round 6 packages retain their compatible patch versions.
   converts both ways (`from_rustls`/`into_rustls` and `From`), so existing
   code keeps working and new code need not name `rustls`. The raw
   re-exports (`moirai_tls::rustls`, `ServerName`, the `TlsStream` alias)
-  are unchanged and move behind a `rustls-compat` feature in 0.20.0. No
+  are unchanged and move behind a `rustls-compat` feature in 0.21.0. No
   existing signature changed; every new item has a doctest.
   - `moirai-tls`: `TlsServerName` (DNS names, IP literals and bracketed
     IPv6), `TlsCertificate` and `TlsPrivateKey` (DER or PEM; the key's
