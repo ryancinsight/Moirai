@@ -91,7 +91,7 @@ bytemuck = "1.14"
 # Development and testing dependencies only (not used in runtime)
 criterion = "0.8"
 fastrand = "2.0"
-proptest = "1.4"
+proptest = "1.12"
 pyo3 = "0.29.2"
 # Exhaustive-interleaving model checker for lock-free code (gated behind
 # `--cfg loom`; not built in normal/CI test runs).
