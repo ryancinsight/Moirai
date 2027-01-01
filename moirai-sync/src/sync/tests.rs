@@ -914,3 +914,44 @@ fn test_sharded_resource_pool_clear_serializes_reservation_and_insertion() {
     );
     assert!(pool.take_at_least_bytes(100).is_none());
 }
+
+#[test]
+fn test_sharded_resource_pool_retries_reservation_when_drained_before_eviction() {
+    use std::sync::{Barrier, mpsc::sync_channel};
+
+    // Single active shard with capacity for 1 buffer (1024 bytes).
+    let pool = Arc::new(ShardedResourcePool::<TestResource>::from_bytes(1, 1024));
+    // Fill bin for size 1024 (different bin from size 64 so `take_at_least_bytes(1024)`
+    // does not contend on bin(64)'s lock while recycle holds it).
+    pool.recycle_on_shard(TestResource { id: 1, size: 1024 }, 0);
+
+    let (failed_tx, failed_rx) = sync_channel(0);
+    let release = Arc::new(Barrier::new(2));
+    let _hook = pool.install_failed_reservation_hook(failed_tx, Arc::clone(&release));
+
+    let recycle_pool = Arc::clone(&pool);
+    let recycler = thread::spawn(move || {
+        recycle_pool.recycle_on_shard(TestResource { id: 2, size: 64 }, 0);
+    });
+
+    // Wait until recycle fails its initial `try_reserve` while shard is full.
+    failed_rx
+        .recv()
+        .expect("recycle must fail initial reservation while shard is full");
+
+    // Drain the shard completely before recycle loads `retained_count` (`remaining_evictions == 0`).
+    let drained = pool
+        .take_at_least_bytes(1024)
+        .expect("existing 1024-byte buffer must be available");
+    assert_eq!(drained.id, 1);
+
+    release.wait();
+    recycler.join().expect("recycler must not panic");
+
+    // Because the shard became empty, recycle must have retried reservation and retained id=2
+    // rather than discarding it on `remaining_evictions == 0`.
+    let retained = pool
+        .take_at_least_bytes(64)
+        .expect("recycled item must be retained after concurrent drain");
+    assert_eq!(retained.id, 2);
+}

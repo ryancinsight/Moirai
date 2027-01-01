@@ -467,12 +467,30 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
         }
 
         // Cold eviction path: only load the eviction bound when reservation fails.
+        #[cfg(test)]
+        self.test_hook
+            .pause_after_failed_reservation(local_idx, bin_idx);
         let mut remaining_evictions = local_shard
             .accounting
             .retained_count
             .load(Ordering::Acquire);
         loop {
             if remaining_evictions == 0 {
+                // Concurrent takers may have drained the shard between our
+                // failed reservation and the `retained_count` load; retry once
+                // before discarding `item` into an empty pool.
+                if local_shard.try_reserve(size, shard_max_buffers, shard_max_bytes) {
+                    #[cfg(test)]
+                    self.test_hook.pause_after_reservation(local_idx, bin_idx);
+
+                    let was_empty = target_guard.is_empty();
+                    target_guard.push_back(Retained { item, size });
+                    if was_empty {
+                        local_shard.mark_bin_non_empty(bin_idx);
+                    }
+                    drop(target_guard);
+                    return;
+                }
                 drop(target_guard);
                 drop(item);
                 return;
@@ -504,6 +522,20 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
             }
 
             let Some(removed) = removed else {
+                // All candidate bins may have been drained concurrently; retry
+                // reservation once before discarding `item`.
+                if local_shard.try_reserve(size, shard_max_buffers, shard_max_bytes) {
+                    #[cfg(test)]
+                    self.test_hook.pause_after_reservation(local_idx, bin_idx);
+
+                    let was_empty = target_guard.is_empty();
+                    target_guard.push_back(Retained { item, size });
+                    if was_empty {
+                        local_shard.mark_bin_non_empty(bin_idx);
+                    }
+                    drop(target_guard);
+                    return;
+                }
                 drop(target_guard);
                 drop(item);
                 return;
@@ -571,6 +603,16 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
     }
 
     #[cfg(test)]
+    pub(crate) fn install_failed_reservation_hook(
+        &self,
+        failed_entered: std::sync::mpsc::SyncSender<()>,
+        release: std::sync::Arc<std::sync::Barrier>,
+    ) -> test_support::FailedReservationGuard {
+        self.test_hook
+            .install_failed_reservation(failed_entered, release)
+    }
+
+    #[cfg(test)]
     pub(crate) fn recycle_on_shard(&self, item: T, shard_idx: usize) {
         assert!(
             shard_idx < active_shard_count(self.max_buffers, self.max_bytes),
@@ -592,15 +634,68 @@ pub(crate) mod test_support {
         clear_announced: bool,
     }
 
+    struct FailedReservationHook {
+        failed_entered: SyncSender<()>,
+        release: Arc<Barrier>,
+        fired: bool,
+    }
+
     pub(crate) struct Hook {
         state: Arc<Mutex<Option<InterleavingHook>>>,
+        failed_reservation: Arc<Mutex<Option<FailedReservationHook>>>,
     }
 
     impl Hook {
         pub(crate) fn new() -> Self {
             Self {
                 state: Arc::new(Mutex::new(None)),
+                failed_reservation: Arc::new(Mutex::new(None)),
             }
+        }
+
+        pub(crate) fn install_failed_reservation(
+            &self,
+            failed_entered: SyncSender<()>,
+            release: Arc<Barrier>,
+        ) -> FailedReservationGuard {
+            let mut hook = self
+                .failed_reservation
+                .lock()
+                .expect("invariant: test hook mutex poisoned");
+            assert!(
+                hook.is_none(),
+                "invariant: only one failed-reservation hook is active"
+            );
+            *hook = Some(FailedReservationHook {
+                failed_entered,
+                release,
+                fired: false,
+            });
+            FailedReservationGuard {
+                state: Arc::clone(&self.failed_reservation),
+            }
+        }
+
+        pub(crate) fn pause_after_failed_reservation(&self, _shard_idx: usize, _bin_idx: usize) {
+            let (entered, release) = {
+                let mut hook = self
+                    .failed_reservation
+                    .lock()
+                    .expect("invariant: test hook mutex poisoned");
+                let Some(hook) = hook.as_mut() else {
+                    return;
+                };
+                if hook.fired {
+                    return;
+                }
+                hook.fired = true;
+                (hook.failed_entered.clone(), Arc::clone(&hook.release))
+            };
+
+            entered
+                .send(())
+                .expect("invariant: failed-reservation test receiver remains active");
+            release.wait();
         }
 
         pub(crate) fn install(
@@ -681,6 +776,19 @@ pub(crate) mod test_support {
     }
 
     impl Drop for HookGuard {
+        fn drop(&mut self) {
+            self.state
+                .lock()
+                .expect("invariant: test hook mutex poisoned")
+                .take();
+        }
+    }
+
+    pub(crate) struct FailedReservationGuard {
+        state: Arc<Mutex<Option<FailedReservationHook>>>,
+    }
+
+    impl Drop for FailedReservationGuard {
         fn drop(&mut self) {
             self.state
                 .lock()
