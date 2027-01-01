@@ -1,5 +1,35 @@
 # Moirai gap audit
 
+## Chase-Lev buffer ownership [patch]
+
+At fa4107fb the new public deque test observed only two Mnemosyne frees
+after shrink reclaimed two generations. Slot storage used Mnemosyne but
+the atomic states used a boxed slice. With the default provider, each
+nonempty generation now has one allocation of each kind. Three generations
+and a zero-sized task ring require seven matched allocations and frees.
+The final stealer can release its generation on a different thread.
+
+Run `cargo nextest run --locked -p moirai-scheduler --test deque_storage`.
+The trace omits wall-clock timestamps so the same hook assertions run under
+`cargo +nightly miri test --locked -p moirai-scheduler --test deque_storage`
+with isolation enabled.
+The signed-wrap regression now fills the actual ring. A request for four
+slots yields sixteen, so six items never tested growth. The sender and
+stealer check exact remaining values after the ring doubles.
+
+Scope covers the two backing regions. The shared endpoint, boxed descriptor
+and retired-pointer list still use the process allocator. Minimal builds
+and Loom use the process allocator for both regions. Keep #1041 open for
+the other ownership paths.
+
+## Scheduler benchmark contract [patch]
+
+The scheduler integration suite at 2a7ffafa passed while the separate
+benchmark contract still required the old slot pointer (#1045). Its source
+inventory now embeds the gate and both storage leaves and checks both
+Mnemosyne operations. All 71 benchmark contracts pass with
+`cargo nextest run --locked -p moirai-benchmarks --test benchmark_contracts`.
+
 ## Win32 application icon [patch]
 
 At `c910832b`, creating an HWND never supplied a caption or Alt+Tab icon.
