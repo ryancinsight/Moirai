@@ -15,7 +15,10 @@ this release.
 - [x] [patch] Verify exact modes, public admission and cleanup under four inherited masks (#1055).
 - [ ] [patch] Confirm hosted macOS and Linux coverage and the published archive.
 
-### PAL 0.15.2 [patch]
+### PAL 0.16.0 [minor]
+
+- [x] [minor] #1081 align PAL, its workspace requirement and both locks with the 0.16 deprecations.
+- [ ] [minor] Verify registry resolution before Executor, Async and QUIC publication.
 
 - [x] [patch] Reproduce the second pending poll and check both peer addresses and payloads (#1067).
 - [ ] [patch] Confirm the integrated Apple host job on the reviewed revision.

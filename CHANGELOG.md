@@ -76,7 +76,13 @@ struct), `pub const` limits and the `unit_bytes` kernel arguments.
 - [patch] Exercise shared-memory access checks on Darwin using explicit
   creation modes and a real queue in an isolated test process (#1055).
 
-## moirai-pal 0.15.2 — Unreleased
+## moirai-pal 0.16.0 — Unreleased
+
+### Changed
+
+- [minor] #1081 align the package and workspace requirement with the typed
+  byte deprecations listed under 0.16.0 above. Use the size accessors there
+  when migrating from 0.15.1. No raw UDP accessor is removed in this release.
 
 ### Fixed
 

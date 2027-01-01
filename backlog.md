@@ -7,7 +7,9 @@
 - [patch] Verify the four ownership cases on hosted macOS and Linux (#1055).
   Check the published archive after integration.
 
-## PAL socket readiness [patch]
+## PAL socket readiness and release [minor]
+
+- [minor] #1081 qualify PAL 0.16.0 before releasing its three direct dependents.
 
 - [patch] Verify #1067 on hosted Apple and Linux jobs, including the original back-to-back sends.
 

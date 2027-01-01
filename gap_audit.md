@@ -15,7 +15,13 @@ The default suite passes 156 tests and std without the provider passes
 155. Hosted Linux and macOS results remain pending. No production
 permission or mapping logic changed.
 
-## PAL 0.15.2 — Independent receive wakeups [patch]
+## PAL 0.16.0 — Independent receive wakeups [minor]
+
+At 05b580b3 the patch comparison against a684ef7d passed. Against registry
+0.15.1 it rejected two UDP fields and six methods newly deprecated in #1064.
+The existing migration targets 0.16.0. Use that minor for PAL and keep the
+UDP regression classified as a patch within it (#1081). The release cohort
+remains empty pending provider and downstream qualification.
 
 At 6e48d742 the Apple job failed on the second immediate receive (#1067).
 Holding back the second send until that poll reproduces Pending on loopback.
