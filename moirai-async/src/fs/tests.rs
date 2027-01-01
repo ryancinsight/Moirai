@@ -286,3 +286,20 @@ fn file_stats_typed_sizes_reject_counters_above_the_byte_budget() {
     assert_eq!(stats.data_read(), Err(ByteSizeError::TooLarge));
     assert_eq!(stats.data_written(), Ok(byte_size(2048)));
 }
+
+#[test]
+fn file_stats_from_data_rejects_partial_bytes() {
+    use moirai_core::bytes::{ByteSize, ByteSizeError};
+
+    let stats = FileStats::from_data(byte_size(7), byte_size(9), 1, 2, 3).expect("whole bytes");
+    assert_eq!(
+        (stats.data_read(), stats.data_written()),
+        (Ok(byte_size(7)), Ok(byte_size(9)))
+    );
+    // One and a half bytes is not a byte count.
+    let partial = ByteSize::from_base(byte_size(1).into_base() + 4);
+    assert!(matches!(
+        FileStats::from_data(byte_size(1), partial, 0, 0, 0),
+        Err(ByteSizeError::NotWholeBytes)
+    ));
+}

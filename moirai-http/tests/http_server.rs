@@ -2,12 +2,20 @@
 
 use moirai_async::io::AsyncWriteExt;
 use moirai_async::net::TcpStream;
+use moirai_core::bytes::byte_size;
 use moirai_http::{HttpResponse, HttpServer, ServerConfig};
 use std::io;
 
 fn test_config() -> ServerConfig {
-    ServerConfig::new(8, 4096, 16, 64, 256, std::time::Duration::from_secs(2))
-        .expect("test limits are valid")
+    ServerConfig::new_sized(
+        8,
+        byte_size(4096),
+        16,
+        byte_size(64),
+        byte_size(256),
+        std::time::Duration::from_secs(2),
+    )
+    .expect("test limits are valid")
 }
 
 async fn read_to_close(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
@@ -134,8 +142,15 @@ fn server_rejects_transfer_encoding_and_oversized_body() {
     let server = runtime
         .block_on(HttpServer::bind(
             "127.0.0.1:0",
-            ServerConfig::new(8, 4096, 16, 3, 256, std::time::Duration::from_secs(2))
-                .expect("body limit"),
+            ServerConfig::new_sized(
+                8,
+                byte_size(4096),
+                16,
+                byte_size(3),
+                byte_size(256),
+                std::time::Duration::from_secs(2),
+            )
+            .expect("body limit"),
         ))
         .expect("second server bind");
     let address = server.local_addr().expect("second server address");
@@ -220,8 +235,15 @@ fn server_rejects_non_http_one_one_requests() {
 #[test]
 fn server_request_deadline_terminalizes_an_idle_peer() {
     let runtime = moirai::global();
-    let config = ServerConfig::new(8, 4096, 16, 64, 256, std::time::Duration::from_millis(50))
-        .expect("deadline");
+    let config = ServerConfig::new_sized(
+        8,
+        byte_size(4096),
+        16,
+        byte_size(64),
+        byte_size(256),
+        std::time::Duration::from_millis(50),
+    )
+    .expect("deadline");
     let server = runtime
         .block_on(HttpServer::bind("127.0.0.1:0", config))
         .expect("server bind");
@@ -245,8 +267,15 @@ fn server_request_deadline_terminalizes_an_idle_peer() {
 #[test]
 fn server_rejects_an_oversized_response_before_writing() {
     let runtime = moirai::global();
-    let config = ServerConfig::new(8, 4096, 16, 64, 32, std::time::Duration::from_secs(2))
-        .expect("response limit");
+    let config = ServerConfig::new_sized(
+        8,
+        byte_size(4096),
+        16,
+        byte_size(64),
+        byte_size(32),
+        std::time::Duration::from_secs(2),
+    )
+    .expect("response limit");
     let server = runtime
         .block_on(HttpServer::bind("127.0.0.1:0", config))
         .expect("server bind");

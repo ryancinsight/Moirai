@@ -315,17 +315,60 @@ pub struct PerformanceMetrics {
     /// Total execution time.
     pub execution_time: Duration,
     /// Approximate memory used, in bytes; [`Self::memory_used`] is the typed form.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `PerformanceMetrics::new`/`PerformanceMetrics::memory_used` with `moirai_core::bytes::ByteSize`"
+    )]
     pub memory_used_bytes: usize,
     /// Name of the execution strategy that produced the metrics.
     pub strategy_used: String,
 }
 
 impl PerformanceMetrics {
+    /// Metrics from the item count, execution time, typed memory used and
+    /// strategy name.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_iter::base::PerformanceMetrics;
+    /// use std::time::Duration;
+    ///
+    /// let metrics = PerformanceMetrics::new(
+    ///     1_000,
+    ///     Duration::from_millis(2),
+    ///     byte_size(4096),
+    ///     String::from("parallel"),
+    /// )?;
+    /// assert_eq!(metrics.total_items, 1_000);
+    /// assert_eq!(metrics.memory_used(), Ok(byte_size(4096)));
+    /// assert_eq!(metrics.strategy_used, "parallel");
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`moirai_core::bytes::ByteSizeError`] when `memory_used` is
+    /// not a whole number of bytes or does not fit in `usize`.
+    #[allow(deprecated)] // The deprecated raw field remains this type's storage until 0.17.0.
+    pub fn new(
+        total_items: usize,
+        execution_time: Duration,
+        memory_used: moirai_core::bytes::ByteSize,
+        strategy_used: String,
+    ) -> Result<Self, moirai_core::bytes::ByteSizeError> {
+        Ok(Self {
+            total_items,
+            execution_time,
+            memory_used_bytes: moirai_core::bytes::byte_count(memory_used)?,
+            strategy_used,
+        })
+    }
+
     /// Approximate memory used.
     ///
     /// # Errors
     /// Returns [`moirai_core::bytes::ByteSizeError::TooLarge`] when
     /// `memory_used_bytes` is above [`moirai_core::bytes::MAX_BYTES`].
+    #[allow(deprecated)] // The deprecated raw field remains this type's storage until 0.17.0.
     pub fn memory_used(
         &self,
     ) -> Result<moirai_core::bytes::ByteSize, moirai_core::bytes::ByteSizeError> {

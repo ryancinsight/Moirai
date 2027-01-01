@@ -119,12 +119,13 @@ fn throughput_matches_the_historical_nanosecond_quotient() {
         (3, 2_000_000_003),
         (usize::MAX, u64::MAX),
     ] {
-        let metrics = PerformanceMetrics {
-            total_items: items,
-            execution_time: Duration::from_nanos(nanos),
-            memory_used_bytes: 0,
-            strategy_used: String::new(),
-        };
+        let metrics = PerformanceMetrics::new(
+            items,
+            Duration::from_nanos(nanos),
+            moirai_core::bytes::byte_size(0),
+            String::new(),
+        )
+        .expect("zero bytes");
         assert_eq!(
             metrics.throughput_per_sec(),
             historical_throughput(items, nanos)
