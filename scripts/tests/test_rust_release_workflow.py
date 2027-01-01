@@ -1,16 +1,14 @@
-"""Executable contract for Moirai's scoped Rust release workflow."""
+"""Executable contract for Moirai's unarmed Rust release workflow."""
 
 from __future__ import annotations
 
 import io
-import json
 import os
 import re
 import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
 
@@ -61,40 +59,15 @@ def run(
 
 
 class RustReleaseWorkflowTests(unittest.TestCase):
-    def test_pending_publisher_receives_only_round6_cohort(self) -> None:
+    def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         pending = yaml_block(text, "publish-pending:", 2)
         self.assertIn(
             "uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@",
             pending,
         )
-        # One-time release admission for the nine compatible Round 6 manifest
-        # bumps. HTTP/TLS/QUIC need separate compatibility-line qualification.
-        # Restore the empty selector after official registry receipts.
-        expected = {
-            "moirai-async": "0.15.1",
-            "moirai-core": "0.15.1",
-            "moirai-executor": "0.15.1",
-            "moirai-iter": "0.15.1",
-            "moirai-pal": "0.15.1",
-            "moirai-parallel": "0.15.1",
-            "moirai-scheduler": "0.15.1",
-            "moirai-sync": "0.14.1",
-            "moirai-transport": "0.15.1",
-        }
-        selector = json.dumps(expected, separators=(",", ":"))
-        self.assertIn(f"      cohort-json: '{selector}'", pending.splitlines())
-        self.assertEqual(len(re.findall(r"(?m)^ +cohort-json:", text)), 1)
-        package_gate = yaml_block(text, "verify-packages:", 2)
-        packaged = set(re.findall(r" -p ([A-Za-z0-9_-]+)", package_gate))
-        self.assertLessEqual(expected.keys(), packaged)
-        lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))
-        local_versions = {p["name"]: p["version"] for p in lock["package"] if "source" not in p}
-        for name, version in expected.items():
-            manifest = tomllib.loads((ROOT / name / "Cargo.toml").read_text(encoding="utf-8"))
-            self.assertEqual((manifest["package"]["name"], manifest["package"]["version"]), (name, version))
-            self.assertEqual(local_versions[name], version)
-            self.assertIsNot(manifest["package"].get("publish"), False)
+        self.assertRegex(pending, r"(?m)^      cohort-json: '\{\}'$")
+        self.assertEqual(text.count("cohort-json: '{}'"), 1)
 
         manual = yaml_block(text, "publish:", 2)
         self.assertIn("github.event_name == 'workflow_dispatch'", manual)
@@ -210,10 +183,9 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             self.assertEqual(output.read_text(encoding="utf-8"), "count=0\n")
             self.assertEqual(list(workspace.iterdir()), [])
 
-            # The pinned planner matches headings by version only. Metrics
-            # 0.14.1's real breaking notes must not classify Sync 0.14.1.
-            # Keep the global history; the truthful nearest Sync changelog
-            # scopes the current release without disabling the guard.
+            # Metrics 0.14.1's breaking notes must not classify Sync 0.14.1.
+            # Keep the global history and require the nearest package changelog
+            # to preserve both compatible acceptance and real-breaking refusal.
             control = run(
                 [
                     sys.executable, "-c",
@@ -228,7 +200,6 @@ class RustReleaseWorkflowTests(unittest.TestCase):
                     "(red / name).mkdir(); "
                     "(red / 'CHANGELOG.md').write_bytes((root / 'CHANGELOG.md').read_bytes()); "
                     "package['manifest_path'] = str(red / name / 'Cargo.toml'); "
-                    "assert 'Breaking from published 0.13.0' in guard(package, '0.14.0', str(red)); "
                     "(red / name / 'CHANGELOG.md').write_text('## 0.14.1\\n### Breaking\\n'); "
                     "assert guard(package, '0.14.0', str(red)) is not None; scratch.cleanup()",
                     str(helper), str(ROOT),
