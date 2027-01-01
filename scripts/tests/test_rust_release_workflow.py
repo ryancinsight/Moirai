@@ -1,17 +1,14 @@
-"""Executable contract for Moirai's scoped Rust release workflow."""
+"""Executable contract for Moirai's unarmed Rust release workflow."""
 
 from __future__ import annotations
 
 import io
-import json
 import os
 import re
 import subprocess
 import sys
 import tarfile
 import tempfile
-import textwrap
-import tomllib
 import unittest
 from pathlib import Path
 
@@ -19,7 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "rust-release.yml"
 ATLAS = "https://github.com/ryancinsight/atlas.git"
 COMMAND_TIMEOUT_SECONDS = 60
-RUNTIME_COHORT = {"moirai-runtime": "0.15.0"}
 
 
 def yaml_block(text: str, heading: str, indent: int) -> str:
@@ -63,39 +59,20 @@ def run(
 
 
 class RustReleaseWorkflowTests(unittest.TestCase):
-    def assert_runtime_scope(self, text: str) -> None:
+    def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8")
         pending = yaml_block(text, "publish-pending:", 2)
         self.assertIn(
             "uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@",
             pending,
         )
-        selector = json.dumps(RUNTIME_COHORT, separators=(",", ":"))
-        self.assertIn(f"      cohort-json: '{selector}'", pending.splitlines())
-        self.assertEqual(len(re.findall(r"(?m)^ +cohort-json:", text)), 1)
+        self.assertRegex(pending, r"(?m)^      cohort-json: '\{\}'$")
+        self.assertEqual(text.count("cohort-json: '{}'"), 1)
+
         manual = yaml_block(text, "publish:", 2)
         self.assertIn("github.event_name == 'workflow_dispatch'", manual)
         self.assertIn("startsWith(github.event.release.tag_name, 'crate-')", manual)
         self.assertNotIn("cohort-json", manual)
-
-    def test_pending_publisher_receives_only_runtime_cohort(self) -> None:
-        text = WORKFLOW.read_text(encoding="utf-8")
-        self.assert_runtime_scope(text)
-        for damaged in (
-            text.replace('"moirai-runtime":"0.15.0"', '"moirai-runtime":"0.14.0"'),
-            text.replace('"moirai-runtime":"0.15.0"', '"moirai-runtime":"0.15.0","moirai-quic":"0.13.0"'),
-            re.sub(r"(?m)^ +cohort-json: .*\n", "", text),
-        ):
-            with self.assertRaises(AssertionError):
-                self.assert_runtime_scope(damaged)
-        lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))
-        local = {p["name"]: p["version"] for p in lock["package"] if "source" not in p}
-        manifest = tomllib.loads((ROOT / "moirai" / "Cargo.toml").read_text(encoding="utf-8"))
-        self.assertEqual(
-            (manifest["package"]["name"], manifest["package"]["version"]),
-            ("moirai-runtime", "0.15.0"),
-        )
-        self.assertEqual(local["moirai-runtime"], "0.15.0")
-        self.assertIsNot(manifest["package"].get("publish"), False)
 
     def assert_transport_qualification(self, release: str, native: str) -> None:
         paths = yaml_block(release, "pull_request:", 2)
@@ -243,45 +220,6 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             self.assertEqual(planned.stdout, "")
             self.assertEqual(output.read_text(encoding="utf-8"), "count=0\n")
             self.assertEqual(list(workspace.iterdir()), [])
-
-            # Exercise the real pinned scope parser on manifest-derived local
-            # package identities, without registry/Cargo access or fake checksums.
-            scope_control = run(
-                [sys.executable, "-c", textwrap.dedent("""\
-                    import json, pathlib, runpy, sys, tomllib
-                    api = runpy.run_path(sys.argv[1])
-                    root = pathlib.Path(sys.argv[2])
-                    expected = json.loads(sys.argv[3])
-                    parse, select = api['parse_cohort'], api['cohort_packages']
-                    ws = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']
-                    packages = []
-                    for relative in ws['members']:
-                        p = tomllib.loads((root / relative / 'Cargo.toml').read_text())['package']
-                        version = p['version']
-                        if isinstance(version, dict):
-                            version = ws['package']['version']
-                        policy = p.get('publish')
-                        packages.append({'name': p['name'], 'version': version,
-                                         'publish': [] if policy is False else policy})
-                    cohort = parse(json.dumps(expected))
-                    assert {p['name']: p['version'] for p in select(packages, cohort)} == expected
-                    assert select(packages, {}) == []
-                    assert select(packages, cohort, names=['moirai-runtime'])
-                    for bad in [lambda: parse('{"moirai-runtime":"0.15.0","moirai-runtime":"0.15.0"}'),
-                                lambda: select(packages, {**cohort, 'foreign': '1.0.0'}),
-                                lambda: select(packages, {**cohort, 'moirai-runtime': '0.14.0'}),
-                                lambda: select(packages, cohort, names=['moirai-quic']),
-                                lambda: select(packages, cohort, names=['moirai-runtime', 'moirai-runtime'])]:
-                        try:
-                            bad()
-                        except SystemExit:
-                            pass
-                        else:
-                            raise AssertionError('unsafe scope was accepted')
-                    """), str(helper), str(ROOT), json.dumps(RUNTIME_COHORT)],
-                cwd=workspace,
-            )
-            self.assertEqual(scope_control.returncode, 0, scope_control.stderr)
 
             # Metrics 0.14.1's breaking notes must not classify Sync 0.14.1.
             # Keep the global history and require the nearest package changelog
