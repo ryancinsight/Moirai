@@ -2,19 +2,22 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn state() -> WebSocketState {
-    WebSocketState::new(WebSocketLimits::new(4, 2).expect("test limits must be valid"))
+    WebSocketState::new(
+        WebSocketLimits::with_message_size(moirai_core::bytes::byte_size(4), 2)
+            .expect("test limits must be valid"),
+    )
 }
 
 #[test]
 fn limits_reject_zero_bounds() {
     assert_eq!(
-        WebSocketLimits::new(0, 1)
+        WebSocketLimits::with_message_size(moirai_core::bytes::byte_size(0), 1)
             .expect_err("zero message bound must fail")
             .kind(),
         io::ErrorKind::InvalidInput
     );
     assert_eq!(
-        WebSocketLimits::new(1, 0)
+        WebSocketLimits::with_message_size(moirai_core::bytes::byte_size(1), 0)
             .expect_err("zero queue bound must fail")
             .kind(),
         io::ErrorKind::InvalidInput
@@ -26,13 +29,25 @@ fn typed_message_size_matches_the_byte_count() {
     use moirai_core::bytes::byte_size;
 
     let limits = WebSocketLimits::with_message_size(byte_size(4096), 2).expect("whole bytes");
-    assert_eq!(limits.max_message_bytes(), 4096);
+    assert_eq!(limits.message_bytes(), 4096);
     assert_eq!(limits.max_message_size(), Ok(byte_size(4096)));
     assert_eq!(
         WebSocketLimits::with_message_size(byte_size(0), 2)
             .expect_err("zero message bound must fail")
             .kind(),
         io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+#[allow(deprecated)] // Covers the deprecated raw forms until 0.17.0 removes them.
+fn deprecated_raw_limits_match_the_typed_forms() {
+    let limits = WebSocketLimits::new(4096, 2).expect("non-zero bounds");
+    assert_eq!(limits.max_message_bytes(), 4096);
+    assert_eq!(
+        limits,
+        WebSocketLimits::with_message_size(moirai_core::bytes::byte_size(4096), 2)
+            .expect("whole bytes")
     );
 }
 

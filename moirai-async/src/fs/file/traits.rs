@@ -84,8 +84,7 @@ impl AsyncRead for File {
         buf: &mut [u8],
     ) -> Poll<io::Result<usize>> {
         let n = ready!(self.poll_read_into(cx, buf))?;
-        self.stats.bytes_read += n as u64;
-        self.stats.read_operations += 1;
+        self.stats.record_read(n as u64);
         Poll::Ready(Ok(n))
     }
 }
@@ -97,8 +96,7 @@ impl AsyncWrite for File {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let n = ready!(self.poll_write_behind(cx, buf))?;
-        self.stats.bytes_written += n as u64;
-        self.stats.write_operations += 1;
+        self.stats.record_write(n as u64);
         Poll::Ready(Ok(n))
     }
 
