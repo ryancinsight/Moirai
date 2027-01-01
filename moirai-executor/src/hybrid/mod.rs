@@ -34,6 +34,7 @@ mod async_state;
 mod collect;
 pub(crate) mod control;
 pub(crate) mod manager;
+mod map_output;
 mod result;
 #[cfg(test)]
 mod result_tests;
