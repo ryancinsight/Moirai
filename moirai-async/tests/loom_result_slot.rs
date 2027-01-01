@@ -11,8 +11,10 @@
 //! `register_waker` and `take_waiter` — over loom-tracked cells, plus the
 //! `check -> register -> re-check` sequence that `AsyncHandle::poll` wraps them
 //! in, and the waiter removal a dropped handle runs. loom enumerates every producer/consumer interleaving and checks
-//! the two invariants the hand proof in `result_slot.rs` claims:
+//! the invariants the hand proof in `result_slot.rs` claims:
 //!
+//! - **publication**: acquiring a terminal state sees an empty waiter slot,
+//!   even before the producer joins;
 //! - **exactly-once**: the result is delivered once — never lost, never taken
 //!   twice;
 //! - **no lost wakeup**: a consumer that parks (polls to `Pending`) is always
@@ -103,19 +105,26 @@ impl Slot {
             }
         };
 
-        // WRITING is exclusive to this producer: initialize the result cell.
+        // WRITING is exclusive to this producer: initialize the result cell
+        // and take the claimed waiter before publishing READY so `complete`
+        // never touches `self` again after the Release store.
         self.result.with_mut(|p| unsafe { *p = Some(value) });
-        self.state.store(READY, Ordering::Release);
-
-        if waiting {
+        let wake_waiter = if waiting {
             // WAITING -> WRITING acquired the consumer's release of the waiter;
-            // read it exactly once and model the wake.
+            // take it under WRITING before publishing READY.
             let registered = self.waiter.with_mut(|p| unsafe {
                 let was = *p;
-                *p = false; // assume_init_read moves the waker out of the cell
+                *p = false; // take moves the waker out of the cell
                 was
             });
             assert!(registered, "producer read an unregistered waiter cell");
+            true
+        } else {
+            false
+        };
+        self.state.store(READY, Ordering::Release);
+
+        if wake_waiter {
             self.woken.store(true, Ordering::Release);
         }
         waiting
@@ -128,6 +137,10 @@ impl Slot {
             .compare_exchange(READY, TAKEN, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
         {
+            // READY was published only after `complete` emptied `self.waiter`,
+            // so observing READY must see `waiter == false` with no data race.
+            self.waiter
+                .with(|p| assert!(!unsafe { *p }, "waiter must be cleared before READY"));
             // READY -> TAKEN is the unique consumer transition: read once.
             self.result.with_mut(|p| unsafe { (*p).take() })
         } else {
@@ -362,5 +375,27 @@ fn removal_then_reregistration_preserves_publication() {
         let took = consumer.join().expect("invariant: consumer completes");
 
         assert_delivered_once(&slot, took);
+    });
+}
+
+/// Observe the waiter through publication alone. Joining first would hide
+/// an extraction performed after the release.
+#[test]
+fn publication_orders_waiter_extraction() {
+    loom::model(|| {
+        let slot = Arc::new(Slot::new());
+        slot.register_waker();
+        let producer = {
+            let slot = Arc::clone(&slot);
+            thread::spawn(move || slot.complete(VALUE))
+        };
+        while slot.state.load(Ordering::Acquire) != READY {
+            thread::yield_now();
+        }
+        // SAFETY: the sole registration returned and WRITING ended.
+        assert!(slot.waiter.with(|p| unsafe { !*p }));
+        assert_eq!(slot.try_take_ready(), Some(VALUE));
+        assert!(producer.join().expect("producer returned"));
+        assert!(slot.woken.load(Ordering::Relaxed));
     });
 }

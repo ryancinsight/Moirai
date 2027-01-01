@@ -42,7 +42,10 @@
 //! ```
 //!
 //! `WRITING` is the producer's exclusive claim on `result`, and `READY`
-//! publishes it; `UPDATING_WAITER` is the consumer's exclusive claim on `waiter`
+//! publishes it after any parked waiter has moved into producer-local storage.
+//! The wake can still be in progress. Keep the cell alive until every call
+//! returns, even when readiness has been observed through an acquire.
+//! `UPDATING_WAITER` is the consumer's exclusive claim on `waiter`
 //! while it installs the first waiter or replaces a stale one, past which the
 //! producer spins. Every first registration enters that state. A repeat enters it
 //! only when [`Waiter::REPLACE_ON_REPEAT`] is set; otherwise registration returns
@@ -217,13 +220,23 @@ impl<T, W: Waiter, S: StateWord> ResultCell<T, W, S> {
             (*self.result.get()).write(result);
         }
 
-        self.state.store(RESULT_READY, Ordering::Release);
-
-        if waiting {
+        // Take the waiter while WRITING is still held, before publishing
+        // RESULT_READY: once RESULT_READY is visible, the hand-off is complete
+        // and `self.waiter` must already be empty so `complete` never touches
+        // `self` again after the Release store.
+        let waiter = if waiting {
             // SAFETY: `begin_completion` won `WAITING -> WRITING`, which
             // acquired the waiter published by registration and excludes the
-            // consumer from the waiter cell.
-            unsafe { wake_claimed_waiter(&self.waiter) };
+            // consumer from the waiter cell while WRITING is held.
+            Some(unsafe { take_claimed_waiter(&self.waiter) })
+        } else {
+            None
+        };
+
+        self.state.store(RESULT_READY, Ordering::Release);
+
+        if let Some(waiter) = waiter {
+            waiter.wake();
         }
     }
 
@@ -480,8 +493,8 @@ unsafe fn remove_waiter<W: Waiter, S: StateWord>(
                 continue;
             }
             // PENDING holds no waiter. WRITING after WAITING means the producer
-            // owns the waiter and will wake it; READY/TAKEN mean it already
-            // did, or none was parked.
+            // owns the waiter. Terminal states never retain a waiter, even
+            // if the producer has yet to invoke the wake.
             _ => return None,
         }
         if state
@@ -507,17 +520,16 @@ unsafe fn remove_waiter<W: Waiter, S: StateWord>(
     }
 }
 
-/// Wake the waiter the producer claimed with `WAITING -> WRITING`.
+/// Take the waiter the producer claimed with `WAITING -> WRITING`.
 ///
 /// # Safety
 ///
-/// The caller won `WAITING -> WRITING` on this cell's state word.
-unsafe fn wake_claimed_waiter<W: Waiter>(slot: &UnsafeCell<Option<W>>) {
+/// The caller won `WAITING -> WRITING` on this cell's state word and has not
+/// yet published `RESULT_READY`.
+unsafe fn take_claimed_waiter<W: Waiter>(slot: &UnsafeCell<Option<W>>) -> W {
     // SAFETY: forwarded from this function's contract: the claim acquired the
     // registration's release of the waiter and excludes the consumer.
-    let waiter = unsafe { (*slot.get()).take() }
-        .expect("invariant: WAITING state owns an initialized waiter");
-    waiter.wake();
+    unsafe { (*slot.get()).take() }.expect("invariant: WAITING state owns an initialized waiter")
 }
 
 /// Claim the producer side of the hand-off.
