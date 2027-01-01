@@ -1534,6 +1534,7 @@ version = "0.14.2"
 dependencies = [
  "criterion",
  "libc",
+ "loom",
  "moirai-core",
  "moirai-utils",
  "proptest",

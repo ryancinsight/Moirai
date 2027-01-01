@@ -18,6 +18,8 @@ use super::scheduler::{close_admission, placement::WorkerPin};
 use super::types::ContendedWakePolicy;
 use super::types::{SchedulerInner, WorkerState, set_current_worker_id};
 pub(super) use indexed::{indexed_chunk_bounds, indexed_chunk_count, map_reduce_range};
+#[cfg(test)]
+pub(in crate::schedule::runtime) use wait::spin_for_work as spin_for_work_for_test;
 use wait::{should_stop, spin_for_work, wait_for_work};
 
 #[cfg(feature = "scheduler-diagnostics")]
@@ -219,6 +221,9 @@ fn steal_job<const BLOCKING_QUEUE_CAPACITY: usize>(
     owner: &mut WorkerQueueOwner,
 ) -> Option<ScheduledJob> {
     let worker_count = inner.workers.len();
+    if worker_count <= 1 {
+        return None;
+    }
     let my_node = inner.worker_numa_nodes.get(worker_id).copied().flatten();
 
     // Two-pass NUMA-aware victim selection:
@@ -291,6 +296,9 @@ fn steal_shared_job<const BLOCKING_QUEUE_CAPACITY: usize>(
     worker_id: usize,
 ) -> Option<ScheduledJob> {
     let worker_count = inner.workers.len();
+    if worker_count <= 1 {
+        return None;
+    }
     let mut victim_index = next_steal_start() % worker_count;
     for _ in 0..worker_count {
         let idx = victim_index;
