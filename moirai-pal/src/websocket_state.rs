@@ -28,7 +28,15 @@ impl WebSocketLimits {
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] when either bound is zero.
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `WebSocketLimits::with_message_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub fn new(max_message_bytes: usize, max_queued_messages: usize) -> io::Result<Self> {
+        Self::from_bytes(max_message_bytes, max_queued_messages)
+    }
+
+    fn from_bytes(max_message_bytes: usize, max_queued_messages: usize) -> io::Result<Self> {
         if max_message_bytes == 0 || max_queued_messages == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -53,7 +61,7 @@ impl WebSocketLimits {
         max_message_size: ByteSize,
         max_queued_messages: usize,
     ) -> io::Result<Self> {
-        Self::new(byte_count(max_message_size)?, max_queued_messages)
+        Self::from_bytes(byte_count(max_message_size)?, max_queued_messages)
     }
 
     /// Return the maximum size accepted in one message.
@@ -67,7 +75,16 @@ impl WebSocketLimits {
 
     /// Return the maximum number of bytes accepted in one message.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `WebSocketLimits::max_message_size` with `moirai_core::bytes::ByteSize`"
+    )]
     pub const fn max_message_bytes(self) -> usize {
+        self.max_message_bytes
+    }
+
+    /// The message bound in bytes, for the per-message hot path.
+    pub(crate) const fn message_bytes(self) -> usize {
         self.max_message_bytes
     }
 
@@ -196,7 +213,7 @@ impl WebSocketState {
     }
 
     pub(crate) fn enqueue_message(&mut self, message: Vec<u8>) -> MessageEnqueue {
-        if message.len() > self.limits.max_message_bytes() {
+        if message.len() > self.limits.message_bytes() {
             let waker = self.fail(
                 io::ErrorKind::InvalidData,
                 "WebSocket message exceeds configured byte bound",

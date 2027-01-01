@@ -61,13 +61,15 @@ pub use indexed::{
     try_reduce_index_with,
 };
 pub use scope::{Scope, scope, try_scope};
+#[allow(deprecated)] // Keeps the deprecated raw form reachable until 0.17.0.
+pub use unit_tasks::units_per_task;
 pub use unit_tasks::{
     UNIT_TASK_BYTES, for_each_unit_task_many_mut_with, for_each_unit_task_mut_with,
     for_each_unit_task_pair_mut_with, for_each_unit_task_range_with,
     for_each_unit_task_triple_mut_with, try_for_each_unit_task_many_mut_with,
     try_for_each_unit_task_mut_with, try_for_each_unit_task_pair_mut_with,
     try_for_each_unit_task_range_with, try_for_each_unit_task_triple_mut_with, unit_task_size,
-    units_per_task, units_per_task_of,
+    units_per_task_of,
 };
 
 /// State of the scheduled branch of a join.
