@@ -10,6 +10,12 @@ Parallel, Transport and Iterator. GPU advances separately to 0.14.0 in the
 same release. Runtime, QUIC, WebView and the Python wheel remain outside
 this release.
 
+### Executor 0.15.5 — storage contract [patch]
+
+- [x] #1100 Count both regions per generation and verify final worker release.
+- [x] #1101 Exercise Apple first and warm fan-out and shutdown at all five capacities.
+- [ ] Repeat allocation stress after integrating the independent idle hook fix (#1075).
+
 ### Core 0.15.4 [patch]
 
 - [x] [patch] Verify exact modes, public admission and cleanup under four inherited masks (#1055).

@@ -1,5 +1,21 @@
 # Moirai gap audit
 
+## Worker storage and first use #1100 / #1101 [patch]
+
+At 6ad0b699 a 16-worker pool has 128 direct regions, twice the previous
+oracle. Each plane has independent payload and ownership arrays. For 16
+slots on this host they retain 64 × (2048 + 128) = 139264 bytes. Compare
+size multiplicities because stamps and payloads can share a size bucket.
+The two-worker lifecycle test covers all 257 visits and final release.
+
+On macOS the corrected probe exposed 64 bytes allocated by last-job
+completion. Initializing only the wait lock left two shutdown allocations
+(112 bytes). Initialize all three primitives before workers can wait.
+All 64 footprint probes passed. The separate warmed map/reduce window
+recorded nine allocations instead of eight twice in 64 runs. An isolated
+replay with the #1075 idle registry passed 128/128 iterations. The extra
+allocation remains unattributed pending integration.
+
 ## Core 0.15.4 — POSIX ownership tests [patch]
 
 On macOS at bedbc950 both permissive-mode fixtures stopped at fchmod

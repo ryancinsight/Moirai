@@ -2,6 +2,12 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Executor 0.15.5 storage contract #1100 / #1101 [patch]
+
+Verify both worker regions against Mnemosyne and keep scheduler completion
+and shutdown allocation-free. Recheck the independent idle-hook change
+(#1075 / #1077) before accepting the warmed allocation gate.
+
 ## Core IPC fixtures [patch]
 
 - [patch] Verify the four ownership cases on hosted macOS and Linux (#1055).
