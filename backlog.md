@@ -2,6 +2,12 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Mnemosyne identity #1089 [patch]
+
+Use one registry identity in the workspace and fuzz targets. Before release,
+coordinate all Core 0.16 consumers and recheck the published graph. Track
+remaining storage ownership separately in #1041.
+
 ## Core IPC fixtures [patch]
 
 - [patch] Verify the four ownership cases on hosted macOS and Linux (#1055).

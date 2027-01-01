@@ -1,5 +1,10 @@
 # Release version contract
 
+## #1089 provider update [patch]
+
+- [x] Align both locks with Memory 0.17.1 and Memory Core 0.9.1.
+- [ ] Qualify Core 0.16 consumers against the registry before publication.
+
 The benchmark-contract test checks that the current target below matches the
 workspace manifest and changelog. The [backlog](../backlog.md) owns active work.
 This checklist records the evidence needed to close a release checkpoint.

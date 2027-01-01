@@ -1,5 +1,14 @@
 # Moirai gap audit
 
+## Mnemosyne resolution #1089 [patch]
+
+The two locks permitted older provider patches. Set the Memory and Memory
+Core floors together. On the first candidate the registry comparison with
+Core 0.15.1 rejected a patch for the MapOutput removals and SharedMemory
+deprecations inherited from main. Use the planned Core 0.16 line and share
+the Core requirement with the benchmark workspace member. Do not publish
+downstream packages until their Core dependency transitions are qualified.
+
 ## Core 0.15.4 — POSIX ownership tests [patch]
 
 On macOS at bedbc950 both permissive-mode fixtures stopped at fchmod

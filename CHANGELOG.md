@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The first breaking theme after the 0.15 provider release (see
 `docs/roadmap-1.0.md`). Each crate it changes takes its own next minor.
 
+### Changed
+
+- #1089 raises the workspace minimum to Mnemosyne Memory 0.17.1 and
+  Memory Core 0.9.1. Core takes 0.16.0 for the removals and deprecations
+  below. Scheduler and Executor target 0.15.3, Runtime 0.15.1 and GPU 0.14.1
+  pending downstream compatibility review. Publication remains disarmed.
+
 ### Migration from 0.15
 
 - `moirai_core::memory::MapOutput` and `MapOutputChunks` are gone from
