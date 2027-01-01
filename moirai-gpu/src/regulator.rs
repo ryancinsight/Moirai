@@ -106,10 +106,35 @@ impl WorkSlice {
     }
 }
 
+const INLINE_DEVICE_SLOTS: usize = 16;
+
+#[repr(align(64))]
+#[derive(Debug, Default)]
+struct PaddedPermitCounter(AtomicUsize);
+
+#[derive(Debug)]
+enum PermitCounter {
+    Inline {
+        table: Arc<[PaddedPermitCounter; INLINE_DEVICE_SLOTS]>,
+        index: usize,
+    },
+    Overflow(Arc<AtomicUsize>),
+}
+
+impl PermitCounter {
+    #[inline]
+    fn get(&self) -> &AtomicUsize {
+        match self {
+            Self::Inline { table, index } => &table[*index].0,
+            Self::Overflow(counter) => counter,
+        }
+    }
+}
+
 /// RAII permit bounding concurrent in-flight dispatches to one device.
 #[derive(Debug)]
 pub struct InFlightPermit {
-    counter: Arc<AtomicUsize>,
+    counter: PermitCounter,
     released: bool,
 }
 
@@ -118,7 +143,7 @@ impl InFlightPermit {
     pub fn release(mut self) {
         if !self.released {
             self.released = true;
-            self.counter.fetch_sub(1, Ordering::AcqRel);
+            self.counter.get().fetch_sub(1, Ordering::AcqRel);
         }
     }
 }
@@ -127,7 +152,7 @@ impl Drop for InFlightPermit {
     fn drop(&mut self) {
         if !self.released {
             self.released = true;
-            self.counter.fetch_sub(1, Ordering::AcqRel);
+            self.counter.get().fetch_sub(1, Ordering::AcqRel);
         }
     }
 }
@@ -140,10 +165,21 @@ struct EwmaState {
 }
 
 /// Adaptive heterogeneous dispatch regulator with per-device in-flight permits.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct HeterogeneousRegulator {
     telemetry: RwLock<BTreeMap<(usize, u8), EwmaState>>,
+    inline_in_flight: Arc<[PaddedPermitCounter; INLINE_DEVICE_SLOTS]>,
     in_flight: RwLock<BTreeMap<usize, Arc<AtomicUsize>>>,
+}
+
+impl Default for HeterogeneousRegulator {
+    fn default() -> Self {
+        Self {
+            telemetry: RwLock::new(BTreeMap::new()),
+            inline_in_flight: Arc::new(std::array::from_fn(|_| PaddedPermitCounter::default())),
+            in_flight: RwLock::new(BTreeMap::new()),
+        }
+    }
 }
 
 impl HeterogeneousRegulator {
@@ -167,25 +203,34 @@ impl HeterogeneousRegulator {
         if max_in_flight == 0 {
             return None;
         }
-        let counter = {
-            let read = self
-                .in_flight
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            read.get(&device_index).cloned()
-        }
-        .unwrap_or_else(|| {
-            let mut write = self
-                .in_flight
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            write
-                .entry(device_index)
-                .or_insert_with(|| Arc::new(AtomicUsize::new(0)))
-                .clone()
-        });
+        let counter = if device_index < INLINE_DEVICE_SLOTS {
+            PermitCounter::Inline {
+                table: Arc::clone(&self.inline_in_flight),
+                index: device_index,
+            }
+        } else {
+            let overflow = {
+                let read = self
+                    .in_flight
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                read.get(&device_index).cloned()
+            }
+            .unwrap_or_else(|| {
+                let mut write = self
+                    .in_flight
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                write
+                    .entry(device_index)
+                    .or_insert_with(|| Arc::new(AtomicUsize::new(0)))
+                    .clone()
+            });
+            PermitCounter::Overflow(overflow)
+        };
 
         counter
+            .get()
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
                 (cur < max_in_flight).then_some(cur + 1)
             })
@@ -199,6 +244,11 @@ impl HeterogeneousRegulator {
     /// Return the current number of active in-flight permits for `device_index`.
     #[must_use]
     pub fn in_flight_count(&self, device_index: usize) -> usize {
+        if device_index < INLINE_DEVICE_SLOTS {
+            return self.inline_in_flight[device_index]
+                .0
+                .load(Ordering::Acquire);
+        }
         self.in_flight
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -234,54 +284,76 @@ impl HeterogeneousRegulator {
         entry.samples = entry.samples.saturating_add(1);
     }
 
-    /// Partition `0..total_items` across `devices` accounting for eligibility,
-    /// launch overhead, memory pressure, low-power preference, EWMA throughput,
-    /// and failure cooldown.
-    #[must_use]
-    pub fn plan_partition(
+    /// Partition `0..total_items` across `devices` into caller-owned `out`
+    /// (clearing `out` first), avoiding intermediate heap allocations when
+    /// `devices.len() <= 16`.
+    pub fn plan_partition_into(
         &self,
         devices: &[DeviceDescriptor],
         workload: WorkloadClass,
         total_items: usize,
         alignment: usize,
         prefer_low_power: bool,
-    ) -> Vec<WorkSlice> {
+        out: &mut Vec<WorkSlice>,
+    ) {
+        out.clear();
         if total_items == 0 || devices.is_empty() {
-            return Vec::new();
+            return;
         }
-        let eligible: Vec<usize> = devices
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, d)| {
+        let mut eligible_stack = [0usize; INLINE_DEVICE_SLOTS];
+        let mut eligible_heap = Vec::new();
+        let eligible: &[usize] = if devices.len() <= INLINE_DEVICE_SLOTS {
+            let mut count = 0usize;
+            for (idx, d) in devices.iter().enumerate() {
+                if d.eligible && d.base_weight > 0 && d.max_in_flight > 0 {
+                    eligible_stack[count] = idx;
+                    count += 1;
+                }
+            }
+            &eligible_stack[..count]
+        } else {
+            eligible_heap.extend(devices.iter().enumerate().filter_map(|(idx, d)| {
                 (d.eligible && d.base_weight > 0 && d.max_in_flight > 0).then_some(idx)
-            })
-            .collect();
+            }));
+            &eligible_heap
+        };
         if eligible.is_empty() {
-            return Vec::new();
+            return;
         }
 
         let has_efficient = eligible.iter().any(|&i| {
             devices[i].pressure != PressureLevel::Critical
                 && total_items >= devices[i].min_efficient_items
         });
-        let participating: Vec<usize> = eligible
-            .iter()
-            .copied()
-            .filter(|&i| {
+        let mut participating_stack = [0usize; INLINE_DEVICE_SLOTS];
+        let mut participating_heap = Vec::new();
+        let participating: &[usize] = if eligible.len() <= INLINE_DEVICE_SLOTS {
+            let mut count = 0usize;
+            for &i in eligible {
+                if devices[i].pressure != PressureLevel::Critical
+                    && (!has_efficient || total_items >= devices[i].min_efficient_items)
+                {
+                    participating_stack[count] = i;
+                    count += 1;
+                }
+            }
+            &participating_stack[..count]
+        } else {
+            participating_heap.extend(eligible.iter().copied().filter(|&i| {
                 devices[i].pressure != PressureLevel::Critical
                     && (!has_efficient || total_items >= devices[i].min_efficient_items)
-            })
-            .collect();
+            }));
+            &participating_heap
+        };
+
         let telemetry = self
             .telemetry
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        // Normalize EWMA throughput into the same scale as `base_weight`
-        // strictly across actually participating devices.
         let mut sum_base = 0.0_f64;
         let mut sum_ewma = 0.0_f64;
-        for &idx in &participating {
+        for &idx in participating {
             if let Some(state) = telemetry.get(&(idx, workload as u8))
                 && state.samples > 0
                 && state.items_per_sec.is_finite()
@@ -297,10 +369,17 @@ impl HeterogeneousRegulator {
             0.0
         };
 
-        let mut weights = vec![0_u64; devices.len()];
+        let mut weights_stack = [0_u64; INLINE_DEVICE_SLOTS];
+        let mut weights_heap = Vec::new();
+        let weights: &mut [u64] = if devices.len() <= INLINE_DEVICE_SLOTS {
+            &mut weights_stack[..devices.len()]
+        } else {
+            weights_heap.resize(devices.len(), 0);
+            &mut weights_heap
+        };
         let mut any_nonzero = false;
 
-        for &idx in &participating {
+        for &idx in participating {
             let desc = devices[idx];
             let pressure_factor = match desc.pressure {
                 PressureLevel::Normal => 1.0,
@@ -357,7 +436,31 @@ impl HeterogeneousRegulator {
             weights[idx] = 1;
         }
 
-        partition_range(total_items, &weights, alignment.max(1))
+        partition_range_into(total_items, weights, alignment.max(1), out);
+    }
+
+    /// Partition `0..total_items` across `devices` accounting for eligibility,
+    /// launch overhead, memory pressure, low-power preference, EWMA throughput,
+    /// and failure cooldown.
+    #[must_use]
+    pub fn plan_partition(
+        &self,
+        devices: &[DeviceDescriptor],
+        workload: WorkloadClass,
+        total_items: usize,
+        alignment: usize,
+        prefer_low_power: bool,
+    ) -> Vec<WorkSlice> {
+        let mut out = Vec::new();
+        self.plan_partition_into(
+            devices,
+            workload,
+            total_items,
+            alignment,
+            prefer_low_power,
+            &mut out,
+        );
+        out
     }
 }
 
@@ -380,15 +483,46 @@ fn blend_ewma_weight(base: u64, ewma: f64, norm_rate: f64, factor: f64) -> u64 {
     scaled.clamp(1.0, (u64::MAX / 2) as f64) as u64
 }
 
+#[cfg(test)]
 fn partition_range(total_items: usize, weights: &[u64], alignment: usize) -> Vec<WorkSlice> {
-    let active: Vec<(usize, u128)> = weights
-        .iter()
-        .copied()
-        .enumerate()
-        .filter_map(|(idx, w)| (w > 0).then_some((idx, u128::from(w))))
-        .collect();
-    if active.is_empty() || total_items == 0 {
-        return Vec::new();
+    let mut out = Vec::new();
+    partition_range_into(total_items, weights, alignment, &mut out);
+    out
+}
+
+fn partition_range_into(
+    total_items: usize,
+    weights: &[u64],
+    alignment: usize,
+    out: &mut Vec<WorkSlice>,
+) {
+    out.clear();
+    if total_items == 0 {
+        return;
+    }
+    let mut active_stack = [(0usize, 0u128); INLINE_DEVICE_SLOTS];
+    let mut active_heap = Vec::new();
+    let active: &[(usize, u128)] = if weights.len() <= INLINE_DEVICE_SLOTS {
+        let mut count = 0usize;
+        for (idx, &w) in weights.iter().enumerate() {
+            if w > 0 {
+                active_stack[count] = (idx, u128::from(w));
+                count += 1;
+            }
+        }
+        &active_stack[..count]
+    } else {
+        active_heap.extend(
+            weights
+                .iter()
+                .copied()
+                .enumerate()
+                .filter_map(|(idx, w)| (w > 0).then_some((idx, u128::from(w)))),
+        );
+        &active_heap
+    };
+    if active.is_empty() {
+        return;
     }
     let best_device = || {
         active
@@ -399,18 +533,19 @@ fn partition_range(total_items: usize, weights: &[u64], alignment: usize) -> Vec
             .0
     };
     if alignment > 1 && total_items <= alignment {
-        return vec![WorkSlice {
+        out.push(WorkSlice {
             device_index: best_device(),
             start: 0,
             end: total_items,
-        }];
+        });
+        return;
     }
     let total_weight: u128 = active.iter().map(|(_, w)| *w).sum();
     // Shift weights into <= 64 bits so `total * numer` fits in `u128`.
     let shift = (128 - total_weight.leading_zeros()).saturating_sub(64);
     let denom = (total_weight >> shift).max(1);
     let total = total_items as u128;
-    let mut slices = Vec::with_capacity(active.len());
+    out.reserve(active.len());
     let mut cursor = 0_usize;
     let mut cumulative = 0_u128;
 
@@ -423,7 +558,7 @@ fn partition_range(total_items: usize, weights: &[u64], alignment: usize) -> Vec
                 } else {
                     device_index
                 };
-                slices.push(WorkSlice {
+                out.push(WorkSlice {
                     device_index: target,
                     start: cursor,
                     end: total_items,
@@ -440,7 +575,7 @@ fn partition_range(total_items: usize, weights: &[u64], alignment: usize) -> Vec
         };
         let end = aligned.clamp(cursor, total_items);
         if end > cursor {
-            slices.push(WorkSlice {
+            out.push(WorkSlice {
                 device_index,
                 start: cursor,
                 end,
@@ -451,7 +586,6 @@ fn partition_range(total_items: usize, weights: &[u64], alignment: usize) -> Vec
             break;
         }
     }
-    slices
 }
 
 #[cfg(test)]
@@ -660,5 +794,31 @@ mod tests {
         assert_eq!(slices[0].len(), 127);
         assert_eq!(slices[1].device_index, 2);
         assert_eq!(slices[1].len(), 473);
+    }
+
+    #[test]
+    fn overflow_device_permits_and_plan_partition_into_reuse() {
+        let reg = HeterogeneousRegulator::new();
+        // Exercise overflow permit map (device index >= 16).
+        let p = reg.try_acquire_permit(20, 1).expect("overflow permit");
+        assert_eq!(reg.in_flight_count(20), 1);
+        assert!(reg.try_acquire_permit(20, 1).is_none());
+        drop(p);
+        assert_eq!(reg.in_flight_count(20), 0);
+
+        let devices = vec![device(300, 0, 1, false), device(700, 1, 1, false)];
+        let mut out = Vec::with_capacity(4);
+        reg.plan_partition_into(
+            &devices,
+            WorkloadClass::GeneralCompute,
+            1000,
+            1,
+            false,
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            reg.plan_partition(&devices, WorkloadClass::GeneralCompute, 1000, 1, false)
+        );
     }
 }
