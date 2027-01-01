@@ -12,7 +12,10 @@ use moirai_core::{
     error::{ExecutorError, ExecutorResult},
 };
 
-use super::super::super::{class::WorkClass, job::ScheduledJob};
+use super::super::super::{
+    class::WorkClass,
+    job::{ScheduledJob, abort_on_unwind},
+};
 use super::super::scope_state::{SchedulerScopeState, ScopedTaskCompletion};
 use super::super::types::{SchedulerScope, ThreadScheduler, get_current_worker_id};
 use super::super::worker::{execute_job, lock_mutex, next_shared_job};
@@ -383,9 +386,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
 
     /// Borrowed jobs cannot survive a failed join, including during unwind.
     pub(super) fn drain_or_abort(&self, state: &SchedulerScopeState<'_>) {
-        if catch_unwind(AssertUnwindSafe(|| self.drain_scope(state))).is_err() {
-            std::process::abort();
-        }
+        abort_on_unwind(|| self.drain_scope(state));
     }
 
     /// Wait for every job registered on `state` to complete.

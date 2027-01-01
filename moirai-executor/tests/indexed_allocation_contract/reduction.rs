@@ -34,6 +34,14 @@ fn indexed_slots_share_one_owner_even_for_wide_identities() {
     let _hooks = MnemosyneHooks::install();
     let scheduler = info_span!("arrange")
         .in_scope(|| ThreadScheduler::new(2, "reduce-owner").expect("two workers"));
+    // A single worker can steal both chunks. Synchronize all three lanes
+    // before measuring so neither worker can still be starting up.
+    let ready = std::sync::Barrier::new(3);
+    scheduler
+        .for_each_indexed::<SyncTask, _>(Priority::Normal, None, 3, |_| {
+            ready.wait();
+        })
+        .expect("all lanes ready");
     let n = 4097usize;
     let run = || {
         scheduler

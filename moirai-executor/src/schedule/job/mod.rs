@@ -5,8 +5,8 @@ use core::{
     mem::{ManuallyDrop, MaybeUninit, align_of, size_of},
     ptr,
 };
-use std::any::Any;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+mod unwind;
+pub(crate) use unwind::{abort_on_unwind, run_caught};
 
 const INLINE_JOB_WORDS: usize = 15;
 
@@ -213,34 +213,6 @@ where
 {
     let task = Box::new(task);
     move |worker_id| task(worker_id)
-}
-
-/// Run `task`, reporting whether it returned.
-///
-/// A panic payload is dropped here, inside a second catch: a payload whose `Drop`
-/// panics would otherwise unwind out of the job past the completion accounting
-/// (a scope waiter would then return while scoped jobs still borrow its frame),
-/// so that case aborts, as `std::thread::scope` does.
-pub(crate) fn run_caught(task: impl FnOnce()) -> bool {
-    match catch_unwind(AssertUnwindSafe(task)) {
-        Ok(()) => true,
-        Err(payload) => {
-            dispose_caught(payload);
-            false
-        }
-    }
-}
-
-/// Drop a caught panic payload, aborting if its `Drop` panics.
-///
-/// Shared by every job type, so the second catch is compiled once rather
-/// than once per closure passed to [`run_caught`].
-#[cold]
-#[inline(never)]
-fn dispose_caught(payload: Box<dyn Any + Send>) {
-    if catch_unwind(AssertUnwindSafe(move || drop(payload))).is_err() {
-        std::process::abort();
-    }
 }
 
 unsafe fn execute_inline<F>(storage: *mut InlineJobStorage, worker_id: usize) -> bool

@@ -6,7 +6,9 @@ Miri detected a worker write racing scratch destruction on 7638849b
 when a caller panic payload panicked on drop. The admission-only handler
 missed this exit. The guard now outlives every admission and drops before
 borrowed state. Both public indexed paths pass the same Miri regression
-with a synchronized peer and exact completion masks (#1079).
+with a synchronized peer and exact completion masks (#1079). Job panic
+disposal and failed joins retain the caught payload through process abort.
+Dropping it before abort could itself unwind.
 
 ## Indexed reductions [patch]
 
@@ -16,6 +18,9 @@ scratch, the small series allocates nothing and the pair uses one
 Mnemosyne region with zero retained bytes. The two-worker test checks
 ordered affine composition at 0 and 1. A separate nine-item test verifies
 cleanup after a worker or final combine panics and subsequent scheduler reuse.
+One of 120 fresh processes recorded an additional host allocation.
+Synchronizing all three lanes before measurement passed 600 fresh processes
+without changing the allocation limits. Attribution remains unconfirmed.
 Hosted and published-consumer verification remain open for #1078.
 
 ## Idle hook storage [patch]
