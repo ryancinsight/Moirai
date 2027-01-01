@@ -1,7 +1,6 @@
 //! Panic-safe direct initialization for ordered parallel map output.
 
-mod completion;
-use completion::Completion;
+use crate::schedule::storage::Scratch;
 use core::{
     marker::PhantomData,
     mem::{self, ManuallyDrop, MaybeUninit},
@@ -32,7 +31,7 @@ fn output_chunk_range(len: usize, chunk_size: usize, chunk_index: usize) -> Rang
 /// One final output allocation plus per-chunk completion ownership.
 pub(crate) struct MapOutput<T> {
     values: Vec<MaybeUninit<T>>,
-    completed: Completion,
+    completed: Scratch<u8>,
     chunk_size: usize,
 }
 
@@ -49,7 +48,7 @@ impl<T> MapOutput<T> {
 
         Self {
             values,
-            completed: Completion::new(len.div_ceil(chunk_size)),
+            completed: Scratch::new(len.div_ceil(chunk_size)),
             chunk_size,
         }
     }
@@ -68,7 +67,7 @@ impl<T> MapOutput<T> {
     /// Return the per-chunk completion pointer.
     #[cfg(test)]
     fn completed_ptr(&mut self) -> *mut u8 {
-        self.completed.as_mut_ptr()
+        self.completed.as_mut_slice().as_mut_ptr()
     }
 
     /// Borrow the output and completion slots for indexed initialization.
@@ -76,7 +75,7 @@ impl<T> MapOutput<T> {
         let len = self.values.len();
         MapOutputChunks {
             values: self.values.as_mut_ptr(),
-            completed: self.completed.as_mut_ptr(),
+            completed: self.completed.as_mut_slice().as_mut_ptr(),
             len,
             chunk_size: self.chunk_size,
             borrow: PhantomData,

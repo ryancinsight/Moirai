@@ -12,7 +12,10 @@ use moirai_core::{
     error::{ExecutorError, ExecutorResult},
 };
 
-use super::super::super::{class::WorkClass, job::ScheduledJob};
+use super::super::super::{
+    class::WorkClass,
+    job::{ScheduledJob, abort_on_unwind},
+};
 use super::super::scope_state::{SchedulerScopeState, ScopedTaskCompletion};
 use super::super::types::{SchedulerScope, ThreadScheduler, get_current_worker_id};
 use super::super::worker::{execute_job, lock_mutex, next_shared_job};
@@ -364,9 +367,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         // A panic here would unwind `scope` while buffered or running jobs still
         // hold `state` and the caller's borrows, so it cannot be allowed to
         // escape: the process aborts, as `std::thread::scope` does.
-        if catch_unwind(AssertUnwindSafe(|| self.drain_scope(&state))).is_err() {
-            std::process::abort();
-        }
+        self.drain_or_abort(&state);
 
         match body_result {
             Err(payload) => std::panic::resume_unwind(payload),
@@ -381,6 +382,11 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
                 },
             },
         }
+    }
+
+    /// Borrowed jobs cannot survive a failed join, including during unwind.
+    pub(super) fn drain_or_abort(&self, state: &SchedulerScopeState<'_>) {
+        abort_on_unwind(|| self.drain_scope(state));
     }
 
     /// Wait for every job registered on `state` to complete.
@@ -401,7 +407,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
     /// caller that helped from its own lane crashed consumers (moirai-iter's
     /// nested iteration on CI, kwavers' 3-D FFT at 32³ and above); until the
     /// race is found the join waits as before.
-    pub(super) fn drain_scope(&self, state: &SchedulerScopeState<'_>) {
+    fn drain_scope(&self, state: &SchedulerScopeState<'_>) {
         let Some(worker_id) = self.own_worker_id() else {
             state.wait();
             return;

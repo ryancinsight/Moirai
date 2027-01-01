@@ -21,9 +21,11 @@
 //! execution (every item is visited exactly once) without per-call completion
 //! state allocation.
 
+mod reduction;
+
 use std::{
     ops::Range,
-    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::atomic::Ordering,
 };
 
@@ -32,12 +34,12 @@ use moirai_core::{
     error::{ExecutorError, ExecutorResult},
 };
 
-use super::super::super::{class::WorkClass, job::ScheduledJob, reduce::ReduceSlots};
+use super::super::super::{class::WorkClass, job::ScheduledJob};
 use super::super::scope_state::{SchedulerScopeState, ScopedTaskCompletion};
 use super::super::types::{
     IndexedRegionGuard, ThreadScheduler, get_current_worker_id, is_in_indexed_region,
 };
-use super::super::worker::{indexed_chunk_bounds, indexed_chunk_count, map_reduce_range};
+use super::super::worker::{indexed_chunk_bounds, indexed_chunk_count};
 
 /// What an indexed fan-out does when the scheduler is shutting down before any
 /// item ran.
@@ -70,6 +72,16 @@ fn refusal_runs_inline(error: &ExecutorError, chunk_index: usize, on_shutdown: O
 fn execute_catching_panic<T>(operation: impl FnOnce() -> T) -> ExecutorResult<T> {
     catch_unwind(AssertUnwindSafe(operation))
         .map_err(|_| ExecutorError::SpawnFailed(moirai_core::error::TaskError::Panicked))
+}
+
+/// Declare after every owner lent to a job and before the first admission.
+/// Even dropping a caught panic payload can unwind outside admission.
+struct Join<F: Fn()>(F);
+
+impl<F: Fn()> Drop for Join<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
 }
 
 impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
@@ -195,6 +207,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         }
 
         let state = SchedulerScopeState::new(&self.inner.wait_lock, &self.inner.wait_signal);
+        let join = Join(|| self.drain_or_abort(&state));
         let mut schedule_result = Ok(());
         let mut inline_result = Ok(());
 
@@ -207,7 +220,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             let complete = move |succeeded: bool| completion.finish(succeeded);
 
             if let Err(error) = self.schedule_indexed_job::<C, _, _>(
-                &state,
+                &join,
                 priority,
                 locality_hint,
                 chunk_task,
@@ -243,7 +256,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             Ok(())
         };
 
-        self.drain_scope(&state);
+        drop(join);
 
         if state.has_panicked() || inline_result.is_err() || caller_result.is_err() {
             Err(ExecutorError::SpawnFailed(
@@ -255,235 +268,9 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         }
     }
 
-    /// Run an indexed map/reduce with one result slot per physical chunk.
-    ///
-    /// `identity` must be the neutral element for `reduce`. The scheduler
-    /// computes local chunk reductions before combining them on the caller's
-    /// thread, avoiding per-item atomic aggregation. A scheduler worker calling
-    /// this method participates in queued work while waiting, so nested indexed
-    /// reductions remain work-conserving under pool saturation.
-    pub fn map_reduce_indexed<C, T, Map, Reduce>(
-        &self,
-        priority: Priority,
-        locality_hint: Option<usize>,
-        count: usize,
-        identity: T,
-        map: Map,
-        reduce: Reduce,
-    ) -> ExecutorResult<T>
-    where
-        C: WorkClass,
-        T: Send + Clone,
-        Map: Fn(usize) -> T + Send + Sync,
-        Reduce: Fn(T, T) -> T + Send + Sync,
-    {
-        self.map_reduce_indexed_with::<C, T, Map, Reduce>(
-            priority,
-            locality_hint,
-            count,
-            identity,
-            map,
-            reduce,
-            OnShutdown::Report,
-        )
-    }
-
-    /// [`map_reduce_indexed`](Self::map_reduce_indexed), except that a
-    /// scheduler that is shutting down runs the reduction on the calling lane
-    /// instead of reporting [`ExecutorError::ShuttingDown`].
-    ///
-    /// The caller keeps no copy of `identity`, `map` or `reduce` for a
-    /// fallback of its own, since the scheduler finishes the work either way.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ExecutorError::SpawnFailed`] when `map` or `reduce` panicked
-    /// on any lane.
-    pub fn map_reduce_indexed_or_inline<C, T, Map, Reduce>(
-        &self,
-        priority: Priority,
-        locality_hint: Option<usize>,
-        count: usize,
-        identity: T,
-        map: Map,
-        reduce: Reduce,
-    ) -> ExecutorResult<T>
-    where
-        C: WorkClass,
-        T: Send + Clone,
-        Map: Fn(usize) -> T + Send + Sync,
-        Reduce: Fn(T, T) -> T + Send + Sync,
-    {
-        self.map_reduce_indexed_with::<C, T, Map, Reduce>(
-            priority,
-            locality_hint,
-            count,
-            identity,
-            map,
-            reduce,
-            OnShutdown::RunInline,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn map_reduce_indexed_with<C, T, Map, Reduce>(
-        &self,
-        priority: Priority,
-        locality_hint: Option<usize>,
-        count: usize,
-        identity: T,
-        map: Map,
-        reduce: Reduce,
-        on_shutdown: OnShutdown,
-    ) -> ExecutorResult<T>
-    where
-        C: WorkClass,
-        T: Send + Clone,
-        Map: Fn(usize) -> T + Send + Sync,
-        Reduce: Fn(T, T) -> T + Send + Sync,
-    {
-        // As in `for_each_indexed_with`: the per-index fold stays generic and
-        // inlines `map` and `reduce`; the orchestration takes it, and the
-        // cross-chunk combine, as `dyn` calls once per chunk and is generated
-        // once per work class and result type.
-        let run = |range: Range<usize>, accumulator: T| {
-            map_reduce_range(range.start, range.end, accumulator, &map, &reduce)
-        };
-        self.map_reduce_indexed_ranges::<C, T>(
-            priority,
-            locality_hint,
-            count,
-            identity,
-            &run,
-            &reduce,
-            on_shutdown,
-        )
-    }
-
-    /// Chunk orchestration for [`Self::map_reduce_indexed_with`], over a
-    /// range fold and a combine erased to `dyn`.
-    #[allow(clippy::too_many_arguments)]
-    fn map_reduce_indexed_ranges<C, T>(
-        &self,
-        priority: Priority,
-        locality_hint: Option<usize>,
-        count: usize,
-        identity: T,
-        run: &(dyn Fn(Range<usize>, T) -> T + Sync),
-        reduce: &(dyn Fn(T, T) -> T + Sync),
-        on_shutdown: OnShutdown,
-    ) -> ExecutorResult<T>
-    where
-        C: WorkClass,
-        T: Send + Clone,
-    {
-        let shutting_down = self.inner.shutdown.load(Ordering::Acquire);
-        if shutting_down && on_shutdown == OnShutdown::Report {
-            return Err(ExecutorError::ShuttingDown);
-        }
-
-        if count == 0 {
-            return Ok(identity);
-        }
-
-        if shutting_down
-            || self.worker_count() <= 1
-            || get_current_worker_id().is_some()
-            || is_in_indexed_region()
-        {
-            return execute_catching_panic(|| run(0..count, identity));
-        }
-
-        let chunk_count = indexed_chunk_count(count, self.worker_count());
-        let (_, caller_end) = indexed_chunk_bounds(count, chunk_count, 0);
-        if chunk_count == 1 {
-            let _region = IndexedRegionGuard::enter();
-            return execute_catching_panic(|| run(0..count, identity));
-        }
-
-        let state = SchedulerScopeState::new(&self.inner.wait_lock, &self.inner.wait_signal);
-        let slots = ReduceSlots::new(chunk_count - 1);
-        let mut schedule_result = Ok(());
-        let mut inline_result = Ok(());
-
-        for chunk_index in 1..chunk_count {
-            let (start, end) = indexed_chunk_bounds(count, chunk_count, chunk_index);
-
-            let identity_chunk = match execute_catching_panic(|| identity.clone()) {
-                Ok(identity) => identity,
-                Err(error) => {
-                    inline_result = Err(error);
-                    break;
-                }
-            };
-            state.register_task();
-            let completion = ScopedTaskCompletion::new(&state);
-            // Use distinct names so the outer `slots`/`identity` remain accessible
-            // in the ResourceExhausted inline fallback below.
-            let slots_chunk = &slots;
-            let chunk_task = move |_| {
-                let accumulator = run(start..end, identity_chunk);
-                slots_chunk.write(chunk_index - 1, accumulator);
-            };
-            let complete = move |succeeded: bool| completion.finish(succeeded);
-
-            if let Err(error) = self.schedule_indexed_job::<C, _, _>(
-                &state,
-                priority,
-                locality_hint,
-                chunk_task,
-                complete,
-            ) {
-                // Admission dropped the refused job unrun; the branches below
-                // answer that refusal, so it is not a lost job.
-                state.forgive_refused_job();
-                if refusal_runs_inline(&error, chunk_index, on_shutdown) {
-                    // The scheduler dropped the refused job, which fired the
-                    // completion token (scope counter correct). Run the
-                    // reduction inline and write the result slot so the final
-                    // combine step sees every chunk's contribution.
-                    if matches!(error, ExecutorError::ResourceExhausted(_)) {
-                        self.record_admission_caller_run();
-                    }
-                    inline_result = execute_catching_panic(|| {
-                        let accumulator = run(start..end, identity.clone());
-                        slots.write(chunk_index - 1, accumulator);
-                    });
-                    if inline_result.is_err() {
-                        break;
-                    }
-                } else {
-                    schedule_result = Err(error);
-                    break;
-                }
-            }
-        }
-
-        let caller_result = (schedule_result.is_ok() && inline_result.is_ok()).then(|| {
-            execute_catching_panic(|| {
-                let _region = IndexedRegionGuard::enter();
-                run(0..caller_end, identity.clone())
-            })
-        });
-
-        self.drain_scope(&state);
-
-        if state.has_panicked() || inline_result.is_err() {
-            Err(ExecutorError::SpawnFailed(
-                moirai_core::error::TaskError::Panicked,
-            ))
-        } else {
-            schedule_result?;
-            state.unrun_job_result()?;
-            let caller_result = caller_result
-                .expect("invariant: caller reduction runs after successful scheduling")?;
-            execute_catching_panic(|| slots.reduce(caller_result, reduce))
-        }
-    }
-
     fn schedule_indexed_job<'scope, C, F, Complete>(
         &self,
-        state: &'scope SchedulerScopeState<'scope>,
+        _join: &'scope Join<impl Fn()>,
         priority: Priority,
         locality_hint: Option<usize>,
         scoped_job: F,
@@ -494,20 +281,9 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         F: FnOnce(usize) + Send + 'scope,
         Complete: FnOnce(bool) + Send + 'scope,
     {
-        // Scoped job storage erases `'scope`; a scheduling unwind after an
-        // earlier admission must not release the borrowed stack state first.
-        match catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: the job borrows `'scope` state; `drain_scope` runs before
-            // the region returns, on success and on unwind alike, so no job
-            // outlives what it borrows.
-            let job = unsafe { ScheduledJob::new_scoped_with_completion(scoped_job, complete) };
-            self.schedule_job::<C>(priority, locality_hint, job)
-        })) {
-            Ok(result) => result,
-            Err(payload) => {
-                self.drain_scope(state);
-                resume_unwind(payload);
-            }
-        }
+        // SAFETY: both callers keep the join guard armed from before the
+        // first admission until every job finishes, even on unwind.
+        let job = unsafe { ScheduledJob::new_scoped_with_completion(scoped_job, complete) };
+        self.schedule_job::<C>(priority, locality_hint, job)
     }
 }

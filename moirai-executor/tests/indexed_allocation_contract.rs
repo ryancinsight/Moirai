@@ -344,8 +344,8 @@ fn warmed_indexed_operations_limit_allocations() {
     #[cfg(not(miri))]
     assert_eq!(
         reduction_allocations.get(),
-        REPETITIONS,
-        "indexed map/reduce must allocate only its result-slot buffer"
+        0,
+        "small indexed reductions keep their slots inline"
     );
     #[cfg(miri)]
     let AllocationCount {} = reduction_allocations;
@@ -356,3 +356,7 @@ fn warmed_indexed_operations_limit_allocations() {
 #[cfg(all(not(miri), feature = "mnemosyne"))]
 #[path = "indexed_allocation_contract/ordered_map.rs"]
 mod ordered_map;
+
+#[cfg(all(not(miri), feature = "mnemosyne"))]
+#[path = "indexed_allocation_contract/reduction.rs"]
+mod reduction;

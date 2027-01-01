@@ -182,6 +182,7 @@ embedded_sources![
     "../moirai-executor/src/schedule/runtime/scheduler/construction.rs",
     "../moirai-executor/src/schedule/runtime/scheduler/core.rs",
     "../moirai-executor/src/schedule/runtime/scheduler/data_parallel.rs",
+    "../moirai-executor/src/schedule/runtime/scheduler/data_parallel/reduction.rs",
     "../moirai-executor/src/schedule/runtime/scheduler/diagnostics.rs",
     "../moirai-executor/src/schedule/runtime/scheduler/lifecycle.rs",
     "../moirai-executor/src/schedule/runtime/scheduler/mod.rs",
