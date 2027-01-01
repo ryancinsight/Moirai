@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -59,20 +61,37 @@ def run(
 
 
 class RustReleaseWorkflowTests(unittest.TestCase):
-    def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
-        text = WORKFLOW.read_text(encoding="utf-8")
+    def assert_empty_cohort(self, text: str) -> None:
         pending = yaml_block(text, "publish-pending:", 2)
         self.assertIn(
             "uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@",
             pending,
         )
         self.assertRegex(pending, r"(?m)^      cohort-json: '\{\}'$")
-        self.assertEqual(text.count("cohort-json: '{}'"), 1)
+        # Count every key, not only the empty value. A second nonempty key
+        # could override the empty selector while leaving one '{}' present.
+        self.assertEqual(len(re.findall(r"""(?m)^[ \t]*(?:cohort-json|'cohort-json'|"cohort-json")[ \t]*:""", text)), 1)
 
         manual = yaml_block(text, "publish:", 2)
         self.assertIn("github.event_name == 'workflow_dispatch'", manual)
         self.assertIn("startsWith(github.event.release.tag_name, 'crate-')", manual)
         self.assertNotIn("cohort-json", manual)
+
+    def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assert_empty_cohort(text)
+        for damaged in (
+            text.replace("cohort-json: '{}'", "cohort-json: '" + json.dumps({"moirai-runtime": "0.0.0"}) + "'"),
+            text.replace("cohort-json: '{}'", "cohort-json: '" + json.dumps({"moirai-quic": "0.0.0"}) + "'"),
+            re.sub(r"(?m)^ +cohort-json: .*\n", "", text),
+            text + "\n      cohort-json: '{}'\n",
+            text + "\n      cohort-json: '" + json.dumps({"moirai-runtime": "0.0.0"}) + "'\n",
+            text + "\n      cohort-json : '{}'\n",
+            text + "\n      'cohort-json': '{}'\n",
+            text + '\n      "cohort-json": {}\n',
+        ):
+            with self.subTest(damaged=damaged[-120:]), self.assertRaises(AssertionError):
+                self.assert_empty_cohort(damaged)
 
     def assert_transport_qualification(self, release: str, native: str) -> None:
         paths = yaml_block(release, "pull_request:", 2)
@@ -82,7 +101,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("cargo package --locked --registry crates-io", package_gate)
         self.assertNotIn("--no-verify", package_gate)
         selected = {"moirai-http", "moirai-tls", "moirai-quic"}
-        self.assertLessEqual(selected, set(re.findall(r" -p ([A-Za-z0-9_-]+)", package_gate)))
+        self.assertLessEqual(selected | {"moirai-runtime"}, set(re.findall(r" -p ([A-Za-z0-9_-]+)", package_gate)))
         native_gate = yaml_block(native, "native:", 2)
         self.assertIn("runner: [ubuntu-24.04, macos-15, windows-latest]", native_gate)
         for command in ("cargo clippy --locked", "cargo nextest run --locked"):
@@ -100,6 +119,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
         for bad in (
             release.replace("      - '**/Cargo.toml'\n", ""),
             release.replace("-p moirai-quic", ""),
+            release.replace("-p moirai-runtime", ""),
             release.replace("cargo package --locked", "cargo package --no-verify --locked"),
         ):
             with self.assertRaises(AssertionError):
@@ -220,6 +240,54 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             self.assertEqual(planned.stdout, "")
             self.assertEqual(output.read_text(encoding="utf-8"), "count=0\n")
             self.assertEqual(list(workspace.iterdir()), [])
+
+            # Derive real local identities afresh rather than freeze an old
+            # released version. The at-rest selector stays empty; separately
+            # prove that the pinned parser admits a deliberate exact scope
+            # while rejecting stale, foreign and duplicate scopes.
+            scope_control = run(
+                [sys.executable, "-c", textwrap.dedent("""\
+                    import json, pathlib, runpy, sys, tomllib
+                    api = runpy.run_path(sys.argv[1])
+                    root = pathlib.Path(sys.argv[2])
+                    parse, select = api['parse_cohort'], api['cohort_packages']
+                    ws = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']
+                    packages = []
+                    for relative in ws['members']:
+                        p = tomllib.loads((root / relative / 'Cargo.toml').read_text())['package']
+                        version = p['version']
+                        if isinstance(version, dict):
+                            version = ws['package']['version']
+                        policy = p.get('publish')
+                        packages.append({'name': p['name'], 'version': version,
+                                         'publish': [] if policy is False else policy})
+                    local = {p['name']: p['version'] for p in packages}
+                    assert len(local) == len(packages)
+                    name, other = 'moirai-runtime', 'moirai-quic'
+                    version = local[name]
+                    wrong = '0.0.0' if version != '0.0.0' else '0.0.1'
+                    expected = {name: version}
+                    cohort = parse(json.dumps(expected))
+                    assert {p['name']: p['version'] for p in select(packages, cohort)} == expected
+                    assert select(packages, cohort, names=[name])
+                    assert select(packages, {}) == []
+                    entry = json.dumps(name) + ':' + json.dumps(version)
+                    assert 'unregistered-fixture' not in local
+                    for bad in [lambda: parse('{' + entry + ',' + entry + '}'),
+                                lambda: select(packages, {**cohort, 'unregistered-fixture': '1.0.0'}),
+                                lambda: select(packages, {name: wrong}),
+                                lambda: select(packages, cohort, names=[other]),
+                                lambda: select(packages, cohort, names=[name, name])]:
+                        try:
+                            bad()
+                        except SystemExit:
+                            pass
+                        else:
+                            raise AssertionError('unsafe scope was accepted')
+                    """), str(helper), str(ROOT)],
+                cwd=workspace,
+            )
+            self.assertEqual(scope_control.returncode, 0, scope_control.stderr)
 
             # Metrics 0.14.1's breaking notes must not classify Sync 0.14.1.
             # Keep the global history and require the nearest package changelog
