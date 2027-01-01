@@ -39,7 +39,7 @@
 //! [`TlsConnector::connect`], [`TlsConnector::from_config`] and
 //! [`client_config_with_roots`]. The raw re-exports ([`rustls`],
 //! [`ServerName`], [`TlsStream`]) stay for now and move behind a
-//! `rustls-compat` feature in 0.15.0.
+//! `rustls-compat` feature in 0.21.0 (see `docs/roadmap-1.0.md`).
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
