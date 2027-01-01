@@ -125,6 +125,12 @@ removal.
   change. Build with maturin 1.17.3, and add CPython 3.14 to the release
   wheels and the package classifiers.
 
+## moirai-tls — Unreleased
+
+- [patch] The crate docs and README now say the raw `rustls` re-exports move
+  behind the `rustls-compat` feature in 0.21.0, as the roadmap has it, not
+  0.15.0.
+
 ## moirai-core 0.15.4 — Unreleased
 
 ### Fixed
