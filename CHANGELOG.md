@@ -112,6 +112,15 @@ struct), `pub const` limits and the `unit_bytes` kernel arguments.
 - [patch] Restore hosted no-default Core tests for both allocator choices
   and check handle identity with and without result storage (#1054).
 
+## moirai-async-macros — Unreleased
+
+### Changed
+
+- [patch] Parse with `syn` 3 (3.0.15) instead of `syn` 2. The macro's input
+  rules and expansion are unchanged; `syn` is a private build dependency of
+  the proc macro, so callers see no API change (roadmap 0.16.0, latest
+  dependencies).
+
 ## CI — Unreleased
 
 - [patch] Isolate package verification by pull request while preserving
