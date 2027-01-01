@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: crates-release-${{ github.event.release.tag_name || inputs.package || github.event_name }}
+  group: ${{ github.event_name == 'pull_request' && format('crates-verify-pr-{0}', github.event.pull_request.number) || format('crates-release-{0}', github.event.release.tag_name || inputs.package || github.event_name) }}
   cancel-in-progress: false
 
 jobs:

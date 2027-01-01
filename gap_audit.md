@@ -1,5 +1,15 @@
 # Moirai gap audit
 
+## Package verification concurrency [patch] — #1062
+
+On 2fdd8032, PRs #1056, #1057 and #1058 shared the same group. Both
+initial #1058 runs were cancelled before package jobs executed. Disabling
+cancellation of running jobs still permits replacement of pending jobs.
+The revised expression groups PRs by number. Local Actions expression
+evaluation distinguishes all three PRs, repeats the same key for #1058
+and preserves the push, schedule, release tag and dispatch package keys.
+This CI change does not alter any Rust package version or release selector.
+
 ## Chase-Lev buffer ownership [patch]
 
 At fa4107fb the task slots used Mnemosyne while atomic states used a

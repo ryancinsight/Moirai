@@ -15,6 +15,11 @@ this release.
 - [x] [patch] Observe zero owner-thread host allocations across growth and shrink and eleven matched Mnemosyne allocations and frees. Verify recovery after a claim unwinds and preserve endpoint unwind traits.
 - [ ] [patch] Qualify hosted checks and the registry archive after approval. Audit the shared endpoint separately.
 
+### Package verification [patch]
+
+- [x] [patch] Check distinct PR keys and stable release keys (#1062).
+- [ ] [patch] Verify hosted package receipts for overlapping PRs.
+
 ### Scheduler 0.15.2 [patch]
 
 - [x] [patch] Count both ring regions through growth, shrink and cross-thread final release. Check signed wrap with an observed capacity change.
