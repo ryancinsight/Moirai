@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "melinoe",
  "moirai-core",
@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-utils"
-version = "0.14.0"
+version = "0.14.1"
 
 [[package]]
 name = "nu-ansi-term"

@@ -1,22 +1,19 @@
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 
 /// A wait group for synchronizing multiple threads (Go-inspired).
 /// This provides value beyond standard library primitives.
 pub struct WaitGroup {
-    state: Mutex<WaitGroupState>,
+    counter: AtomicU64,
+    wait_lock: Mutex<()>,
     cond: Condvar,
-}
-
-struct WaitGroupState {
-    counter: u64,
 }
 
 impl fmt::Debug for WaitGroup {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         f.debug_struct("WaitGroup")
-            .field("counter", &state.counter)
+            .field("counter", &self.counter.load(Ordering::Relaxed))
             .finish()
     }
 }
@@ -31,7 +28,8 @@ impl WaitGroup {
     /// Create a new wait group.
     pub fn new() -> Self {
         Self {
-            state: Mutex::new(WaitGroupState { counter: 0 }),
+            counter: AtomicU64::new(0),
+            wait_lock: Mutex::new(()),
             cond: Condvar::new(),
         }
     }
@@ -41,32 +39,66 @@ impl WaitGroup {
         if delta == 0 {
             return;
         }
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.counter = state
-            .counter
-            .checked_add(delta)
-            .expect("WaitGroup counter overflow");
+        let mut current = self.counter.load(Ordering::Relaxed);
+        loop {
+            let next = current
+                .checked_add(delta)
+                .expect("WaitGroup counter overflow");
+            match self.counter.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(actual) => current = actual,
+            }
+        }
     }
 
     /// Decrement the wait group counter.
     pub fn done(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.counter == 0 {
-            panic!("WaitGroup counter decremented below zero");
-        }
-        state.counter -= 1;
-        if state.counter == 0 {
-            self.cond.notify_all();
+        let mut current = self.counter.load(Ordering::Relaxed);
+        loop {
+            if current == 0 {
+                panic!("WaitGroup counter decremented below zero");
+            }
+            match self.counter.compare_exchange_weak(
+                current,
+                current - 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    if current == 1 {
+                        // Lock before notifying so a concurrent `wait()`
+                        // cannot observe `counter > 0` and miss this signal.
+                        let _guard = self
+                            .wait_lock
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        self.cond.notify_all();
+                    }
+                    return;
+                }
+                Err(actual) => current = actual,
+            }
         }
     }
 
     /// Wait for the counter to reach zero.
     pub fn wait(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        while state.counter > 0 {
-            state = self
+        if self.counter.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let mut guard = self
+            .wait_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while self.counter.load(Ordering::Acquire) > 0 {
+            guard = self
                 .cond
-                .wait(state)
+                .wait(guard)
                 .unwrap_or_else(PoisonError::into_inner);
         }
     }

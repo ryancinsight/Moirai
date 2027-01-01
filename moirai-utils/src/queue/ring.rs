@@ -168,8 +168,13 @@ impl<T> LockFreeQueue<T> {
             match diff.cmp(&0) {
                 CmpOrdering::Equal => {
                     // The ring can be larger than the requested capacity, so
-                    // fullness is the request, not the ring size.
-                    if self.holds_capacity(pos) {
+                    // fullness is the request, not the ring size. When
+                    // `capacity == ring_len`, `seq == pos` already proves the
+                    // slot is open for this generation (either on lap 0 or
+                    // reopened after a consumer claimed and advanced `head`),
+                    // so checking `head` is redundant and would needlessly
+                    // bounce the consumer's cache line.
+                    if self.capacity != self.ring_len && self.holds_capacity(pos) {
                         return Err(item);
                     }
 

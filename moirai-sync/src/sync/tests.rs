@@ -85,6 +85,45 @@ fn test_wait_group_misuse_panic_does_not_poison_future_calls() {
 }
 
 #[test]
+fn test_wait_group_zero_fast_path_overflow_and_reuse_stress() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let wg = WaitGroup::new();
+    // `add(0)` is a no-op and `wait()` returns immediately on zero counter.
+    wg.add(0);
+    wg.wait();
+
+    // Overflow check must panic without corrupting counter.
+    wg.add(u64::MAX);
+    assert!(catch_unwind(AssertUnwindSafe(|| wg.add(1))).is_err());
+
+    // Multi-round concurrent reuse stress testing atomic fast paths and condvar handoff.
+    let shared_wg = Arc::new(WaitGroup::new());
+    let observed = Arc::new(AtomicUsize::new(0));
+    const ROUNDS: usize = 64;
+    const WORKERS: usize = 4;
+
+    for round in 0..ROUNDS {
+        shared_wg.add(WORKERS as u64);
+        let mut handles = Vec::with_capacity(WORKERS);
+        for _ in 0..WORKERS {
+            let wg = Arc::clone(&shared_wg);
+            let observed = Arc::clone(&observed);
+            handles.push(thread::spawn(move || {
+                observed.fetch_add(1, Ordering::Relaxed);
+                wg.done();
+            }));
+        }
+        shared_wg.wait();
+        assert_eq!(observed.load(Ordering::Relaxed), (round + 1) * WORKERS);
+        for h in handles {
+            h.join().unwrap();
+        }
+    }
+}
+
+#[test]
 fn test_futex_mutex() {
     let mutex = Arc::new(FutexMutex::new(0));
     let mut handles = vec![];
