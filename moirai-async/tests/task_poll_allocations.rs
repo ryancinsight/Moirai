@@ -79,3 +79,18 @@ fn polling_a_yielding_task_allocates_nothing_per_poll() {
         long,
     );
 }
+
+#[test]
+fn spawning_and_completing_a_task_uses_at_most_one_allocation() {
+    let executor = AsyncExecutor::new().expect("a fresh AsyncExecutor must build");
+    // Warm the run-queue ring and reactor outside the measured window.
+    executor.block_on(async { 0usize });
+
+    let (value, delta) = measure(|| executor.block_on(async { 42usize }));
+    assert_eq!(value, 42);
+    let total = delta.allocations + delta.reallocations;
+    assert!(
+        total <= 1,
+        "spawning and completing one async task must use at most 1 heap allocation (TaskStorage), got {total}"
+    );
+}

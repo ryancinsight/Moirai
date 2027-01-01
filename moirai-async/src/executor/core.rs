@@ -10,18 +10,51 @@ use std::task::{Context, Poll, Waker};
 use std::time::Instant;
 
 use crate::executor::handle::AsyncHandle;
-use crate::executor::result_slot::AsyncResultSlot;
 use crate::executor::stats::{AsyncExecutorStats, ExecutorStats};
-use crate::executor::task::{AsyncTask, ErasedTaskFuture};
+use crate::executor::task::{STATE_COMPLETED, STATE_QUEUED, STATE_RUNNING, TaskRef};
+
+/// Unwind guard active while a worker holds `STATE_RUNNING` on a task.
+///
+/// If polling the inline future (or dropping it on `Poll::Ready`) panics, this
+/// guard marks the task `STATE_COMPLETED`, ensures the inline future is dropped
+/// at most once, and decrements `tasks_pending` so stale wakers never re-poll
+/// a panicked future and pending-task accounting never leaks.
+struct PollPanicGuard<'a> {
+    task: &'a TaskRef,
+    stats: &'a AsyncExecutorStats,
+    disarmed: bool,
+}
+
+impl Drop for PollPanicGuard<'_> {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        // Publish COMPLETED atomically via RMW so it stays ordered with
+        // concurrent `fetch_or(STATE_QUEUED)` wakes, and any waker fired inside
+        // `Future::drop` observes completion immediately.
+        self.task
+            .header()
+            .state
+            .swap(STATE_COMPLETED, Ordering::AcqRel);
+        self.stats.tasks_pending.fetch_sub(1, Ordering::Relaxed);
+        // SAFETY: we hold exclusive `STATE_RUNNING` access to the inline
+        // future; `drop_future_inline` guards against double-drop via
+        // `future_live.swap(false)`.
+        unsafe { self.task.drop_future_inline() };
+    }
+}
 
 /// Shared executor state reached through a single `Arc`/`Weak` by every
-/// [`AsyncTask`], eliminating one `Weak` field and one extra atomic upgrade per
+/// [`TaskRef`], eliminating one `Weak` field and one extra atomic upgrade per
 /// wake.
 pub(super) struct ExecutorShared {
+    /// Also accessible when the last external waker cancels a pending task.
+    pub(super) stats: AsyncExecutorStats,
     /// Platform-specific I/O reactor.
     pub(super) reactor: IoReactor,
     /// Run queue for ready tasks.
-    pub(super) run_queue: moirai_utils::queue::LockFreeQueue<Arc<AsyncTask>>,
+    pub(super) run_queue: moirai_utils::queue::LockFreeQueue<TaskRef>,
     /// True only while the executor thread is about to enter or inside a
     /// blocking `reactor.run_iteration(None)`. Paired with `enqueue` via a
     /// `SeqCst` Dekker handshake so wakes arriving while the executor is awake
@@ -29,7 +62,24 @@ pub(super) struct ExecutorShared {
     pub(super) reactor_parked: CacheAligned<AtomicBool>,
 }
 
+// A root result may be published by another driver or closed by the last
+// external waker, without enqueuing a task. Pair its release with the same
+// park handshake used by the run queue. Reuse the executor allocation.
+impl std::task::Wake for ExecutorShared {
+    fn wake(self: Arc<Self>) {
+        std::sync::atomic::fence(Ordering::SeqCst);
+        self.wake_reactor_if_parked();
+    }
+}
+
 impl ExecutorShared {
+    /// Publish before checking the paired reactor park flag.
+    pub(super) fn enqueue(&self, task: TaskRef) {
+        self.run_queue.enqueue(task);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        self.wake_reactor_if_parked();
+    }
+
     /// Wake the reactor only if it is (or may be) parked in a blocking wait.
     #[inline]
     pub(super) fn wake_reactor_if_parked(&self) {
@@ -43,8 +93,6 @@ impl ExecutorShared {
 pub struct AsyncExecutor {
     /// Consolidated shared state (reactor + run queue + park flag).
     pub(super) shared: Arc<ExecutorShared>,
-    /// Runtime statistics
-    stats: AsyncExecutorStats,
     /// Executor running state
     running: Arc<AtomicBool>,
     /// Monotonic task identifier source.
@@ -56,6 +104,7 @@ impl AsyncExecutor {
     pub fn new() -> std::io::Result<Self> {
         let reactor = IoReactor::new()?;
         let shared = Arc::new(ExecutorShared {
+            stats: AsyncExecutorStats::default(),
             reactor,
             run_queue: moirai_utils::queue::LockFreeQueue::new(),
             reactor_parked: CacheAligned::new(AtomicBool::new(false)),
@@ -63,7 +112,6 @@ impl AsyncExecutor {
 
         Ok(Self {
             shared,
-            stats: AsyncExecutorStats::default(),
             running: Arc::new(AtomicBool::new(false)),
             next_task_id: AtomicU64::new(0),
         })
@@ -85,33 +133,21 @@ impl AsyncExecutor {
         T: Send + 'static,
     {
         let task_id = TaskId::new(self.next_task_id.fetch_add(1, Ordering::Relaxed));
-        let result_slot = Arc::new(AsyncResultSlot::new());
-        let completion_slot = Arc::clone(&result_slot);
-
-        let wrapped_future = async move {
-            let result = future.await;
-            completion_slot.complete(result);
-        };
-
-        let task = Arc::new(AsyncTask {
-            future: std::cell::UnsafeCell::new(ErasedTaskFuture::new(wrapped_future)),
-            future_lock: std::sync::Mutex::new(()),
-            shared: Arc::downgrade(&self.shared),
-            is_queued: AtomicBool::new(true),
-            completed: AtomicBool::new(false),
-        });
-
-        self.shared.run_queue.enqueue(task);
-
-        self.stats.tasks_spawned.fetch_add(1, Ordering::Relaxed);
-        self.stats.tasks_pending.fetch_add(1, Ordering::Relaxed);
-
-        std::sync::atomic::fence(Ordering::SeqCst);
-        self.shared.wake_reactor_if_parked();
+        let (task, handle_task) = TaskRef::allocate(future, Arc::downgrade(&self.shared));
+        // Account before publication, since a concurrent poll can finish immediately.
+        self.shared
+            .stats
+            .tasks_spawned
+            .fetch_add(1, Ordering::Relaxed);
+        self.shared
+            .stats
+            .tasks_pending
+            .fetch_add(1, Ordering::Relaxed);
+        self.shared.enqueue(task);
 
         AsyncHandle {
             task_id,
-            result_slot,
+            task: handle_task,
         }
     }
 
@@ -135,7 +171,7 @@ impl AsyncExecutor {
             while self.running.load(Ordering::Acquire) {
                 self.process_pending_tasks();
 
-                let has_tasks = self.stats.tasks_pending.load(Ordering::Acquire) > 0;
+                let has_tasks = self.shared.stats.tasks_pending.load(Ordering::Acquire) > 0;
 
                 if !has_tasks {
                     // Acquire: also an exit decision, so it needs the same
@@ -144,11 +180,11 @@ impl AsyncExecutor {
                     if !self.running.load(Ordering::Acquire) {
                         break;
                     }
-                    self.park_reactor_until_wake()?;
+                    self.park_reactor_until_wake(|| false)?;
                 } else {
                     let run_queue_empty = self.shared.run_queue.is_empty();
                     if run_queue_empty {
-                        self.park_reactor_until_wake()?;
+                        self.park_reactor_until_wake(|| false)?;
                     } else {
                         self.shared
                             .reactor
@@ -160,13 +196,15 @@ impl AsyncExecutor {
         })
     }
 
-    /// Dekker-guarded blocking reactor wait: publishes `reactor_parked = true`
-    /// with `SeqCst`, re-checks `run_queue` and `running`, and clears the flag
-    /// unconditionally before returning.
-    fn park_reactor_until_wake(&self) -> std::io::Result<()> {
+    /// Publish the park flag and fence before rechecking every wake source.
+    /// If a root result arrived before its waker saw the flag, this recheck
+    /// observes it even when the run queue is empty.
+    fn park_reactor_until_wake(&self, root_done: impl FnOnce() -> bool) -> std::io::Result<()> {
         self.shared.reactor_parked.store(true, Ordering::Release);
         std::sync::atomic::fence(Ordering::SeqCst);
-        let outcome = if !self.shared.run_queue.is_empty() || !self.running.load(Ordering::Acquire)
+        let outcome = if root_done()
+            || !self.shared.run_queue.is_empty()
+            || !self.running.load(Ordering::Acquire)
         {
             Ok(())
         } else {
@@ -191,70 +229,104 @@ impl AsyncExecutor {
     /// Process all pending tasks.
     pub(crate) fn process_pending_tasks(&self) {
         while let Some(task) = self.shared.run_queue.try_dequeue() {
-            // Release + SeqCst fence forms the consumer half of the Dekker
-            // handshake with `AsyncTask::wake_by_ref`: this clear cannot sink
-            // below the future's `ready.load(Acquire)` inside `poll`.
-            task.is_queued.store(false, Ordering::Release);
-            std::sync::atomic::fence(Ordering::SeqCst);
+            let header = task.header();
 
-            // Borrowed waker avoids an `Arc::clone` + `Arc::drop` atomic pair
-            // on every poll; cloning it inside a future mints a standard owning
-            // `Waker` backed by `Arc<AsyncTask>`.
-            let waker = crate::executor::waker::borrowed_waker(&task);
-            let mut context = Context::from_waker(&waker);
-            let track_time = self.stats.tasks_pending.load(Ordering::Relaxed) > 0;
-            let task_start = if track_time {
-                Some(Instant::now())
-            } else {
-                None
-            };
-
-            // A wake can race a completion (the waker passed its `completed`
-            // check just before the task finished on another path), so this is
-            // the authoritative guard: never poll a future that already
-            // returned `Ready` — doing so panics with "resumed after
-            // completion".
-            //
-            // The check must happen *under* `future_lock`, together with the
-            // poll it guards. `is_queued` is cleared above so a self-wake during
-            // this poll can re-enqueue, which means a second polling thread can
-            // dequeue the same task while this one still holds the lock; if that
-            // thread tested `completed` before the lock, it would block, observe
-            // the completion only after acquiring the lock, and then poll the
-            // finished future anyway. Testing inside the critical section makes
-            // the guard and the poll atomic with respect to the completing
-            // writer below.
-            let Ok(_lock) = task.future_lock.lock() else {
-                // A prior poll panicked while holding `future_lock`; mark the task
-                // completed once and never re-poll the panicked future.
-                if !task.completed.swap(true, Ordering::AcqRel) {
-                    self.stats.tasks_pending.fetch_sub(1, Ordering::Relaxed);
+            // Atomically claim `STATE_RUNNING` and clear `STATE_QUEUED`.
+            // If the task is already `COMPLETED` or another thread somehow
+            // holds `RUNNING`, skip polling without touching the future.
+            let mut state = header.state.load(Ordering::Acquire);
+            let claimed = loop {
+                if (state & (STATE_COMPLETED | STATE_RUNNING)) != 0 {
+                    break false;
                 }
-                continue;
+                match header.state.compare_exchange_weak(
+                    state,
+                    (state & !STATE_QUEUED) | STATE_RUNNING,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break true,
+                    Err(actual) => state = actual,
+                }
             };
-
-            if task.completed.load(Ordering::Acquire) {
+            if !claimed {
                 continue;
             }
 
-            // SAFETY: `_lock` (`task.future_lock`) grants exclusive access to
-            // `task.future` for the duration of this poll, and the `completed`
-            // check under the same guard ensures a finished or panicked future
-            // is never polled again.
-            let future_mut = unsafe { &mut *task.future.get() };
-            match future_mut.poll(&mut context) {
-                std::task::Poll::Ready(()) => {
-                    task.completed.store(true, Ordering::Release);
-                    self.stats.tasks_completed.fetch_add(1, Ordering::Relaxed);
-                    self.stats.tasks_pending.fetch_sub(1, Ordering::Relaxed);
+            let task_start = Instant::now();
+            let ready = {
+                let waker = task.waker_ref();
+                let mut context = Context::from_waker(&waker);
 
-                    if let Some(start) = task_start {
-                        self.stats
-                            .total_execution_time
-                            .fetch_add(start.elapsed(), Ordering::Relaxed);
+                let mut panic_guard = PollPanicGuard {
+                    task: &task,
+                    stats: &self.shared.stats,
+                    disarmed: false,
+                };
+
+                // SAFETY: we exclusively transitioned `STATE_RUNNING` from 0 -> 1
+                // while `STATE_COMPLETED == 0`, so no other thread can poll or
+                // drop the inline future concurrently.
+                let ready = unsafe { task.poll_inline(&mut context) };
+                panic_guard.disarmed = true;
+                ready
+            };
+
+            if ready {
+                // `poll_task_storage` already published `STATE_COMPLETED` via
+                // `AcqRel` swap before `result_slot.complete(output)`.
+                debug_assert_ne!(
+                    task.header().state.load(Ordering::Relaxed) & STATE_COMPLETED,
+                    0
+                );
+                self.shared
+                    .stats
+                    .tasks_completed
+                    .fetch_add(1, Ordering::Relaxed);
+                self.shared
+                    .stats
+                    .tasks_pending
+                    .fetch_sub(1, Ordering::Relaxed);
+                self.shared
+                    .stats
+                    .total_execution_time
+                    .fetch_add(task_start.elapsed(), Ordering::Relaxed);
+                drop(task);
+            } else {
+                // Release `STATE_RUNNING`. If a wake arrived during the poll
+                // (setting `STATE_QUEUED`), clear `STATE_RUNNING` while keeping
+                // `STATE_QUEUED` and transfer this queue `TaskRef` directly
+                // back into `run_queue` with zero extra refcount traffic.
+                let mut post = task.header().state.load(Ordering::Acquire);
+                loop {
+                    if (post & STATE_QUEUED) != 0 {
+                        match task.header().state.compare_exchange_weak(
+                            post,
+                            STATE_QUEUED,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        ) {
+                            Ok(_) => {
+                                self.shared.enqueue(task);
+                                break;
+                            }
+                            Err(actual) => post = actual,
+                        }
+                    } else {
+                        match task.header().state.compare_exchange_weak(
+                            post,
+                            0,
+                            Ordering::Release,
+                            Ordering::Acquire,
+                        ) {
+                            Ok(_) => {
+                                drop(task);
+                                break;
+                            }
+                            Err(actual) => post = actual,
+                        }
                     }
                 }
-                std::task::Poll::Pending => {}
             }
         }
     }
@@ -262,12 +334,20 @@ impl AsyncExecutor {
     /// Get current executor statistics.
     pub fn stats(&self) -> ExecutorStats {
         ExecutorStats {
-            tasks_spawned: self.stats.tasks_spawned.load(Ordering::Relaxed),
-            tasks_completed: self.stats.tasks_completed.load(Ordering::Relaxed),
-            tasks_pending: self.stats.tasks_pending.load(Ordering::Relaxed),
-            total_execution_time: self.stats.total_execution_time.load(Ordering::Relaxed),
-            waker_notifications: self.stats.waker_notifications.load(Ordering::Relaxed),
-            io_operations: self.stats.io_operations.load(Ordering::Relaxed),
+            tasks_spawned: self.shared.stats.tasks_spawned.load(Ordering::Relaxed),
+            tasks_completed: self.shared.stats.tasks_completed.load(Ordering::Relaxed),
+            tasks_pending: self.shared.stats.tasks_pending.load(Ordering::Relaxed),
+            total_execution_time: self
+                .shared
+                .stats
+                .total_execution_time
+                .load(Ordering::Relaxed),
+            waker_notifications: self
+                .shared
+                .stats
+                .waker_notifications
+                .load(Ordering::Relaxed),
+            io_operations: self.shared.stats.io_operations.load(Ordering::Relaxed),
         }
     }
 
@@ -278,7 +358,8 @@ impl AsyncExecutor {
         T: Send + 'static,
     {
         let handle = self.spawn(future);
-        let mut cx = Context::from_waker(Waker::noop());
+        let wake = Waker::from(Arc::clone(&self.shared));
+        let mut cx = Context::from_waker(&wake);
         let mut pin_handle = std::pin::pin!(handle);
 
         struct RunningGuard<'a>(&'a std::sync::atomic::AtomicBool);
@@ -309,7 +390,7 @@ impl AsyncExecutor {
                     Some(std::time::Duration::from_millis(0))
                 };
                 let result = if timeout.is_none() {
-                    self.park_reactor_until_wake()
+                    self.park_reactor_until_wake(|| pin_handle.task.result_slot().is_completed())
                 } else {
                     self.shared.reactor.run_iteration(timeout)
                 };

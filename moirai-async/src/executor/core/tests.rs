@@ -125,7 +125,7 @@ fn stale_waker_after_completion_does_not_repoll() {
 }
 
 #[test]
-fn completion_under_lock_blocks_a_concurrent_polling_thread() {
+fn running_claim_blocks_a_concurrent_polling_thread() {
     use std::sync::atomic::AtomicUsize;
     use std::sync::{Arc, Barrier};
 
@@ -133,16 +133,9 @@ fn completion_under_lock_blocks_a_concurrent_polling_thread() {
     // running `process_pending_tasks` on one executor (`run` takes `&self`,
     // and the executor is shared as an `Arc` in-tree).
     //
-    // `process_pending_tasks` clears `is_queued` before polling, so a wake
-    // during a poll re-enqueues the task and a second thread can dequeue it
-    // while the first still holds `future_lock`. If that thread tested
-    // `completed` *before* taking the lock, it would pass the test, block on
-    // the lock, and then poll a future the first thread had completed
-    // meanwhile — which panics with "resumed after completion".
-    //
-    // The interleaving is forced deterministically (no timing): this thread
-    // holds `future_lock` and marks the task completed while a second thread
-    // is provably parked inside `process_pending_tasks` on that same lock.
+    // A duplicate queue entry must not confer poll ownership while another
+    // thread holds the running claim. Completion remains terminal after that
+    // claim is released.
     let executor = Arc::new(AsyncExecutor::new().unwrap());
     let polls = Arc::new(AtomicUsize::new(0));
 
@@ -157,15 +150,16 @@ fn completion_under_lock_blocks_a_concurrent_polling_thread() {
         );
     });
 
-    // Take the queued task, hold its future lock, and put it back so the
-    // other thread dequeues the same task while the lock is held.
+    // Take the queued task, mark it RUNNING (as an active poller does), and
+    // re-enqueue a clone so a second polling thread observes the in-flight
+    // task while this thread completes it.
     let task = executor
         .shared
         .run_queue
         .try_dequeue()
         .expect("spawned task must be queued");
-    let guard = task.future_lock.lock().unwrap();
-    executor.shared.run_queue.enqueue(Arc::clone(&task));
+    task.header().state.store(STATE_RUNNING, Ordering::Release);
+    executor.shared.run_queue.enqueue(task.clone());
 
     let barrier = Arc::new(Barrier::new(2));
     let poller = {
@@ -173,26 +167,26 @@ fn completion_under_lock_blocks_a_concurrent_polling_thread() {
         let barrier = Arc::clone(&barrier);
         std::thread::spawn(move || {
             barrier.wait();
-            // Dequeues the task, then parks on `future_lock`.
+            // Dequeues the task, sees STATE_RUNNING or STATE_COMPLETED, and
+            // must not poll the future.
             executor.process_pending_tasks();
         })
     };
 
     barrier.wait();
 
-    // The poller is either about to block or already blocked on the lock we
-    // hold; completing the task now is exactly the race being guarded. The
-    // lock is released after the flag is set, so the poller observes a
-    // completed task the instant it acquires the lock.
-    task.completed.store(true, Ordering::Release);
-    drop(guard);
+    // Completing the task transitions RUNNING -> COMPLETED; the concurrent
+    // poller either saw RUNNING and skipped it or sees COMPLETED and skips it.
+    task.header()
+        .state
+        .store(STATE_COMPLETED, Ordering::Release);
 
     poller.join().expect("polling thread must not panic");
 
     assert_eq!(
         polls.load(Ordering::SeqCst),
         0,
-        "a task completed while another thread waited on its lock must not be polled"
+        "a task running or completed on another thread must not be polled"
     );
 }
 
@@ -210,7 +204,7 @@ fn test_priority_scheduling() {
 }
 
 #[test]
-fn panicking_future_is_not_repolled_after_lock_poison() {
+fn panicking_future_is_not_repolled_after_abort() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
@@ -233,7 +227,7 @@ fn panicking_future_is_not_repolled_after_lock_poison() {
     let first = catch_unwind(AssertUnwindSafe(|| executor.process_pending_tasks()));
     assert!(first.is_err());
     assert_eq!(polls.load(Ordering::SeqCst), 1);
-    assert_eq!(executor.stats().tasks_pending, 1);
+    assert_eq!(executor.stats().tasks_pending, 0);
 
     captured_waker
         .lock()
@@ -278,24 +272,147 @@ fn dropping_an_awaiting_handle_releases_its_waker() {
 }
 
 #[test]
-fn block_on_activates_executor_reactor_and_resets_running_on_panic() {
-    let executor = AsyncExecutor::new().expect("executor must build");
-    let expected = std::ptr::from_ref(executor.reactor()).addr();
-    let observed = executor.block_on(async move {
-        IoReactor::with_current(|reactor| {
-            reactor.is_some_and(|r| std::ptr::from_ref(r).addr() == expected)
+fn awaiting_handle_of_panicking_future_wakes_and_panics_instead_of_hanging() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::AtomicUsize;
+    use std::task::{Poll, Wake, Waker};
+
+    struct WakeCounter(AtomicUsize);
+    impl Wake for WakeCounter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let executor = AsyncExecutor::new().unwrap();
+    let mut handle = Box::pin(executor.spawn(async move {
+        panic!("task failed before producing output");
+    }));
+    let counter = Arc::new(WakeCounter(AtomicUsize::new(0)));
+    let waker = Waker::from(Arc::clone(&counter));
+    let mut context = Context::from_waker(&waker);
+
+    assert!(matches!(handle.as_mut().poll(&mut context), Poll::Pending));
+
+    let exec_panic = catch_unwind(AssertUnwindSafe(|| executor.process_pending_tasks()));
+    assert!(exec_panic.is_err());
+    assert_eq!(
+        counter.0.load(Ordering::SeqCst),
+        1,
+        "awaiting handle must be woken immediately when its spawned task panics"
+    );
+
+    let poll_panic = catch_unwind(AssertUnwindSafe(|| handle.as_mut().poll(&mut context)));
+    assert!(
+        poll_panic.is_err(),
+        "polling an aborted task handle must panic rather than hang forever"
+    );
+}
+
+#[test]
+fn awaiting_handle_after_executor_drop_wakes_and_panics_instead_of_hanging() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::AtomicUsize;
+    use std::task::{Poll, Wake, Waker};
+
+    struct WakeCounter(AtomicUsize);
+    impl Wake for WakeCounter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let executor = AsyncExecutor::new().unwrap();
+    let mut handle = Box::pin(executor.spawn(async { 42usize }));
+    let counter = Arc::new(WakeCounter(AtomicUsize::new(0)));
+    let waker = Waker::from(Arc::clone(&counter));
+    let mut context = Context::from_waker(&waker);
+
+    assert!(matches!(handle.as_mut().poll(&mut context), Poll::Pending));
+
+    drop(executor);
+    assert_eq!(
+        counter.0.load(Ordering::SeqCst),
+        1,
+        "dropping the executor must wake any handle awaiting an unpolled task"
+    );
+
+    let poll_panic = catch_unwind(AssertUnwindSafe(|| handle.as_mut().poll(&mut context)));
+    assert!(
+        poll_panic.is_err(),
+        "polling a handle whose executor dropped must panic rather than hang forever"
+    );
+}
+
+#[test]
+fn block_on_restores_running_flag_on_panic_and_activates_own_reactor() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let executor = AsyncExecutor::new().unwrap();
+    let expected_ptr = executor.reactor() as *const IoReactor as usize;
+    let observed_ptr = executor.block_on(async move {
+        IoReactor::with_current(|active| {
+            active.map_or(0usize, |reactor| reactor as *const IoReactor as usize)
         })
     });
-    assert!(observed, "block_on must activate its own reactor");
-    assert!(!executor.running.load(Ordering::Relaxed));
+    assert_eq!(
+        observed_ptr, expected_ptr,
+        "block_on must install the executor's own reactor as the active thread-local reactor"
+    );
+    assert!(!executor.running.load(Ordering::Acquire));
 
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
         executor.block_on(async {
-            panic!("block_on panic check");
+            panic!("block_on panic");
         });
     }));
-    // `spawn` contains task panics inside the task future, or unwinds; either
-    // way `running` must be cleared once `block_on` exits.
-    let _ = panicked;
-    assert!(!executor.running.load(Ordering::Relaxed));
+    assert!(panicked.is_err());
+    assert!(
+        !executor.running.load(Ordering::Acquire),
+        "block_on must restore running = false even when the future panics"
+    );
+}
+
+#[test]
+fn dropping_last_external_waker_unblocks_parked_block_on() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::mpsc::sync_channel;
+    use std::time::Duration;
+
+    let executor = Arc::new(AsyncExecutor::new().unwrap());
+    let driver = Arc::clone(&executor);
+    let (tx, rx) = sync_channel(1);
+    let (done, observed) = sync_channel(1);
+    let worker = std::thread::spawn(move || {
+        let err = catch_unwind(AssertUnwindSafe(|| {
+            driver.block_on(std::future::poll_fn(move |cx| {
+                tx.send(cx.waker().clone()).unwrap();
+                Poll::<()>::Pending
+            }));
+        }))
+        .expect_err("a task with no remaining poller must abort");
+        assert_eq!(
+            err.downcast_ref::<&str>(),
+            Some(&"spawned async task terminated before producing a result")
+        );
+        done.send(()).unwrap();
+    });
+
+    let budget = Duration::from_secs(5);
+    let last = rx.recv_timeout(budget).unwrap();
+    let start = Instant::now();
+    while !executor.shared.reactor_parked.load(Ordering::Acquire) {
+        assert!(start.elapsed() < budget, "executor never parked");
+        std::thread::yield_now();
+    }
+    // No enqueue follows this close. The result waiter alone must wake the driver.
+    drop(last);
+    let woke = observed.recv_timeout(budget);
+    if woke.is_err() {
+        executor.reactor().wake().unwrap();
+    }
+    worker.join().unwrap();
+    woke.expect("a terminal result must interrupt the reactor wait without a queued task");
+    assert_eq!(executor.stats().tasks_pending, 0);
+    assert_eq!(executor.stats().tasks_completed, 0);
 }
