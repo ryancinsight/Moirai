@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.15.1"
+version = "0.15.4"
 dependencies = [
  "aequitas",
  "bytemuck",
@@ -1308,10 +1308,13 @@ dependencies = [
  "libc",
  "loom",
  "mnemosyne-memory",
+ "mnemosyne-memory-core",
  "moirai-utils",
  "proptest",
  "static_assertions",
  "themis-topology",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

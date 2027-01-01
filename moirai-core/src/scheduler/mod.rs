@@ -39,6 +39,7 @@ impl fmt::Display for SchedulerId {
 #[cfg(test)]
 mod tests {
     use super::SchedulerId;
+    use std::format;
 
     #[test]
     fn scheduler_id_round_trips_and_displays() {

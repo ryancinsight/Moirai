@@ -194,6 +194,7 @@ mod tests {
         spawner.execute(); // Should not panic
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn task_handle_returns_sent_result() {
         let (handle, sender) = TaskHandle::new_pending(TaskId::new(10));
@@ -204,6 +205,7 @@ mod tests {
         assert_eq!(handle.join(), Some(Ok(42)));
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn task_handle_ready_returns_stored_result() {
         let handle = TaskHandle::ready(TaskId::new(12), Ok(84usize));
@@ -213,6 +215,7 @@ mod tests {
         assert_eq!(handle.join(), Some(Ok(84)));
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn task_handle_reports_cancelled_when_sender_drops() {
         let (handle, sender) = TaskHandle::<usize>::new_pending(TaskId::new(11));
@@ -223,6 +226,7 @@ mod tests {
         assert_eq!(handle.join(), Some(Err(crate::error::TaskError::Cancelled)));
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn task_handle_waits_for_cross_thread_completion() {
         let (handle, sender) = TaskHandle::new_pending(TaskId::new(13));
@@ -235,6 +239,7 @@ mod tests {
         worker.join().unwrap();
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn task_handle_parks_until_delayed_completion() {
         let (handle, sender) = TaskHandle::new_pending(TaskId::new(14));
@@ -255,6 +260,7 @@ mod tests {
         worker.join().unwrap();
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn result_wait_policy_is_zero_sized_and_const_bounded() {
         assert_eq!(core::mem::size_of::<BlockingResultWait>(), 0);

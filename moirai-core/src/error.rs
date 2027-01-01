@@ -254,6 +254,7 @@ impl core::error::Error for SchedulerError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::format;
 
     #[test]
     fn test_error_display() {
