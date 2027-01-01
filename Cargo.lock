@@ -1338,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "criterion",
  "loom",
@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-sync"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "criterion",
  "libc",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-utils"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "criterion",
  "loom",
