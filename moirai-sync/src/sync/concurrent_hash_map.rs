@@ -4,6 +4,8 @@ use std::fmt;
 use std::hash::{BuildHasher, Hash};
 use std::sync::RwLock;
 
+use moirai_utils::CacheAligned;
+
 /// Default concurrent map segment count for optimal performance
 const DEFAULT_CONCURRENT_MAP_SEGMENTS: usize = 16;
 
@@ -31,10 +33,12 @@ impl fmt::Display for SegmentPoisoned {
 
 impl std::error::Error for SegmentPoisoned {}
 
+type Segment<K, V, S> = CacheAligned<RwLock<HashMap<K, V, S>>>;
+
 /// Concurrent hash map with segment-based locking for scalability.
 /// This provides better scalability than a single mutex-protected HashMap.
 pub struct ConcurrentHashMap<K, V, S = RandomState> {
-    pub(crate) segments: Vec<RwLock<HashMap<K, V, S>>>,
+    pub(crate) segments: Box<[Segment<K, V, S>]>,
     pub(crate) hasher: S,
 }
 
@@ -57,8 +61,9 @@ impl<K: Hash + Eq, V> ConcurrentHashMap<K, V> {
         let num_segments = num_segments.next_power_of_two();
 
         let segments = (0..num_segments)
-            .map(|_| RwLock::new(HashMap::new()))
-            .collect();
+            .map(|_| CacheAligned::new(RwLock::new(HashMap::new())))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
 
         Self {
             segments,
@@ -127,13 +132,7 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentHashMap<K, V, S> {
         let mut shard = self.segments[idx]
             .write()
             .map_err(|_| SegmentPoisoned { segment: idx })?;
-        if let Some(value) = shard.get(&key) {
-            Ok(value.clone())
-        } else {
-            let value = default();
-            shard.insert(key, value.clone());
-            Ok(value)
-        }
+        Ok(shard.entry(key).or_insert_with(default).clone())
     }
 
     /// Get a value by key.

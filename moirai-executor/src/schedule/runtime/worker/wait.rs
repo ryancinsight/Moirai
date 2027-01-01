@@ -19,18 +19,18 @@ pub(super) fn spin_for_work<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIM
     inner: &SchedulerInner<BLOCKING_QUEUE_CAPACITY>,
     worker_id: usize,
 ) -> bool {
+    let local = &inner.workers[worker_id];
     for attempt in 0..SPIN_LIMIT {
         core::hint::spin_loop();
-        let local = &inner.workers[worker_id];
         if !local.queues.is_empty()
             || local.lifo_slot.state.load(Ordering::Relaxed) == 2
-            || should_stop(inner)
+            || inner.shutdown.load(Ordering::Relaxed)
         {
             return true;
         }
 
         // Periodically check if other workers have stealable tasks to avoid parking.
-        if attempt % 32 == 0 && (has_stealable_work(inner, worker_id) || should_stop(inner)) {
+        if attempt % 32 == 0 && has_stealable_work(inner, worker_id) {
             return true;
         }
     }
@@ -49,14 +49,18 @@ fn has_stealable_work<const BLOCKING_QUEUE_CAPACITY: usize>(
     // Missing stealable work is harmless: the worker continues spinning and
     // `steal_job` still scans the full ring before this wait path is reached.
     const STEAL_PROBE_LIMIT: usize = 8;
-    let start = next_steal_start();
+    let mut victim_index = next_steal_start() % worker_count;
     let probe_count = worker_count.min(STEAL_PROBE_LIMIT);
-    for offset in 0..probe_count {
-        let victim_index = start.wrapping_add(offset) % worker_count;
-        if victim_index == worker_id {
+    for _ in 0..probe_count {
+        let idx = victim_index;
+        victim_index += 1;
+        if victim_index == worker_count {
+            victim_index = 0;
+        }
+        if idx == worker_id {
             continue;
         }
-        let victim = &inner.workers[victim_index];
+        let victim = &inner.workers[idx];
         if !victim.queues.is_empty() || victim.lifo_slot.state.load(Ordering::Relaxed) == 2 {
             return true;
         }

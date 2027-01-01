@@ -235,17 +235,21 @@ fn steal_job<const BLOCKING_QUEUE_CAPACITY: usize>(
     // Both passes use xorshift64 randomisation (Blumofe–Leiserson) to spread
     // the first steal attempt and prevent thundering-herd CAS contention.
     if let Some(node) = my_node {
-        let start = next_steal_start();
-        for offset in 0..worker_count {
-            let victim_index = (start.wrapping_add(offset)) % worker_count;
-            if victim_index == worker_id {
+        let mut victim_index = next_steal_start() % worker_count;
+        for _ in 0..worker_count {
+            let idx = victim_index;
+            victim_index += 1;
+            if victim_index == worker_count {
+                victim_index = 0;
+            }
+            if idx == worker_id {
                 continue;
             }
             // Only try same-node victims in pass 1.
-            if inner.worker_numa_nodes.get(victim_index).copied().flatten() != Some(node) {
+            if inner.worker_numa_nodes.get(idx).copied().flatten() != Some(node) {
                 continue;
             }
-            let victim = &inner.workers[victim_index];
+            let victim = &inner.workers[idx];
             if let Some(job) = owner.steal_batch(&victim.queues) {
                 return Some(job);
             }
@@ -255,14 +259,22 @@ fn steal_job<const BLOCKING_QUEUE_CAPACITY: usize>(
         }
     }
 
-    // Pass 2: full ring scan from a fresh random origin, skipping self.
-    let start = next_steal_start();
-    for offset in 0..worker_count {
-        let victim_index = (start.wrapping_add(offset)) % worker_count;
-        if victim_index == worker_id {
+    // Pass 2: scan remaining workers from a fresh random origin, skipping self
+    // and same-node victims already probed in Pass 1.
+    let mut victim_index = next_steal_start() % worker_count;
+    for _ in 0..worker_count {
+        let idx = victim_index;
+        victim_index += 1;
+        if victim_index == worker_count {
+            victim_index = 0;
+        }
+        if idx == worker_id {
             continue;
         }
-        let victim = &inner.workers[victim_index];
+        if my_node.is_some() && inner.worker_numa_nodes.get(idx).copied().flatten() == my_node {
+            continue;
+        }
+        let victim = &inner.workers[idx];
         if let Some(job) = owner.steal_batch(&victim.queues) {
             return Some(job);
         }
@@ -279,13 +291,17 @@ fn steal_shared_job<const BLOCKING_QUEUE_CAPACITY: usize>(
     worker_id: usize,
 ) -> Option<ScheduledJob> {
     let worker_count = inner.workers.len();
-    let start = next_steal_start();
-    for offset in 0..worker_count {
-        let victim_index = start.wrapping_add(offset) % worker_count;
-        if victim_index == worker_id {
+    let mut victim_index = next_steal_start() % worker_count;
+    for _ in 0..worker_count {
+        let idx = victim_index;
+        victim_index += 1;
+        if victim_index == worker_count {
+            victim_index = 0;
+        }
+        if idx == worker_id {
             continue;
         }
-        let victim = &inner.workers[victim_index];
+        let victim = &inner.workers[idx];
         if let Some(job) = victim.queues.steal_one() {
             return Some(job);
         }
@@ -368,9 +384,9 @@ fn execute_job_with_counters<const BLOCKING_QUEUE_CAPACITY: usize>(
     // atom in one total order and is free on x86, where every `lock xadd` is
     // already a full barrier.
     let (completed_counter, failed_counter) = if let Some(worker) = inner.workers.get(worker_id) {
-        (&worker.completed_tasks, &worker.failed_tasks)
+        (&worker.counters.completed, &worker.counters.failed)
     } else {
-        (&inner.completed_tasks, &inner.failed_tasks)
+        (&inner.completed_tasks.0, &inner.failed_tasks.0)
     };
     if job.execute(worker_id) {
         completed_counter.fetch_add(1, Ordering::SeqCst);

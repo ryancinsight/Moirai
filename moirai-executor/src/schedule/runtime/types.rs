@@ -512,6 +512,17 @@ impl Drop for IndexedRegionGuard {
     }
 }
 
+/// Per-worker completion counters packed into one cache-aligned sector.
+///
+/// Both counters are single-writer (updated only by their owning worker) and
+/// only read together during quiescent checks and metrics snapshots, so
+/// co-locating them saves one cache-line sector per worker and halves the
+/// cache lines touched by `completion_totals`.
+pub(super) struct WorkerCounters {
+    pub(super) completed: AtomicU64,
+    pub(super) failed: AtomicU64,
+}
+
 /// Worker states live in one fixed slice owned by the shared scheduler.
 /// Workers borrow their slots through the scheduler's Arc. No slot escapes
 /// its owner or moves once the threads start.
@@ -533,8 +544,7 @@ pub(super) struct WorkerState {
     /// Per-worker completion counters, summed on quiescent checks and metrics
     /// snapshots to eliminate the single shared cache line hammered by every
     /// finishing job across all workers.
-    pub(super) completed_tasks: CacheAligned<AtomicU64>,
-    pub(super) failed_tasks: CacheAligned<AtomicU64>,
+    pub(super) counters: CacheAligned<WorkerCounters>,
 }
 
 impl WorkerState {
@@ -545,8 +555,10 @@ impl WorkerState {
             lifo_slot: LifoSlot::new(),
             thread: OnceLock::new(),
             placement: OnceLock::new(),
-            completed_tasks: CacheAligned::new(AtomicU64::new(0)),
-            failed_tasks: CacheAligned::new(AtomicU64::new(0)),
+            counters: CacheAligned::new(WorkerCounters {
+                completed: AtomicU64::new(0),
+                failed: AtomicU64::new(0),
+            }),
         }
     }
 }
@@ -557,8 +569,8 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize> SchedulerInner<BLOCKING_QUEUE_CAPACIT
         let mut completed = self.completed_tasks.load(order);
         let mut failed = self.failed_tasks.load(order);
         for worker in self.workers.iter() {
-            completed = completed.wrapping_add(worker.completed_tasks.load(order));
-            failed = failed.wrapping_add(worker.failed_tasks.load(order));
+            completed = completed.wrapping_add(worker.counters.completed.load(order));
+            failed = failed.wrapping_add(worker.counters.failed.load(order));
         }
         (completed, failed)
     }
