@@ -3,10 +3,9 @@
 use std::{num::NonZeroUsize, ops::Range};
 
 use moirai_core::error::ExecutorResult;
-#[allow(deprecated)]
-use moirai_core::memory::MapOutput;
 
 use super::HybridExecutor;
+use super::map_output::MapOutput;
 use crate::schedule::{WorkClass, WorkScheduler};
 
 impl<S: WorkScheduler> HybridExecutor<S> {
@@ -59,7 +58,6 @@ impl<S: WorkScheduler> HybridExecutor<S> {
         F: Fn(usize, Range<usize>) -> I + Send + Sync + 'scope,
         I: IntoIterator<Item = R>,
     {
-        #[allow(deprecated)]
         let mut output = MapOutput::new(len, chunk_size);
         let count = output.chunk_count();
         let chunks = output.chunks();
