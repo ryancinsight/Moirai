@@ -11,7 +11,10 @@ where
     P: DequeReclaimPolicy,
 {
     pub(super) fn steal(&self) -> StealResult<T> {
-        let t_cur = self.top.load(Ordering::Relaxed);
+        // Acquire on `top` synchronizes-with a thief/owner `SeqCst` CAS that
+        // advanced `top`, preventing the pre-check from pairing a newer `top`
+        // with a stale `bottom` and returning `Empty` on a non-empty deque.
+        let t_cur = self.top.load(Ordering::Acquire);
         let b_cur = self.bottom.load(Ordering::Acquire);
         if b_cur.wrapping_sub(t_cur) <= 0 {
             return StealResult::Empty;
@@ -84,7 +87,9 @@ where
     }
 
     pub(super) fn steal_batch(&self) -> StealResult<StolenBatch<T>> {
-        let t_cur = self.top.load(Ordering::Relaxed);
+        // Acquire on `top` for the same reason as `steal`: prevents pairing an
+        // advanced `top` with a stale `bottom` in the empty pre-check.
+        let t_cur = self.top.load(Ordering::Acquire);
         let b_cur = self.bottom.load(Ordering::Acquire);
         if b_cur.wrapping_sub(t_cur) <= 0 {
             return StealResult::Empty;
