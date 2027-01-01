@@ -1,6 +1,6 @@
 [package]
 name = "moirai-core"
-version = "0.15.1"
+version = "0.15.2"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -29,6 +29,8 @@ bytemuck = { workspace = true }
 libc = "0.2"
 
 [dev-dependencies]
+tracing.workspace = true
+tracing-subscriber.workspace = true
 # Asserts that the SPSC halves stay !Sync, which a positive assertion cannot express.
 static_assertions = "1.1"
 criterion = { workspace = true }

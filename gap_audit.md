@@ -30,6 +30,28 @@ inventory now embeds the gate and both storage leaves and checks both
 Mnemosyne operations. All 71 benchmark contracts pass with
 `cargo nextest run --locked -p moirai-benchmarks --test benchmark_contracts`.
 
+## Core 0.15.2 — Fixed pool ownership [patch]
+
+On fc999087 three nonempty public pools registered zero provider allocations.
+A separate System counter observed three host allocations (324 bytes) for
+17 usize stack slots, one unit memory slot and three usize global slots.
+The new owner uses Core's compile-time allocator selection. Repeating the
+same probe measured zero host calls on construction and through 10,000
+push/pop and recycle cycles. Independent hooks matched three distinct
+regions to three releases including an over-aligned stack dropped during
+remote unwind. Empty stacks allocate nothing. Zero-sized payloads still
+require next indices. The ownership regression passes Miri.
+
+A raw slice pointer initially removed by-value UnwindSafe. The private owner
+now derives that contract from the owned node slice. The remote test moves
+the stack through catch_unwind and all 223 applicable SemVer checks pass.
+This change preserves the list protocol. Generation recurrence is #1053.
+
+Core passes 152 of 154 default tests on macOS. The same two IPC fixtures
+fail on the unchanged base (#1055). The no-default library builds, while
+test compilation fails on both revisions (#1054). Hosted and published
+verification remain open.
+
 ## Win32 application icon [patch]
 
 At `c910832b`, creating an HWND never supplied a caption or Alt+Tab icon.

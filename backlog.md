@@ -2,6 +2,13 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Core pool storage [patch]
+
+- [patch] #1052 moves fixed slots to the Core allocator. Verify the published
+  consumer after hosted checks. Track the minimal test harness in #1054
+  and macOS IPC fixtures in #1055.
+- [arch] #1053 requires a wrap-safe freelist ownership argument.
+
 ## Scheduler memory ownership [patch]
 
 - [patch] Scheduler 0.15.2 uses one allocator selection for Chase-Lev

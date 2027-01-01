@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "aequitas",
  "bytemuck",
@@ -1312,6 +1312,8 @@ dependencies = [
  "proptest",
  "static_assertions",
  "themis-topology",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

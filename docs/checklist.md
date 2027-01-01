@@ -10,6 +10,11 @@ Parallel, Transport and Iterator. GPU advances separately to 0.14.0 in the
 same release. Runtime, QUIC, WebView and the Python wheel remain outside
 this release.
 
+### Core 0.15.2 [patch]
+
+- [x] [patch] Verify allocation ownership and remote unwind for fixed pool slots (#1052).
+- [ ] [patch] Resolve #1054 and #1055 and verify hosted checks and published Core consumption.
+
 ### Scheduler 0.15.2 [patch]
 
 - [x] [patch] Count both ring regions through growth, shrink and cross-thread final release. Check signed wrap with an observed capacity change.

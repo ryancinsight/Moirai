@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   slots. Default builds now report both regions through Mnemosyne hooks.
   Verify growth across signed index wrap (#1041, #1042).
 
+## moirai-core 0.15.2 — Unreleased
+
+### Changed
+
+- Allocate fixed pool slots with Core's cache-aligned allocator. Default
+  builds use Mnemosyne for LockFreeStack, GlobalPool and MemoryPool (#1052).
+
 ## moirai-http 0.15.0, moirai-tls 0.15.0, moirai-quic 0.13.0 — Unreleased
 
 ### Breaking
