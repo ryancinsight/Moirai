@@ -22,6 +22,14 @@ and retired-pointer list still use the process allocator. Minimal builds
 and Loom use the process allocator for both regions. Keep #1041 open for
 the other ownership paths.
 
+## Scheduler benchmark contract [patch]
+
+The scheduler integration suite at 2a7ffafa passed while the separate
+benchmark contract still required the old slot pointer (#1045). Its source
+inventory now embeds the gate and both storage leaves and checks both
+Mnemosyne operations. All 71 benchmark contracts pass with
+`cargo nextest run --locked -p moirai-benchmarks --test benchmark_contracts`.
+
 ## Win32 application icon [patch]
 
 At `c910832b`, creating an HWND never supplied a caption or Alt+Tab icon.

@@ -136,7 +136,12 @@ fn public_scheduler_task_surface_uses_scheduled_task_erasure() {
     }
 
     for required in [
-        "ptr: NonNull<UnsafeCell<MaybeUninit<T>>>",
+        "slots: Region<UnsafeCell<MaybeUninit<T>>>",
+        "states: States",
+        "region: Region<AtomicIsize>",
+        "ptr: NonNull<T>",
+        "mnemosyne::Mnemosyne.alloc(layout)",
+        "mnemosyne::Mnemosyne.dealloc(self.ptr.as_ptr().cast(), layout)",
         "unsafe fn write(&self, index: isize, item: T)",
         "unsafe fn read(&self, index: isize) -> T",
         "unsafe fn copy_slot_to(&self, target: &Self, index: isize)",
