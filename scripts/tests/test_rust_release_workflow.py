@@ -1,4 +1,4 @@
-"""Executable contract for Moirai's unarmed Rust release workflow."""
+"""Executable contract for Moirai's scheduler-only release workflow."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "rust-release.yml"
 ATLAS = "https://github.com/ryancinsight/atlas.git"
 COMMAND_TIMEOUT_SECONDS = 60
+SCHEDULER_COHORT = {"moirai-scheduler": "0.15.4"}
+SELECTOR = "cohort-json: '" + json.dumps(SCHEDULER_COHORT, separators=(",", ":")) + "'"
 
 
 def yaml_block(text: str, heading: str, indent: int) -> str:
@@ -61,11 +63,11 @@ def run(
 
 
 class RustReleaseWorkflowTests(unittest.TestCase):
-    def assert_empty_cohort(self, text: str) -> None:
+    def assert_scheduler_cohort(self, text: str) -> None:
         # This source contract accepts only the canonical release workflow
         # mapping shape, not a subset of YAML key spellings. Otherwise quoted
         # escapes, explicit pairs or a second `with` mapping can override an
-        # apparently valid empty selector without matching a key regex.
+        # apparently valid scheduler selector without matching a key regex.
         lines = text.splitlines()
         # YAML permits any positive indentation width; an odd-width outer
         # map can make the visible canonical job map a nested merge value.
@@ -112,7 +114,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             "    with:",
             body[7],
             "      semver-baseline-source: locked-registry",
-            "      cohort-json: '{}'",
+            "      " + SELECTOR,
         ])
         self.assertEqual(lines[lines.index("  publish-pending:"):], body)
 
@@ -121,15 +123,18 @@ class RustReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("startsWith(github.event.release.tag_name, 'crate-')", manual)
         self.assertNotIn("cohort-json", manual)
 
-    def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
+    def test_pending_publisher_receives_only_the_scheduler_cohort(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
-        self.assert_empty_cohort(text)
+        self.assert_scheduler_cohort(text)
         pending = yaml_block(text, "publish-pending:", 2)
         uses = next(line.strip() for line in pending.splitlines()
                     if line.strip().startswith("uses: "))
         for damaged in (
-            text.replace("cohort-json: '{}'", "cohort-json: '" + json.dumps({"moirai-runtime": "0.0.0"}) + "'"),
-            text.replace("cohort-json: '{}'", "cohort-json: '" + json.dumps({"moirai-quic": "0.0.0"}) + "'"),
+            text.replace(SELECTOR, "cohort-json: '{}'"),
+            text.replace(SELECTOR, SELECTOR.replace("0.15.4", "0.15.3")),
+            text.replace(SELECTOR, "cohort-json: '" + json.dumps({**SCHEDULER_COHORT, "moirai-sync": "0.14.2"}) + "'"),
+            text.replace(SELECTOR, "cohort-json: '" + json.dumps({"moirai-runtime": "0.0.0"}) + "'"),
+            text.replace(SELECTOR, "cohort-json: '" + json.dumps({"moirai-quic": "0.0.0"}) + "'"),
             re.sub(r"(?m)^ +cohort-json: .*\n", "", text),
             text + "\n      cohort-json: '{}'\n",
             text + "\n      cohort-json: '" + json.dumps({"moirai-runtime": "0.0.0"}) + "'\n",
@@ -160,7 +165,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             text.replace("jobs:\n", "jobs:\n\u00a0x:\n", 1),
         ):
             with self.subTest(damaged=damaged[-120:]), self.assertRaises(AssertionError):
-                self.assert_empty_cohort(damaged)
+                self.assert_scheduler_cohort(damaged)
 
     def assert_transport_qualification(self, release: str, native: str) -> None:
         paths = yaml_block(release, "pull_request:", 2)
@@ -310,10 +315,8 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             self.assertEqual(output.read_text(encoding="utf-8"), "count=0\n")
             self.assertEqual(list(workspace.iterdir()), [])
 
-            # Derive real local identities afresh rather than freeze an old
-            # released version. The at-rest selector stays empty; separately
-            # prove that the pinned parser admits a deliberate exact scope
-            # while rejecting stale, foreign and duplicate scopes.
+            # Compare the approved scope with actual workspace versions.
+            # Exercise the same name checks used for publishing and tagging.
             scope_control = run(
                 [sys.executable, "-c", textwrap.dedent("""\
                     import json, pathlib, runpy, sys, tomllib
@@ -332,10 +335,11 @@ class RustReleaseWorkflowTests(unittest.TestCase):
                                          'publish': [] if policy is False else policy})
                     local = {p['name']: p['version'] for p in packages}
                     assert len(local) == len(packages)
-                    name, other = 'moirai-runtime', 'moirai-quic'
+                    name, other = 'moirai-scheduler', 'moirai-quic'
                     version = local[name]
                     wrong = '0.0.0' if version != '0.0.0' else '0.0.1'
-                    expected = {name: version}
+                    expected = json.loads(sys.argv[3])
+                    assert expected == {name: version}
                     cohort = parse(json.dumps(expected))
                     assert {p['name']: p['version'] for p in select(packages, cohort)} == expected
                     assert select(packages, cohort, names=[name])
@@ -353,7 +357,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
                             pass
                         else:
                             raise AssertionError('unsafe scope was accepted')
-                    """), str(helper), str(ROOT)],
+                    """), str(helper), str(ROOT), json.dumps(SCHEDULER_COHORT)],
                 cwd=workspace,
             )
             self.assertEqual(scope_control.returncode, 0, scope_control.stderr)

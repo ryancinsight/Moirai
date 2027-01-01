@@ -118,9 +118,8 @@ jobs:
       dispatch-package: ${{ inputs.package }}
       dispatch-version: ${{ inputs.version }}
 
-  # Release-safety default (ADR 0068): keep cohort-json empty at rest so
-  # incremental 0.x PRs merging to main never trigger unintended crates.io
-  # publications. Arm an explicit cohort in a reviewed release PR when ready.
+  # Only the reviewed scheduler version may publish. Restore the empty
+  # selector after registry, tag and consumer verification (#1041).
   publish-pending:
     if: github.event_name == 'push' || github.event_name == 'schedule'
     uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@8a47e50309b770b7e7a89c81fafc1d13039df568
@@ -130,4 +129,4 @@ jobs:
     with:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
-      cohort-json: '{}'
+      cohort-json: '{"moirai-scheduler":"0.15.4"}'
