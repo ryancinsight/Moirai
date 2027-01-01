@@ -10,7 +10,7 @@ down.
 pip install moirai-python
 ```
 
-Wheels are built for CPython 3.10 through 3.13 on Linux, Windows, and macOS.
+Wheels are built for CPython 3.10 through 3.14 on Linux, Windows, and macOS.
 There are no runtime dependencies.
 
 ## Build modes
