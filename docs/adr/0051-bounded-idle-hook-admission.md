@@ -23,16 +23,19 @@ correct current admission.
 ## Decision
 
 Keep 16 process-wide registration slots, matching the existing snapshot budget.
-A fixed array behind a mutex owns registrations; registration fills the first
+A fixed array of OnceLock slots owns registrations. Registration fills the first
 empty slot or returns `IdleHookRegistrationError::CapacityExhausted` without
 mutation. Registration, initialization and snapshotting allocate no heap
 storage. There is no removal API: the resource lasts for the process lifetime,
 and retrying a full registry cannot recover capacity.
 
 Each snapshot executes in insertion order, including duplicate registrations.
-Concurrent registration linearizes at the registry mutex. Execution copies the
-complete array under that mutex and releases it before any callback. Reentrant
-registration affects later snapshots, not the snapshot already executing.
+Concurrent registration linearizes at successful slot publication. A writer
+can pass a slot only after observing its publication. Readers stop at the
+first unpublished slot and borrow the immutable prefix before calling any
+hook. Reentrant registration affects only later snapshots. This replaces the
+mutex whose first lock allocated host storage on macOS (#1077). No callback
+can invalidate a published slot or extend the current snapshot.
 Consumers register once per provider and handle rejection before relying on
 automatic reclamation. This is one registry implementation used by both the
 public process registry and isolated test fixtures.

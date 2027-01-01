@@ -1,5 +1,13 @@
 # Moirai gap audit
 
+## Idle hook storage [patch]
+
+On macOS, first use of the empty registry allocated 64 bytes in the
+pthread mutex initializer. The warmed fan-out test also observed one or
+two intermittent allocations. Their precise provenance remains unconfirmed.
+The cold-path regression measures snapshots and each concurrent registration
+through Mnemosyne counters (#1077). The fan-out budget stays zero.
+
 ## Ordered map length errors [patch]
 
 At 9a324a06 both short and long iterators invoked the panic hook on

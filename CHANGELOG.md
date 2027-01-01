@@ -35,6 +35,7 @@ The first breaking theme after the 0.15 provider release (see
 
 ### Fixed
 
+- [patch] #1077 remove the first-use host allocation for idle hooks.
 - [patch] #1076 return the documented error for short and long map
   iterators without invoking a panic, including in release builds.
 
