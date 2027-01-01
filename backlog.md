@@ -2,11 +2,13 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
-## Mnemosyne identity #1089 [patch]
+## Mnemosyne identity #1089 [minor]
 
-Use one registry identity in the workspace and fuzz targets. Before release,
-coordinate all Core 0.16 consumers and recheck the published graph. Track
-remaining storage ownership separately in #1041.
+The workspace and fuzz targets share Memory 0.17.1 and Memory Core 0.9.2.
+Core's 0.16 migration reaches 12 other publishable crates. Rehearse the
+candidate graph, publish providers before consumers under separate release
+approval, then verify a clean registry consumer. Track storage ownership
+separately in #1041.
 
 ## Core IPC fixtures [patch]
 

@@ -10,15 +10,15 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/ryancinsight/Moirai"
 
 [dependencies]
-moirai = { package = "moirai-runtime", path = "../moirai", version = "0.15.0", default-features = false, features = ["distributed"] }
+moirai = { workspace = true, default-features = false, features = ["distributed"] }
 moirai-core = { workspace = true }
-moirai-executor = { path = "../moirai-executor", version = "0.15.1" }
-moirai-scheduler = { path = "../moirai-scheduler", version = "0.15.1" }
-moirai-sync = { path = "../moirai-sync", version = "0.14.1" }
-moirai-transport = { path = "../moirai-transport", version = "0.15.1", features = ["scheduler-routes"] }
+moirai-executor = { workspace = true }
+moirai-scheduler = { workspace = true }
+moirai-sync = { workspace = true }
+moirai-transport = { workspace = true, features = ["scheduler-routes"] }
 moirai-utils = { path = "../moirai-utils", version = "0.14.0" }
-moirai-iter = { path = "../moirai-iter", version = "0.15.1" }
-moirai-async = { path = "../moirai-async", version = "0.15.1" }
+moirai-iter = { workspace = true }
+moirai-async = { workspace = true }
 moirai-metrics = { path = "../moirai-metrics", version = "0.14.0" }
 mnemosyne = { workspace = true }
 

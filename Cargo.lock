@@ -1136,9 +1136,9 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-arena"
-version = "0.14.1"
+version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50ffded28ffeaf61f871e96804bb8f707097a2f7be9d9b4f6b4c2f5c40439999"
+checksum = "95229ca789b71a8bb13abd874bb53b945053ddab16b0951ee8d3c639b75d9fb8"
 dependencies = [
  "libc",
  "mnemosyne-backend",
@@ -1205,9 +1205,9 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory-core"
-version = "0.9.1"
+version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e53f0f9e0f046ab0e1aa9c563597f165c639ef1099f368b70969fd4041b15bc"
+checksum = "c1733b70cbec63136d884952ab783e826dc48b675887e8084abcec6112f5ddec"
 dependencies = [
  "aequitas",
  "libc",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "aequitas",
  "criterion",
@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.15.3"
+version = "0.16.0"
 dependencies = [
  "criterion",
  "loom",
@@ -1350,7 +1350,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "http",
  "httparse",
@@ -1365,7 +1365,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-iter"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "criterion",
  "futures",
@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-pal"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -1426,7 +1426,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-parallel"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "criterion",
  "melinoe",
@@ -1446,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-quic"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "futures",
  "moirai-async",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-runtime"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "criterion",
  "fastrand",
@@ -1492,7 +1492,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.15.3"
+version = "0.16.0"
 dependencies = [
  "criterion",
  "loom",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-sync"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "criterion",
  "libc",
@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-tls"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "futures-rustls",
  "moirai-async",
@@ -1555,7 +1555,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-transport"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "bytemuck",
  "criterion",

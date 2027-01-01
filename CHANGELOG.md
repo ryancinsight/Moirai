@@ -12,13 +12,17 @@ The first breaking theme after the 0.15 provider release (see
 
 ### Changed
 
-- #1089 raises the workspace minimum to Mnemosyne Memory 0.17.1 and
-  Memory Core 0.9.1. Core takes 0.16.0 for the removals and deprecations
-  below. Scheduler and Executor target 0.15.3, Runtime 0.15.1 and GPU 0.14.1
-  pending downstream compatibility review. Publication remains disarmed.
+- #1089 raises the minimum to Mnemosyne Memory 0.17.1 and Memory Core
+  0.9.2. Both locks select Arena 0.14.2. GPU targets 0.14.1 for its
+  Memory Core requirement. Automatic publication remains disarmed.
 
 ### Migration from 0.15
 
+- Update direct dependencies on Core, PAL, Scheduler, Executor, Async,
+  Parallel, Iter, Transport, TLS, HTTP and Runtime to 0.16.0, Sync to
+  0.15.0 and QUIC to 0.14.0. Older consumers can resolve a second Core
+  0.15 whose types do not interchange with Core 0.16. Check the full
+  feature and platform graph with `cargo tree --target all --all-features -d`.
 - `moirai_core::memory::MapOutput` and `MapOutputChunks` are gone from
   `moirai-core`; they were hidden and deprecated since 0.14.0. Collect ordered
   parallel output with `HybridExecutor::map_collect_chunks_or_inline`, which
