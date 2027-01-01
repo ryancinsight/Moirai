@@ -58,7 +58,6 @@ impl<S: WorkScheduler> HybridExecutor<S> {
         F: Fn(usize, Range<usize>) -> I + Send + Sync + 'scope,
         I: IntoIterator<Item = R>,
     {
-        #[allow(deprecated)]
         let mut output = MapOutput::new(len, chunk_size);
         let count = output.chunk_count();
         let chunks = output.chunks();
