@@ -4,6 +4,7 @@
 
 ## Indexed reduction storage [patch]
 
+- [x] [patch] #1079 join on every indexed unwind and abort if the join itself fails.
 - [x] [patch] #1078 share scratch and eliminate boxed chunk seeds.
 - [ ] [patch] Verify #1078 with published Core and Executor in a fresh consumer.
 

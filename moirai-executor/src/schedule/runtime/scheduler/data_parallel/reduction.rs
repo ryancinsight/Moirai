@@ -1,6 +1,6 @@
 //! Scoped reductions with statically dispatched range folds and final combines.
 use super::{
-    ExecutorError, ExecutorResult, IndexedRegionGuard, OnShutdown, Ordering, Priority, Range,
+    ExecutorError, ExecutorResult, IndexedRegionGuard, Join, OnShutdown, Ordering, Priority, Range,
     SchedulerScopeState, ScopedTaskCompletion, ThreadScheduler, WorkClass, execute_catching_panic,
     get_current_worker_id, indexed_chunk_bounds, indexed_chunk_count, is_in_indexed_region,
     refusal_runs_inline,
@@ -127,6 +127,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         let state = SchedulerScopeState::new(&self.inner.wait_lock, &self.inner.wait_signal);
         let mut storage = Scratch::<ReduceSlot<T>>::new(chunk_count - 1);
         let slots = storage.as_mut_slice();
+        let join = Join(|| self.drain_or_abort(&state));
         let mut schedule_result = Ok(());
         let mut inline_result = Ok(());
 
@@ -156,7 +157,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             let complete = move |succeeded: bool| completion.finish(succeeded);
 
             if let Err(error) = self.schedule_indexed_job::<C, _, _>(
-                &state,
+                &join,
                 priority,
                 locality_hint,
                 chunk_task,
@@ -191,7 +192,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             })
         });
 
-        self.drain_scope(&state);
+        drop(join);
 
         if state.has_panicked() || inline_result.is_err() {
             Err(ExecutorError::SpawnFailed(

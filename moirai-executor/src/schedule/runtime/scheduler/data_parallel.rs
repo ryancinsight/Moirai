@@ -25,7 +25,7 @@ mod reduction;
 
 use std::{
     ops::Range,
-    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::atomic::Ordering,
 };
 
@@ -72,6 +72,16 @@ fn refusal_runs_inline(error: &ExecutorError, chunk_index: usize, on_shutdown: O
 fn execute_catching_panic<T>(operation: impl FnOnce() -> T) -> ExecutorResult<T> {
     catch_unwind(AssertUnwindSafe(operation))
         .map_err(|_| ExecutorError::SpawnFailed(moirai_core::error::TaskError::Panicked))
+}
+
+/// Declare after every owner lent to a job and before the first admission.
+/// Even dropping a caught panic payload can unwind outside admission.
+struct Join<F: Fn()>(F);
+
+impl<F: Fn()> Drop for Join<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
 }
 
 impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
@@ -197,6 +207,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         }
 
         let state = SchedulerScopeState::new(&self.inner.wait_lock, &self.inner.wait_signal);
+        let join = Join(|| self.drain_or_abort(&state));
         let mut schedule_result = Ok(());
         let mut inline_result = Ok(());
 
@@ -209,7 +220,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             let complete = move |succeeded: bool| completion.finish(succeeded);
 
             if let Err(error) = self.schedule_indexed_job::<C, _, _>(
-                &state,
+                &join,
                 priority,
                 locality_hint,
                 chunk_task,
@@ -245,7 +256,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
             Ok(())
         };
 
-        self.drain_scope(&state);
+        drop(join);
 
         if state.has_panicked() || inline_result.is_err() || caller_result.is_err() {
             Err(ExecutorError::SpawnFailed(
@@ -259,7 +270,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
 
     fn schedule_indexed_job<'scope, C, F, Complete>(
         &self,
-        state: &'scope SchedulerScopeState<'scope>,
+        _join: &'scope Join<impl Fn()>,
         priority: Priority,
         locality_hint: Option<usize>,
         scoped_job: F,
@@ -270,20 +281,9 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         F: FnOnce(usize) + Send + 'scope,
         Complete: FnOnce(bool) + Send + 'scope,
     {
-        // Scoped job storage erases `'scope`; a scheduling unwind after an
-        // earlier admission must not release the borrowed stack state first.
-        match catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: the job borrows `'scope` state; `drain_scope` runs before
-            // the region returns, on success and on unwind alike, so no job
-            // outlives what it borrows.
-            let job = unsafe { ScheduledJob::new_scoped_with_completion(scoped_job, complete) };
-            self.schedule_job::<C>(priority, locality_hint, job)
-        })) {
-            Ok(result) => result,
-            Err(payload) => {
-                self.drain_scope(state);
-                resume_unwind(payload);
-            }
-        }
+        // SAFETY: both callers keep the join guard armed from before the
+        // first admission until every job finishes, even on unwind.
+        let job = unsafe { ScheduledJob::new_scoped_with_completion(scoped_job, complete) };
+        self.schedule_job::<C>(priority, locality_hint, job)
     }
 }

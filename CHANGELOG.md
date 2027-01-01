@@ -27,6 +27,10 @@ The first breaking theme after the 0.15 provider release (see
 
 ## moirai-executor 0.15.4 — Unreleased
 
+### Fixed
+
+- [patch] #1079 joins indexed peers before unwinding on a second panic during payload destruction.
+
 ### Changed
 
 - [patch] #1078 shares inline and Mnemosyne scratch between ordered maps and indexed reductions. A job borrows its seed slot even for over-aligned accumulators.

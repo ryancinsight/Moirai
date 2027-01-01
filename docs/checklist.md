@@ -7,6 +7,7 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 
 **Executor patch target 0.15.4**
 
+- [x] [patch] #1079 verify the secondary unwind race under Miri for both indexed paths.
 - [x] [patch] #1078 verify ordered composition, allocation counts and cleanup on worker and combine panic.
 - [ ] [patch] #1078 verify hosted checks and downstream registry resolution.
 

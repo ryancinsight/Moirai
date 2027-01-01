@@ -1,5 +1,13 @@
 # Moirai gap audit
 
+## Indexed unwind [patch]
+
+Miri detected a worker write racing scratch destruction on 7638849b
+when a caller panic payload panicked on drop. The admission-only handler
+missed this exit. The guard now outlives every admission and drops before
+borrowed state. Both public indexed paths pass the same Miri regression
+with a synchronized peer and exact completion masks (#1079).
+
 ## Indexed reductions [patch]
 
 At 36cff7ec eight warmed small reductions allocate eight host tables.

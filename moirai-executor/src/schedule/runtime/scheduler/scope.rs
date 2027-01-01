@@ -364,9 +364,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         // A panic here would unwind `scope` while buffered or running jobs still
         // hold `state` and the caller's borrows, so it cannot be allowed to
         // escape: the process aborts, as `std::thread::scope` does.
-        if catch_unwind(AssertUnwindSafe(|| self.drain_scope(&state))).is_err() {
-            std::process::abort();
-        }
+        self.drain_or_abort(&state);
 
         match body_result {
             Err(payload) => std::panic::resume_unwind(payload),
@@ -380,6 +378,13 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
                     Err(error) => Err(error),
                 },
             },
+        }
+    }
+
+    /// Borrowed jobs cannot survive a failed join, including during unwind.
+    pub(super) fn drain_or_abort(&self, state: &SchedulerScopeState<'_>) {
+        if catch_unwind(AssertUnwindSafe(|| self.drain_scope(state))).is_err() {
+            std::process::abort();
         }
     }
 
@@ -401,7 +406,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
     /// caller that helped from its own lane crashed consumers (moirai-iter's
     /// nested iteration on CI, kwavers' 3-D FFT at 32³ and above); until the
     /// race is found the join waits as before.
-    pub(super) fn drain_scope(&self, state: &SchedulerScopeState<'_>) {
+    fn drain_scope(&self, state: &SchedulerScopeState<'_>) {
         let Some(worker_id) = self.own_worker_id() else {
             state.wait();
             return;
