@@ -62,15 +62,44 @@ def run(
 
 class RustReleaseWorkflowTests(unittest.TestCase):
     def assert_empty_cohort(self, text: str) -> None:
+        # This source contract accepts only the canonical release workflow
+        # mapping shape, not a subset of YAML key spellings. Otherwise quoted
+        # escapes, explicit pairs or a second `with` mapping can override an
+        # apparently valid empty selector without matching a key regex.
+        lines = text.splitlines()
+        root_keys = [line for line in lines if line and not line[0].isspace()
+                     and not line.startswith("#")]
+        self.assertEqual(root_keys, [
+            "name: Crates.io Release", "on:", "permissions:", "concurrency:", "jobs:",
+        ])
+        jobs = lines[lines.index("jobs:") + 1:]
+        job_keys = [line for line in jobs if re.match(r"^  \S", line)
+                    and not line.lstrip().startswith("#")]
+        self.assertEqual(job_keys, [
+            "  verify-packages:", "  release-package:", "  semver:",
+            "  publish:", "  publish-pending:",
+        ])
         pending = yaml_block(text, "publish-pending:", 2)
-        self.assertIn(
-            "uses: ryancinsight/atlas/.github/workflows/crates-publish-pending.yml@",
-            pending,
+        body = pending.splitlines()
+        self.assertEqual(len(body), 10)
+        self.assertRegex(
+            body[2],
+            r"^    uses: ryancinsight/atlas/\.github/workflows/crates-publish-pending\.yml@[0-9a-f]{40}$",
         )
-        self.assertRegex(pending, r"(?m)^      cohort-json: '\{\}'$")
-        # Count every key, not only the empty value. A second nonempty key
-        # could override the empty selector while leaving one '{}' present.
-        self.assertEqual(len(re.findall(r"""(?m)^[ \t]*(?:cohort-json|'cohort-json'|"cohort-json")[ \t]*:""", text)), 1)
+        self.assertRegex(body[7], r'^      rust-toolchain: "\d+\.\d+\.\d+"$')
+        self.assertEqual(body, [
+            "  publish-pending:",
+            "    if: github.event_name == 'push' || github.event_name == 'schedule'",
+            body[2],
+            "    permissions:",
+            "      contents: write # release tags for the published versions",
+            "      id-token: write # OIDC trusted publishing; no stored registry token.",
+            "    with:",
+            body[7],
+            "      semver-baseline-source: locked-registry",
+            "      cohort-json: '{}'",
+        ])
+        self.assertEqual(lines[lines.index("  publish-pending:"):], body)
 
         manual = yaml_block(text, "publish:", 2)
         self.assertIn("github.event_name == 'workflow_dispatch'", manual)
@@ -89,6 +118,12 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             text + "\n      cohort-json : '{}'\n",
             text + "\n      'cohort-json': '{}'\n",
             text + '\n      "cohort-json": {}\n',
+            text + '\n      "cohort\\u002djson": \'{"moirai-runtime":"0.0.0"}\'\n',
+            text + '\n      ? cohort-json\n      : \'{"moirai-runtime":"0.0.0"}\'\n',
+            text + '\n    with: {cohort-json: \'{"moirai-runtime":"0.0.0"}\'}\n',
+            text + "\n    'with': {cohort-json: '{}'}\n",
+            text + "\n  'publish-pending': {}\n",
+            text + '\n? jobs\n: {}\n',
         ):
             with self.subTest(damaged=damaged[-120:]), self.assertRaises(AssertionError):
                 self.assert_empty_cohort(damaged)
