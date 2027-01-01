@@ -1,9 +1,8 @@
 //! TLS 1.3 AEAD cipher suites (AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305)
 //! implemented with the `aes-gcm` and `chacha20poly1305` crates.
 
-use aes_gcm::aead::generic_array::GenericArray;
-use aes_gcm::aead::generic_array::typenum::Unsigned;
-use aes_gcm::aead::{AeadCore, AeadInPlace, KeyInit};
+use aes_gcm::aead::array::typenum::Unsigned;
+use aes_gcm::aead::{AeadCore, AeadInOut, KeyInit, Nonce as AeadNonce, Tag};
 
 use rustls::crypto::cipher::{
     AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter, MessageEncrypter,
@@ -117,7 +116,7 @@ struct Encrypter<C> {
 
 impl<C> MessageEncrypter for Encrypter<C>
 where
-    C: AeadInPlace + Send + Sync + 'static,
+    C: AeadInOut + Send + Sync + 'static,
 {
     fn encrypt(
         &mut self,
@@ -130,12 +129,12 @@ where
         payload.extend_from_slice(&msg.typ.to_array());
 
         let nonce_bytes = Nonce::new(&self.iv, seq).0;
-        let nonce = GenericArray::from_slice(&nonce_bytes);
+        let nonce = <&AeadNonce<C>>::try_from(&nonce_bytes[..]).map_err(|_| Error::EncryptError)?;
         let aad = make_tls13_aad(total_len);
 
         let tag = self
             .cipher
-            .encrypt_in_place_detached(nonce, &aad, payload.as_mut())
+            .encrypt_inout_detached(nonce, &aad, payload.as_mut().into())
             .map_err(|_| Error::EncryptError)?;
         payload.extend_from_slice(&tag);
 
@@ -147,7 +146,7 @@ where
     }
 
     fn encrypted_payload_len(&self, payload_len: usize) -> usize {
-        payload_len + 1 + <C as AeadCore>::TagSize::to_usize()
+        payload_len + 1 + <C as AeadCore>::TagSize::USIZE
     }
 }
 
@@ -158,30 +157,30 @@ struct Decrypter<C> {
 
 impl<C> MessageDecrypter for Decrypter<C>
 where
-    C: AeadInPlace + Send + Sync + 'static,
+    C: AeadInOut + Send + Sync + 'static,
 {
     fn decrypt<'a>(
         &mut self,
         mut msg: InboundOpaqueMessage<'a>,
         seq: u64,
     ) -> Result<InboundPlainMessage<'a>, Error> {
-        let tag_len = <C as AeadCore>::TagSize::to_usize();
+        let tag_len = <C as AeadCore>::TagSize::USIZE;
         let payload_len = msg.payload.len();
         if payload_len < tag_len {
             return Err(Error::DecryptError);
         }
 
         let nonce_bytes = Nonce::new(&self.iv, seq).0;
-        let nonce = GenericArray::from_slice(&nonce_bytes);
+        let nonce = <&AeadNonce<C>>::try_from(&nonce_bytes[..]).map_err(|_| Error::DecryptError)?;
         let aad = make_tls13_aad(payload_len);
         let msg_len = payload_len - tag_len;
 
         {
             let buffer: &mut [u8] = &mut msg.payload;
             let (ciphertext, tag_bytes) = buffer.split_at_mut(msg_len);
-            let tag = GenericArray::from_slice(tag_bytes);
+            let tag = <&Tag<C>>::try_from(&*tag_bytes).map_err(|_| Error::DecryptError)?;
             self.cipher
-                .decrypt_in_place_detached(nonce, &aad, ciphertext, tag)
+                .decrypt_inout_detached(nonce, &aad, ciphertext.into(), tag)
                 .map_err(|_| Error::DecryptError)?;
         }
 

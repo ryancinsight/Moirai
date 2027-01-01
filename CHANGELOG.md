@@ -69,6 +69,25 @@ still builds them until #831), the `ServerStats`/`UdpStats` atomic counters
 `byte_size`), `PerformanceMetrics::memory_used_bytes` (callers build the
 struct), `pub const` limits and the `unit_bytes` kernel arguments.
 
+## moirai-crypto — Unreleased
+
+### Changed
+
+- [patch] Move the TLS 1.3 AEAD suites to `aes-gcm` 0.11 and
+  `chacha20poly1305` 0.11 (RustCrypto `aead` 0.6). Records are sealed and
+  opened through `AeadInOut` over the same buffer, and nonce and tag slices
+  are borrowed as typed arrays without copying. The handshake test still
+  round-trips all three suites.
+- [patch] Move the system randomness source to `getrandom` 0.4
+  (`getrandom::fill`).
+
+## Workspace — Unreleased
+
+- [patch] Take `proptest` 1.12 (rand 0.10), and the matching `getrandom` 0.4
+  `wasm_js` dev-dependency for `moirai-pal`'s browser tests, so the
+  workspace no longer builds `getrandom` 0.3. `getrandom` 0.2 remains only
+  through `ring` and the benchmarks' `rand` 0.8.
+
 ## moirai-core 0.15.4 — Unreleased
 
 ### Fixed
