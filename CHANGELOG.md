@@ -5,6 +5,22 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-http 0.15.0, moirai-tls 0.15.0, moirai-quic 0.13.0 — Unreleased
+
+### Breaking
+
+- `moirai-http` 0.15.0 and `moirai-tls` 0.15.0 use the Core and Async
+  0.15 provider line. HTTP's typed byte budgets, TLS stream aliases and
+  Async I/O traits must use that same provider identity. Upgrade direct
+  Core/Async dependencies together; HTTP also requires TLS 0.15.
+- `moirai-quic` 0.13.0 uses the Core, Async and PAL 0.15 provider line.
+  Update executor `TaskSpawner`, `ExecutorError`, and PAL UDP buffer
+  types together. The congestion-controller default and independent
+  recovery qualification are unchanged.
+
+These versions replace the unpublished 0.14.1 HTTP/TLS and 0.12.1 QUIC
+manifest bumps. Other Round 6 packages retain their compatible patch versions.
+
 ## [0.15.0] - Moirai providers and moirai-gpu 0.14.0
 
 ### Migration

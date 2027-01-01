@@ -1363,7 +1363,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "http",
  "httparse",
@@ -1459,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-quic"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "futures",
  "moirai-async",
@@ -1552,7 +1552,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-tls"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "futures-rustls",
  "moirai-async",
