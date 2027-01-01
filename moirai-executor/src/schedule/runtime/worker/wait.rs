@@ -15,7 +15,10 @@ pub(super) fn should_stop<const BLOCKING_QUEUE_CAPACITY: usize>(
     inner.shutdown.load(Ordering::SeqCst) && inner.pending_tasks.load(Ordering::SeqCst) == 0
 }
 
-pub(super) fn spin_for_work<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>(
+pub(in crate::schedule::runtime) fn spin_for_work<
+    const BLOCKING_QUEUE_CAPACITY: usize,
+    const SPIN_LIMIT: usize,
+>(
     inner: &SchedulerInner<BLOCKING_QUEUE_CAPACITY>,
     worker_id: usize,
 ) -> bool {
@@ -24,7 +27,8 @@ pub(super) fn spin_for_work<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIM
         core::hint::spin_loop();
         if !local.queues.is_empty()
             || local.lifo_slot.state.load(Ordering::Relaxed) == 2
-            || inner.shutdown.load(Ordering::Relaxed)
+            || (inner.shutdown.load(Ordering::Relaxed)
+                && inner.pending_tasks.load(Ordering::Relaxed) == 0)
         {
             return true;
         }
@@ -43,6 +47,9 @@ fn has_stealable_work<const BLOCKING_QUEUE_CAPACITY: usize>(
     worker_id: usize,
 ) -> bool {
     let worker_count = inner.workers.len();
+    if worker_count <= 1 {
+        return false;
+    }
     // Bounded randomized probe: instead of scanning all `worker_count - 1`
     // victims every 32 spins (O(N) per check, cache-line churn on large pools),
     // probe at most `STEAL_PROBE_LIMIT` victims starting from a random offset.
