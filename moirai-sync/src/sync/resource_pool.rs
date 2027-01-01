@@ -580,6 +580,221 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
         }
     }
 
+    /// Returns the approximate total retained bytes across all active shards.
+    #[inline]
+    #[must_use]
+    pub fn retained_bytes(&self) -> u64 {
+        self.shards
+            .iter()
+            .take(self.active_shards)
+            .map(|s| s.accounting.retained_bytes.load(Ordering::Acquire))
+            .fold(0u64, u64::saturating_add)
+    }
+
+    /// Returns the approximate total retained item count across all active shards.
+    #[inline]
+    #[must_use]
+    pub fn retained_count(&self) -> usize {
+        self.shards
+            .iter()
+            .take(self.active_shards)
+            .map(|s| s.accounting.retained_count.load(Ordering::Acquire))
+            .fold(0usize, usize::saturating_add)
+    }
+
+    /// Returns `true` when no active shard currently retains any item.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.retained_count() == 0
+    }
+
+    /// Retrieves a pooled item whose size lies in `min_size..=max_size`,
+    /// capping the bitmask scan at `max_size`'s bin to bound over-allocation.
+    pub fn take_in_range(&self, min_size: u64, max_size: u64) -> Option<T> {
+        if min_size > max_size {
+            return None;
+        }
+        let local_idx = self.get_shard_index();
+        let start_bin = bin_index(min_size);
+        let end_bin = bin_index(max_size);
+        let low_mask = !0u64 << start_bin;
+        let high_mask = if end_bin + 1 < BIN_COUNT {
+            (1u64 << (end_bin + 1)) - 1
+        } else {
+            !0u64
+        };
+        let range_mask = low_mask & high_mask;
+
+        let try_shard = |shard: &Shard<T>, non_blocking: bool| -> Option<T> {
+            let mut mask = shard.occupied_bins.load(Ordering::Acquire) & range_mask;
+            while mask != 0 {
+                let b = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let mut guard = if non_blocking {
+                    shard.bins[b].try_lock()?
+                } else {
+                    shard.bins[b].lock()
+                };
+                if let Some(pos) = guard
+                    .iter()
+                    .rposition(|r| r.size >= min_size && r.size <= max_size)
+                    && let Some(retained) = guard.remove(pos)
+                {
+                    if guard.is_empty() {
+                        shard.mark_bin_empty(b);
+                    }
+                    drop(guard);
+                    shard.release(retained.size);
+                    return Some(retained.item);
+                }
+            }
+            None
+        };
+
+        if let Some(item) = try_shard(&self.shards[local_idx], false) {
+            return Some(item);
+        }
+        let active_shards = self.active_shards;
+        for i in 1..active_shards {
+            let other_idx = (local_idx + i) % active_shards;
+            if let Some(item) = try_shard(&self.shards[other_idx], true) {
+                return Some(item);
+            }
+        }
+        None
+    }
+
+    /// Typed [`ByteSize`] counterpart to [`take_in_range`](Self::take_in_range).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ByteSizeError::NotWholeBytes`] if either bound is not a whole
+    /// number of bytes.
+    pub fn take_in_size_range(
+        &self,
+        min_size: ByteSize,
+        max_size: ByteSize,
+    ) -> Result<Option<T>, ByteSizeError> {
+        Ok(self.take_in_range(byte_count_u64(min_size)?, byte_count_u64(max_size)?))
+    }
+
+    /// Recycles `item` and passes any evicted or rejected items to `on_evict`
+    /// outside all bin locks, enabling callers (e.g., GPU pools) to invalidate
+    /// secondary caches before dropping evicted handles.
+    pub fn recycle_with_evictions(&self, item: T, mut on_evict: impl FnMut(T)) {
+        let local_idx = self.get_shard_index();
+        let local_shard = &self.shards[local_idx];
+        let shard_max_buffers = local_shard.max_buffers;
+        let shard_max_bytes = local_shard.max_bytes;
+        let size = item.size();
+        if size > shard_max_bytes || shard_max_buffers == 0 {
+            on_evict(item);
+            return;
+        }
+        let bin_idx = bin_index(size);
+        let mut target_guard = local_shard.bins[bin_idx].lock();
+        if local_shard.try_reserve(size, shard_max_buffers, shard_max_bytes) {
+            let was_empty = target_guard.is_empty();
+            target_guard.push_back(Retained { item, size });
+            if was_empty {
+                local_shard.mark_bin_non_empty(bin_idx);
+            }
+            return;
+        }
+        let mut remaining_evictions = local_shard
+            .accounting
+            .retained_count
+            .load(Ordering::Acquire);
+        loop {
+            if remaining_evictions == 0 {
+                if local_shard.try_reserve(size, shard_max_buffers, shard_max_bytes) {
+                    let was_empty = target_guard.is_empty();
+                    target_guard.push_back(Retained { item, size });
+                    if was_empty {
+                        local_shard.mark_bin_non_empty(bin_idx);
+                    }
+                    return;
+                }
+                drop(target_guard);
+                on_evict(item);
+                return;
+            }
+            let mut removed = None;
+            let mut candidate_bins =
+                local_shard.occupied_bins.load(Ordering::Acquire) | (1u64 << bin_idx);
+            while candidate_bins != 0 {
+                let b = candidate_bins.trailing_zeros() as usize;
+                candidate_bins &= candidate_bins - 1;
+                if b == bin_idx {
+                    removed = target_guard.pop_front();
+                    if removed.is_some() && target_guard.is_empty() {
+                        local_shard.mark_bin_empty(b);
+                    }
+                } else if let Some(mut guard) = local_shard.bins[b].try_lock() {
+                    removed = guard.pop_front();
+                    if removed.is_some() && guard.is_empty() {
+                        local_shard.mark_bin_empty(b);
+                    }
+                }
+                if removed.is_some() {
+                    break;
+                }
+            }
+            let Some(removed) = removed else {
+                if local_shard.try_reserve(size, shard_max_buffers, shard_max_bytes) {
+                    let was_empty = target_guard.is_empty();
+                    target_guard.push_back(Retained { item, size });
+                    if was_empty {
+                        local_shard.mark_bin_non_empty(bin_idx);
+                    }
+                    return;
+                }
+                drop(target_guard);
+                on_evict(item);
+                return;
+            };
+            remaining_evictions -= 1;
+            local_shard.release(removed.size);
+            drop(target_guard);
+            on_evict(removed.item);
+            target_guard = local_shard.bins[bin_idx].lock();
+            if local_shard.try_reserve(size, shard_max_buffers, shard_max_bytes) {
+                let was_empty = target_guard.is_empty();
+                target_guard.push_back(Retained { item, size });
+                if was_empty {
+                    local_shard.mark_bin_non_empty(bin_idx);
+                }
+                return;
+            }
+        }
+    }
+
+    /// Drains and returns all retained items across every active shard,
+    /// releasing all bin locks before returning the collected vector.
+    pub fn drain(&self) -> Vec<T> {
+        let mut out = Vec::new();
+        for shard in self.shards.iter().take(self.active_shards) {
+            let mut drained: [Option<VecDeque<Retained<T>>>; BIN_COUNT] =
+                std::array::from_fn(|_| None);
+            let mut guards: [Option<_>; BIN_COUNT] = std::array::from_fn(|_| None);
+            for (bin_idx, bin) in shard.bins.iter().enumerate() {
+                guards[bin_idx] = Some(bin.lock());
+            }
+            for (bin_idx, guard) in guards.iter_mut().flatten().enumerate() {
+                drained[bin_idx] = Some(std::mem::take(&mut **guard));
+            }
+            shard.occupied_bins.store(0, Ordering::Release);
+            shard.accounting.retained_bytes.store(0, Ordering::Release);
+            shard.accounting.retained_count.store(0, Ordering::Release);
+            drop(guards);
+            for queue in drained.into_iter().flatten() {
+                out.extend(queue.into_iter().map(|r| r.item));
+            }
+        }
+        out
+    }
+
     #[cfg(test)]
     pub(crate) fn install_test_hook(
         &self,
@@ -784,5 +999,55 @@ pub(crate) mod test_support {
                 .expect("invariant: test hook mutex poisoned")
                 .take();
         }
+    }
+}
+
+#[cfg(test)]
+mod bidi_tests {
+    use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Item {
+        id: usize,
+        size: u64,
+    }
+
+    impl SizeBounded for Item {
+        fn size(&self) -> u64 {
+            self.size
+        }
+    }
+
+    #[test]
+    fn telemetry_range_evictions_and_drain() {
+        let pool = ShardedResourcePool::from_bytes(2, 4096);
+        assert!(pool.is_empty());
+        assert_eq!(pool.retained_count(), 0);
+        assert_eq!(pool.retained_bytes(), 0);
+
+        pool.recycle_on_shard(Item { id: 1, size: 128 }, 0);
+        pool.recycle_on_shard(Item { id: 2, size: 2048 }, 1);
+        assert_eq!(pool.retained_count(), 2);
+        assert_eq!(pool.retained_bytes(), 2176);
+
+        // Oversized item must not satisfy narrow range request.
+        assert_eq!(pool.take_in_range(256, 1024), None);
+        assert_eq!(pool.take_in_range(1024, 256), None);
+        assert_eq!(pool.take_in_range(64, 256), Some(Item { id: 1, size: 128 }));
+        assert_eq!(pool.retained_count(), 1);
+        assert_eq!(pool.retained_bytes(), 2048);
+
+        // Fill shard and observe eviction callback.
+        let single_shard = ShardedResourcePool::from_bytes(1, 1024);
+        let mut evicted = Vec::new();
+        single_shard.recycle_with_evictions(Item { id: 10, size: 256 }, |x| evicted.push(x.id));
+        assert!(evicted.is_empty());
+        single_shard.recycle_with_evictions(Item { id: 11, size: 256 }, |x| evicted.push(x.id));
+        assert_eq!(evicted, vec![10]);
+
+        let drained = single_shard.drain();
+        assert_eq!(drained, vec![Item { id: 11, size: 256 }]);
+        assert!(single_shard.is_empty());
+        assert_eq!(single_shard.retained_bytes(), 0);
     }
 }

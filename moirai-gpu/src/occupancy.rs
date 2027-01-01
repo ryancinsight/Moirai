@@ -39,6 +39,84 @@ pub struct LaunchShape {
     pub threads_per_block: u32,
 }
 
+/// A planned 3D compute launch with per-axis grid and block dimensions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LaunchShape3D {
+    /// Workgroup counts along `[x, y, z]`.
+    pub grid: [u32; 3],
+    /// Threads per workgroup along `[x, y, z]`.
+    pub block: [u32; 3],
+}
+
+#[inline]
+const fn axis_blocks(work: u64, block: u32) -> u32 {
+    if work == 0 || block == 0 {
+        return 0;
+    }
+    let blocks = work.div_ceil(block as u64);
+    if blocks > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        blocks as u32
+    }
+}
+
+/// Plan a 2D launch shape (`grid.z = 1`, `block.z = 1`).
+#[must_use]
+pub const fn plan_launch_2d(block: [u32; 2], work: [u64; 2]) -> LaunchShape3D {
+    LaunchShape3D {
+        grid: [
+            axis_blocks(work[0], block[0]),
+            axis_blocks(work[1], block[1]),
+            1,
+        ],
+        block: [block[0], block[1], 1],
+    }
+}
+
+/// Plan a 3D launch shape covering `work` items with `block` threads per group.
+#[must_use]
+pub const fn plan_launch_3d(block: [u32; 3], work: [u64; 3]) -> LaunchShape3D {
+    LaunchShape3D {
+        grid: [
+            axis_blocks(work[0], block[0]),
+            axis_blocks(work[1], block[1]),
+            axis_blocks(work[2], block[2]),
+        ],
+        block,
+    }
+}
+
+/// Plan a 3D launch shape clamped to per-axis hardware grid limits `max_grid`.
+#[must_use]
+pub const fn plan_launch_3d_clamped(
+    block: [u32; 3],
+    work: [u64; 3],
+    max_grid: [u32; 3],
+) -> LaunchShape3D {
+    let raw = plan_launch_3d(block, work);
+    LaunchShape3D {
+        grid: [
+            if raw.grid[0] > max_grid[0] {
+                max_grid[0]
+            } else {
+                raw.grid[0]
+            },
+            if raw.grid[1] > max_grid[1] {
+                max_grid[1]
+            } else {
+                raw.grid[1]
+            },
+            if raw.grid[2] > max_grid[2] {
+                max_grid[2]
+            } else {
+                raw.grid[2]
+            },
+        ],
+        block: raw.block,
+    }
+}
+
 /// Plan the grid that covers `work_items` elements with one thread each.
 ///
 /// `grid_blocks = ceil(work_items / threads_per_block)`, saturating at
@@ -195,5 +273,31 @@ mod tests {
         let unbounded = KernelResourceBudget::new(0, 0, 256).unwrap();
         // threads limiter binds: 1536/256 = 6 per unit × 46 = 276.
         assert_eq!(resident_blocks(&topology, unbounded), Some(276));
+    }
+
+    #[test]
+    fn launch_2d_3d_and_clamped_shapes() {
+        assert_eq!(
+            plan_launch_2d([16, 8], [33, 16]),
+            LaunchShape3D {
+                grid: [3, 2, 1],
+                block: [16, 8, 1],
+            }
+        );
+        assert_eq!(
+            plan_launch_3d([8, 8, 4], [17, 1, 9]),
+            LaunchShape3D {
+                grid: [3, 1, 3],
+                block: [8, 8, 4],
+            }
+        );
+        assert_eq!(
+            plan_launch_3d_clamped([8, 8, 4], [1000, 1000, 1000], [64, 32, 16]),
+            LaunchShape3D {
+                grid: [64, 32, 16],
+                block: [8, 8, 4],
+            }
+        );
+        assert_eq!(plan_launch_3d([0, 8, 4], [10, 0, 4]).grid, [0, 0, 1]);
     }
 }

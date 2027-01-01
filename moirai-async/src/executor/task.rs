@@ -256,7 +256,16 @@ impl TaskRef {
         if prev_task == 1 {
             fence(Ordering::Acquire);
             // SAFETY: `total_refs >= 1` stays held by `_total_guard`, so `TaskHeader` is live.
-            let drop_future = unsafe { (*ptr.as_ptr()).vtable.drop_future };
+            let header = unsafe { ptr.as_ref() };
+            // A pending task can lose its last waker without another poll.
+            // The final task reference excludes all pollers. Normal completion
+            // and PollPanicGuard already account for terminal tasks.
+            if header.state.load(Ordering::Relaxed) & STATE_COMPLETED == 0
+                && let Some(shared) = header.shared.upgrade()
+            {
+                shared.stats.tasks_pending.fetch_sub(1, Ordering::Relaxed);
+            }
+            let drop_future = header.vtable.drop_future;
             // SAFETY: `task_refs` hit 0 after Release/Acquire fence, so no
             // poller or waker remains; exclusive access to the inline future.
             unsafe { drop_future(ptr) };

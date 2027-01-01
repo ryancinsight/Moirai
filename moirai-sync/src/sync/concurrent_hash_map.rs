@@ -192,4 +192,84 @@ impl<K: Hash + Eq, V, S: BuildHasher> ConcurrentHashMap<K, V, S> {
             .map_err(|_| SegmentPoisoned { segment: idx })?
             .contains_key(key))
     }
+
+    /// Removes all entries across every segment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SegmentPoisoned`] if any segment lock was poisoned.
+    pub fn clear(&self) -> Result<(), SegmentPoisoned> {
+        for (idx, seg) in self.segments.iter().enumerate() {
+            seg.write()
+                .map_err(|_| SegmentPoisoned { segment: idx })?
+                .clear();
+        }
+        Ok(())
+    }
+
+    /// Returns the total entry count summed across all segments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SegmentPoisoned`] if any segment lock was poisoned.
+    pub fn len(&self) -> Result<usize, SegmentPoisoned> {
+        let mut total = 0usize;
+        for (idx, seg) in self.segments.iter().enumerate() {
+            total += seg
+                .read()
+                .map_err(|_| SegmentPoisoned { segment: idx })?
+                .len();
+        }
+        Ok(total)
+    }
+
+    /// Returns `true` when every segment is empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SegmentPoisoned`] if any segment lock was poisoned.
+    pub fn is_empty(&self) -> Result<bool, SegmentPoisoned> {
+        Ok(self.len()? == 0)
+    }
+
+    /// Retains only entries matching `f` across every segment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SegmentPoisoned`] if any segment lock was poisoned.
+    pub fn retain(&self, mut f: impl FnMut(&K, &mut V) -> bool) -> Result<(), SegmentPoisoned> {
+        for (idx, seg) in self.segments.iter().enumerate() {
+            seg.write()
+                .map_err(|_| SegmentPoisoned { segment: idx })?
+                .retain(&mut f);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConcurrentHashMap;
+
+    #[test]
+    fn len_is_empty_retain_and_clear() {
+        let map = ConcurrentHashMap::new();
+        assert!(map.is_empty().expect("empty"));
+        assert_eq!(map.len().expect("len 0"), 0);
+        for i in 0..32usize {
+            map.insert(i, i * 10).expect("insert");
+        }
+        assert_eq!(map.len().expect("len 32"), 32);
+        assert!(!map.is_empty().expect("not empty"));
+        map.retain(|k, v| {
+            *v += 1;
+            k % 2 == 0
+        })
+        .expect("retain");
+        assert_eq!(map.len().expect("len 16"), 16);
+        assert_eq!(map.get(&2).expect("get 2"), Some(21));
+        assert_eq!(map.get(&3).expect("get 3"), None);
+        map.clear().expect("clear");
+        assert!(map.is_empty().expect("empty after clear"));
+    }
 }

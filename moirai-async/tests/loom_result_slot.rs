@@ -431,3 +431,29 @@ fn close_races_registration_and_recheck() {
         assert!(slot.result.with(|p| unsafe { (*p).is_none() }));
     });
 }
+
+/// The last external waker can close the root task without enqueuing any
+/// runnable. Either block_on sees that closure after setting its park flag,
+/// or the root's result waker must interrupt the reactor.
+#[test]
+fn close_interrupts_block_on_without_queue_traffic() {
+    loom::model(|| {
+        let slot = Arc::new(Slot::new());
+        slot.register_waker();
+        let parked = Arc::new(AtomicBool::new(false));
+        let producer = {
+            let slot = Arc::clone(&slot);
+            let parked = Arc::clone(&parked);
+            thread::spawn(move || {
+                assert!(slot.finish(None));
+                loom::sync::atomic::fence(Ordering::SeqCst);
+                parked.load(Ordering::Acquire)
+            })
+        };
+        parked.store(true, Ordering::Release);
+        loom::sync::atomic::fence(Ordering::SeqCst);
+        let observed = slot.state.load(Ordering::Acquire) == CLOSED;
+        let interrupted = producer.join().expect("producer returned");
+        assert!(observed || interrupted);
+    });
+}
