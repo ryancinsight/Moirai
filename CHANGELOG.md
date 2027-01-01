@@ -98,6 +98,11 @@ struct), `pub const` limits and the `unit_bytes` kernel arguments.
   `quickcheck`/`quickcheck_macros` entries. The benchmarks crate takes
   criterion from the workspace requirement.
 
+## moirai-tls — Unreleased
+
+- [patch] The crate docs now say the raw `rustls` re-exports move behind the
+  `rustls-compat` feature in 0.21.0, as the roadmap has it, not 0.15.0.
+
 ## moirai-core 0.15.4 — Unreleased
 
 ### Fixed
