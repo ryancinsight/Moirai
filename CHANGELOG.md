@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selection as slots and states. Growth links the displaced generation
   directly, removing the retirement vector and its separate mutex (#1041).
 
+## CI — Unreleased
+
+- [patch] Isolate package verification by pull request while preserving
+  publication concurrency and the empty automatic cohort (#1062).
+
 ## moirai-scheduler 0.15.2 — Unreleased
 
 ### Fixed

@@ -61,6 +61,19 @@ def run(
 
 
 class RustReleaseWorkflowTests(unittest.TestCase):
+    def test_package_verification_is_scoped_to_its_pull_request(self) -> None:
+        # Preserve the existing serialization keys for every publishing path.
+        # Pending runs can displace each other even with cancellation disabled.
+        text = WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(yaml_block(text, "concurrency:", 0).splitlines(), [
+            "concurrency:",
+            "  group: ${{ github.event_name == 'pull_request' && "
+            "format('crates-verify-pr-{0}', github.event.pull_request.number) || "
+            "format('crates-release-{0}', github.event.release.tag_name || "
+            "inputs.package || github.event_name) }}",
+            "  cancel-in-progress: false",
+        ])
+
     def assert_empty_cohort(self, text: str) -> None:
         # This source contract accepts only the canonical release workflow
         # mapping shape, not a subset of YAML key spellings. Otherwise quoted
