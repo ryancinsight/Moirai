@@ -411,3 +411,54 @@ fn mixed_batch_and_single_steals_execute_every_job_once() {
         assert_eq!(target.len(), 0);
     }
 }
+
+#[test]
+fn active_priority_plane_mask_tracks_populated_planes_and_clears_on_drain() {
+    let (mut owner, shared) = WorkerQueues::new(16, local_capacity(16));
+    assert_eq!(shared.local_active_planes(), 0);
+
+    // Push Low, Normal, Critical into injector; first pop_local returns Critical
+    // and spills Low + Normal onto their local planes.
+    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let make_job = |tag: &'static str| {
+        let order = Arc::clone(&order);
+        ScheduledJob::new(move |_| {
+            order.lock().expect("order lock").push(tag);
+        })
+    };
+    assert!(
+        shared
+            .try_push_external(Priority::Low, make_job("low"))
+            .is_none()
+    );
+    assert!(
+        shared
+            .try_push_external(Priority::Normal, make_job("normal"))
+            .is_none()
+    );
+    assert!(
+        shared
+            .try_push_external(Priority::Critical, make_job("critical"))
+            .is_none()
+    );
+
+    // Before drain, no local planes are active yet (jobs are in injector).
+    assert_eq!(shared.local_active_planes(), 0);
+    owner.pop_local().expect("critical job").execute(0);
+    let expected_mask = (1u8 << Priority::Low.index()) | (1u8 << Priority::Normal.index());
+    assert_eq!(shared.local_active_planes(), expected_mask);
+
+    // Next pop_local takes Normal, then Low. After draining Normal and moving
+    // down to Low, Normal's active bit must be cleared.
+    owner.pop_local().expect("normal job").execute(0);
+    owner.pop_local().expect("low job").execute(0);
+    assert_eq!(
+        shared.local_active_planes() & (1u8 << Priority::Normal.index()),
+        0
+    );
+    assert!(owner.pop_local().is_none());
+    assert_eq!(
+        *order.lock().expect("order lock"),
+        vec!["critical", "normal", "low"]
+    );
+}

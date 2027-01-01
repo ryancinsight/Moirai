@@ -2,7 +2,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicU8, AtomicUsize, Ordering},
 };
 
 use moirai_core::Priority;
@@ -12,6 +12,15 @@ use moirai_utils::CacheAligned;
 use super::priority::{PRIORITY_LEVELS, PRIORITY_POP_ORDER};
 use super::steal::steal_after_contention;
 use crate::schedule::job::ScheduledJob;
+
+const _: () = {
+    assert!(PRIORITY_LEVELS <= 8);
+    let mut i = 0;
+    while i < PRIORITY_LEVELS {
+        assert!(PRIORITY_POP_ORDER[i] == PRIORITY_LEVELS - 1 - i);
+        i += 1;
+    }
+};
 
 /// Per-worker task queues partitioned by priority using lock-free Chase-Lev deques.
 ///
@@ -30,6 +39,11 @@ pub(crate) struct WorkerQueues {
     /// `steal_batch`, so it is cache-line isolated to keep those cross-thread RMWs
     /// from false-sharing with the multi-producer `injector` metadata above.
     len: CacheAligned<AtomicUsize>,
+    /// Bitmask of local priority planes that may hold jobs, written solely by
+    /// the queue owner on empty <-> non-empty transitions (`Release`) and read
+    /// by thieves (`Acquire`) to skip unused priority planes without probing
+    /// empty Chase-Lev deques.
+    local_active_planes: CacheAligned<AtomicU8>,
 }
 
 /// Unique bottom-side queue capabilities owned by one worker thread.
@@ -38,6 +52,9 @@ pub(crate) struct WorkerQueueOwner {
     /// Slot count each plane was created with: the size it returns to once a
     /// burst has drained.
     base_capacities: [DequeCapacity<ScheduledJob>; PRIORITY_LEVELS],
+    /// Owner-local mirror of `shared.local_active_planes`, eliminating atomic
+    /// reads on `pop_local` and atomic stores on steady-state pushes.
+    active_planes: u8,
     shared: Arc<WorkerQueues>,
 }
 impl WorkerQueues {
@@ -79,11 +96,13 @@ impl WorkerQueues {
             local_stealers,
             injector: moirai_utils::queue::LockFreeQueue::with_capacity(injector_capacity),
             len: CacheAligned::new(AtomicUsize::new(0)),
+            local_active_planes: CacheAligned::new(AtomicU8::new(0)),
         });
         (
             WorkerQueueOwner {
                 local_queues,
                 base_capacities,
+                active_planes: 0,
                 shared: Arc::clone(&shared),
             },
             shared,
@@ -110,7 +129,10 @@ impl WorkerQueues {
         if self.len.load(Ordering::Relaxed) == 0 {
             return None;
         }
-        for &index in &PRIORITY_POP_ORDER {
+        let mut active = self.local_active_planes.load(Ordering::Acquire);
+        while active != 0 {
+            let index = 7 - active.leading_zeros() as usize;
+            active &= !(1u8 << index);
             if let Some(job) = steal_after_contention(|| self.local_stealers[index].steal()) {
                 self.len.fetch_sub(1, Ordering::Relaxed);
                 return Some(job);
@@ -149,9 +171,34 @@ impl WorkerQueues {
     pub(crate) fn local_queue_capacities(&self) -> [usize; PRIORITY_LEVELS] {
         std::array::from_fn(|plane| self.local_stealers[plane].capacity())
     }
+
+    #[cfg(test)]
+    pub(crate) fn local_active_planes(&self) -> u8 {
+        self.local_active_planes.load(Ordering::Acquire)
+    }
 }
 
 impl WorkerQueueOwner {
+    #[inline]
+    fn push_local_plane(&mut self, plane: usize, job: ScheduledJob) {
+        self.local_queues[plane].push(job);
+        let bit = 1u8 << plane;
+        if (self.active_planes & bit) == 0 {
+            self.active_planes |= bit;
+            self.shared
+                .local_active_planes
+                .store(self.active_planes, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    fn clear_active_plane(&mut self, plane: usize) {
+        self.active_planes &= !(1u8 << plane);
+        self.shared
+            .local_active_planes
+            .store(self.active_planes, Ordering::Release);
+    }
+
     /// Return every drained plane that grew past its creation size to that
     /// size, freeing the grown and retired buffers.
     ///
@@ -170,30 +217,32 @@ impl WorkerQueueOwner {
         if self.shared.len.load(Ordering::Relaxed) == 0 {
             return None;
         }
-        for &index in &PRIORITY_POP_ORDER {
+        let mut active = self.active_planes;
+        while active != 0 {
+            let index = 7 - active.leading_zeros() as usize;
+            active &= !(1u8 << index);
             if let Some(job) = self.local_queues[index].pop() {
                 self.shared.len.fetch_sub(1, Ordering::Relaxed);
                 return Some(job);
             }
+            // Only the owner can push to `local_queues[index]`, so observing
+            // `None` proves the plane is empty and clearing the bit cannot race
+            // with any concurrent push.
+            self.clear_active_plane(index);
         }
         let mut chosen: Option<(usize, ScheduledJob)> = None;
         while let Some((priority, job)) = self.shared.injector.try_dequeue() {
             let plane = priority.index();
             if let Some((best_plane, _)) = &chosen {
-                if PRIORITY_POP_ORDER
-                    .iter()
-                    .position(|&p| p == plane)
-                    .unwrap_or(PRIORITY_LEVELS)
-                    < PRIORITY_POP_ORDER
-                        .iter()
-                        .position(|&p| p == *best_plane)
-                        .unwrap_or(PRIORITY_LEVELS)
-                {
+                // `PRIORITY_POP_ORDER` is strictly descending in `plane`
+                // (compile-time asserted above), so higher `plane` is strictly
+                // higher priority.
+                if plane > *best_plane {
                     if let Some((old_plane, old_job)) = chosen.replace((plane, job)) {
-                        self.local_queues[old_plane].push(old_job);
+                        self.push_local_plane(old_plane, old_job);
                     }
                 } else {
-                    self.local_queues[plane].push(job);
+                    self.push_local_plane(plane, job);
                 }
             } else {
                 chosen = Some((plane, job));
@@ -212,8 +261,11 @@ impl WorkerQueueOwner {
             return None;
         }
 
-        // 1. Try to steal from target's local queues
-        for &index in &PRIORITY_POP_ORDER {
+        // 1. Try to steal only from target's active local priority planes.
+        let mut active = target.local_active_planes.load(Ordering::Acquire);
+        while active != 0 {
+            let index = 7 - active.leading_zeros() as usize;
+            active &= !(1u8 << index);
             if let Some(mut batch) =
                 steal_after_contention(|| target.local_stealers[index].steal_batch())
             {
@@ -222,7 +274,7 @@ impl WorkerQueueOwner {
                     .expect("invariant: successful batch contains one job");
                 let mut pushed_count = 0;
                 for job in batch {
-                    self.local_queues[index].push(job);
+                    self.push_local_plane(index, job);
                     pushed_count += 1;
                 }
                 if pushed_count > 0 {
@@ -240,7 +292,7 @@ impl WorkerQueueOwner {
             while pushed_count < 15 {
                 match target.injector.try_dequeue() {
                     Some((p, job)) => {
-                        self.local_queues[p.index()].push(job);
+                        self.push_local_plane(p.index(), job);
                         pushed_count += 1;
                     }
                     _ => {
