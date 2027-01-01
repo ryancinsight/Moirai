@@ -48,6 +48,7 @@ fn generations_release_each_slot_and_state_buffer_through_mnemosyne() {
     let _trace = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_test_writer()
+            .without_time()
             .with_span_events(tracing_subscriber::fmt::format::FmtSpan::FULL)
             .finish(),
     );

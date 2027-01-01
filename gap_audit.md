@@ -10,6 +10,9 @@ and a zero-sized task ring require seven matched allocations and frees.
 The final stealer can release its generation on a different thread.
 
 Run `cargo nextest run --locked -p moirai-scheduler --test deque_storage`.
+The trace omits wall-clock timestamps so the same hook assertions run under
+`cargo +nightly miri test --locked -p moirai-scheduler --test deque_storage`
+with isolation enabled.
 The signed-wrap regression now fills the actual ring. A request for four
 slots yields sixteen, so six items never tested growth. The sender and
 stealer check exact remaining values after the ring doubles.
