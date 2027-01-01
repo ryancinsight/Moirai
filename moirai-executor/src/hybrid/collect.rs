@@ -3,10 +3,9 @@
 use std::{num::NonZeroUsize, ops::Range};
 
 use moirai_core::error::ExecutorResult;
-#[allow(deprecated)]
-use moirai_core::memory::MapOutput;
 
 use super::HybridExecutor;
+use super::map_output::MapOutput;
 use crate::schedule::{WorkClass, WorkScheduler};
 
 impl<S: WorkScheduler> HybridExecutor<S> {

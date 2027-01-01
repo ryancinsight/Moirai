@@ -5,6 +5,26 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0] - Unreleased (Deprecations)
+
+The first breaking theme after the 0.15 provider release (see
+`docs/roadmap-1.0.md`). Each crate it changes takes its own next minor.
+
+### Migration from 0.15
+
+- `moirai_core::memory::MapOutput` and `MapOutputChunks` are gone from
+  `moirai-core`; they were hidden and deprecated since 0.14.0. Collect ordered
+  parallel output with `HybridExecutor::map_collect_chunks_or_inline`, which
+  owns the exactly-once write contract.
+
+### Breaking
+
+- `moirai-core`: removes the hidden, deprecated `memory::MapOutput` and
+  `memory::MapOutputChunks`. The executor's ordered collector, their only
+  user, now keeps them as a private module (`moirai-executor`'s
+  `hybrid::map_output`), so the collector's behaviour and tests are
+  unchanged.
+
 ## moirai-scheduler 0.15.2 — Unreleased
 
 ### Fixed
