@@ -1,4 +1,4 @@
-use moirai_core::bytes::{ByteSize, ByteSizeError, try_byte_size};
+use moirai_core::bytes::{ByteSize, ByteSizeError, byte_count_u64, try_byte_size};
 
 /// Statistics for file operations
 #[derive(Debug, Default, Clone)]
@@ -24,6 +24,42 @@ pub struct FileStats {
 }
 
 impl FileStats {
+    /// Statistics from typed read and written sizes and the three operation
+    /// counts.
+    ///
+    /// ```
+    /// use moirai_async::FileStats;
+    /// use moirai_core::bytes::byte_size;
+    ///
+    /// let stats = FileStats::from_data(byte_size(100), byte_size(40), 3, 1, 2)?;
+    /// assert_eq!(stats.data_read(), Ok(byte_size(100)));
+    /// assert_eq!(stats.data_written(), Ok(byte_size(40)));
+    /// assert_eq!(stats.read_operations(), 3);
+    /// assert_eq!(stats.write_operations(), 1);
+    /// assert_eq!(stats.seek_operations(), 2);
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError::NotWholeBytes`] when either size is not a
+    /// whole number of bytes.
+    #[allow(deprecated)] // The deprecated raw fields remain this type's storage until 0.17.0.
+    pub fn from_data(
+        read: ByteSize,
+        written: ByteSize,
+        read_operations: u64,
+        write_operations: u64,
+        seek_operations: u64,
+    ) -> Result<Self, ByteSizeError> {
+        Ok(Self {
+            bytes_read: byte_count_u64(read)?,
+            bytes_written: byte_count_u64(written)?,
+            read_operations,
+            write_operations,
+            seek_operations,
+        })
+    }
+
     /// Total bytes read through stateful stream operations on this handle.
     #[must_use]
     #[deprecated(

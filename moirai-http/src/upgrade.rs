@@ -58,9 +58,73 @@ impl Default for WebSocketConfig {
 impl WebSocketConfig {
     /// Construct a WebSocket policy with explicit bounds and deadlines.
     #[must_use]
+    #[deprecated(
+        since = "0.16.0",
+        note = "use `WebSocketConfig::new_sized` with `moirai_core::bytes::ByteSize`"
+    )]
+    pub const fn new(
+        max_header_bytes: usize,
+        max_header_count: usize,
+        max_message_bytes: usize,
+        handshake_timeout: Duration,
+        frame_timeout: Duration,
+    ) -> Self {
+        Self::from_bytes(
+            max_header_bytes,
+            max_header_count,
+            max_message_bytes,
+            handshake_timeout,
+            frame_timeout,
+        )
+    }
+
+    /// Construct a WebSocket policy with typed size bounds and deadlines.
+    ///
+    /// Like [`Self::new`] this does not validate; the bounds and deadlines
+    /// are checked when a connection is accepted.
+    ///
+    /// ```
+    /// use moirai_core::bytes::byte_size;
+    /// use moirai_http::WebSocketConfig;
+    /// use std::time::Duration;
+    ///
+    /// let config = WebSocketConfig::new_sized(
+    ///     byte_size(8 * 1024),
+    ///     16,
+    ///     byte_size(1024 * 1024),
+    ///     Duration::from_secs(2),
+    ///     Duration::from_secs(15),
+    /// )?;
+    /// assert_eq!(config.max_header_size(), Ok(byte_size(8 * 1024)));
+    /// assert_eq!(config.max_header_count(), 16);
+    /// assert_eq!(config.max_message_size(), Ok(byte_size(1024 * 1024)));
+    /// assert_eq!(config.handshake_timeout(), Duration::from_secs(2));
+    /// assert_eq!(config.frame_timeout(), Duration::from_secs(15));
+    /// # Ok::<(), moirai_core::bytes::ByteSizeError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`ByteSizeError`] when either size is not a whole number of
+    /// bytes or does not fit in `usize`.
+    pub fn new_sized(
+        max_header_size: ByteSize,
+        max_header_count: usize,
+        max_message_size: ByteSize,
+        handshake_timeout: Duration,
+        frame_timeout: Duration,
+    ) -> Result<Self, ByteSizeError> {
+        Ok(Self::from_bytes(
+            byte_count(max_header_size)?,
+            max_header_count,
+            byte_count(max_message_size)?,
+            handshake_timeout,
+            frame_timeout,
+        ))
+    }
+
     // The deprecated raw fields remain this type's storage until 0.17.0.
     #[allow(deprecated)]
-    pub const fn new(
+    const fn from_bytes(
         max_header_bytes: usize,
         max_header_count: usize,
         max_message_bytes: usize,
@@ -357,6 +421,7 @@ mod tests {
     use super::*;
     use crate::websocket::WebSocketStream;
     use moirai_async::io::{AsyncRead, AsyncWrite};
+    use moirai_core::bytes::byte_size;
     use std::collections::VecDeque;
     use std::future::Future;
     use std::pin::Pin;
@@ -565,13 +630,14 @@ mod tests {
 
     #[test]
     fn handshake_deadline_terminates_a_pending_peer() {
-        let config = WebSocketConfig::new(
-            1024,
+        let config = WebSocketConfig::new_sized(
+            byte_size(1024),
             8,
-            1024,
+            byte_size(1024),
             Duration::from_millis(10),
             Duration::from_millis(10),
-        );
+        )
+        .expect("whole bytes");
         let error =
             match moirai::block_on(accept_websocket(PendingStream { dropped: None }, config)) {
                 Ok(_) => panic!("pending handshake must time out"),
@@ -583,13 +649,14 @@ mod tests {
     #[test]
     fn dropping_handshake_future_drops_the_owned_stream() {
         let dropped = Arc::new(AtomicBool::new(false));
-        let config = WebSocketConfig::new(
-            1024,
+        let config = WebSocketConfig::new_sized(
+            byte_size(1024),
             8,
-            1024,
+            byte_size(1024),
             Duration::from_secs(1),
             Duration::from_secs(1),
-        );
+        )
+        .expect("whole bytes");
         let mut future = Box::pin(accept_websocket(
             PendingStream {
                 dropped: Some(Arc::clone(&dropped)),

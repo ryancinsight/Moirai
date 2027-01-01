@@ -1,5 +1,6 @@
 use super::*;
 use moirai_async::io::{AsyncRead, AsyncWrite};
+use moirai_core::bytes::byte_size;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -263,7 +264,14 @@ fn oversized_binary_message_is_rejected_before_allocation() {
     frame.extend_from_slice(&[0, 0, 0, 0]);
     let mut stream = WebSocketStream::new(
         MemoryStream::new(frame),
-        WebSocketConfig::new(1024, 8, 4, Duration::from_secs(1), Duration::from_secs(1)),
+        WebSocketConfig::new_sized(
+            byte_size(1024),
+            8,
+            byte_size(4),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        )
+        .expect("whole bytes"),
         Vec::new(),
     );
     let error = moirai::block_on(stream.recv_message()).expect_err("oversize must fail");
@@ -296,13 +304,14 @@ fn receive_timeout_terminalizes_a_partially_consumed_frame() {
     input.read_limit = 1;
     let mut stream = WebSocketStream::new(
         input,
-        WebSocketConfig::new(
-            1024,
+        WebSocketConfig::new_sized(
+            byte_size(1024),
             8,
-            1024,
+            byte_size(1024),
             Duration::from_secs(1),
             Duration::from_millis(10),
-        ),
+        )
+        .expect("whole bytes"),
         Vec::new(),
     );
     let error = moirai::block_on(stream.recv_message()).expect_err("partial frame timeout");
@@ -318,13 +327,14 @@ fn receive_error_terminalizes_a_partially_consumed_frame() {
     input.read_error = Some(io::ErrorKind::ConnectionReset);
     let mut stream = WebSocketStream::new(
         input,
-        WebSocketConfig::new(
-            1024,
+        WebSocketConfig::new_sized(
+            byte_size(1024),
             8,
-            1024,
+            byte_size(1024),
             Duration::from_secs(1),
             Duration::from_secs(1),
-        ),
+        )
+        .expect("whole bytes"),
         Vec::new(),
     );
     let error = moirai::block_on(stream.recv_message()).expect_err("partial frame error");
@@ -339,13 +349,14 @@ fn send_timeout_terminalizes_a_partially_written_frame() {
     input.write_limit = 1;
     let mut stream = WebSocketStream::new(
         input,
-        WebSocketConfig::new(
-            1024,
+        WebSocketConfig::new_sized(
+            byte_size(1024),
             8,
-            1024,
+            byte_size(1024),
             Duration::from_secs(1),
             Duration::from_millis(10),
-        ),
+        )
+        .expect("whole bytes"),
         Vec::new(),
     );
     let error = moirai::block_on(stream.send_binary(b"pending")).expect_err("partial send timeout");
@@ -362,13 +373,14 @@ fn send_error_terminalizes_a_partially_written_frame() {
     input.write_error = Some(io::ErrorKind::BrokenPipe);
     let mut stream = WebSocketStream::new(
         input,
-        WebSocketConfig::new(
-            1024,
+        WebSocketConfig::new_sized(
+            byte_size(1024),
             8,
-            1024,
+            byte_size(1024),
             Duration::from_secs(1),
             Duration::from_secs(1),
-        ),
+        )
+        .expect("whole bytes"),
         Vec::new(),
     );
     let error = moirai::block_on(stream.send_binary(b"broken")).expect_err("partial send error");
