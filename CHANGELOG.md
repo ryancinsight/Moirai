@@ -5,6 +5,14 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-scheduler 0.15.3 — Unreleased
+
+### Fixed
+
+- [patch] Chase-Lev generation descriptors now follow the same allocator
+  selection as slots and states. Growth links the displaced generation
+  directly, removing the retirement vector and its separate mutex (#1041).
+
 ## moirai-scheduler 0.15.2 — Unreleased
 
 ### Fixed

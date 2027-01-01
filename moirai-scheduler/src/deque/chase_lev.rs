@@ -59,10 +59,9 @@
 //!
 //! A resize closes the steal gate, waits for active thieves to leave, copies the
 //! live generation state, and then publishes the new buffer. Old buffers
-//! displaced by `resize` are retired to a guarded list and reclaimed only once
-//! no accessor
-//! is in-flight (epoch reclamation via the `ReclaimPolicy`), closing the
-//! use-after-free window a thief's `Acquire` array load would open.
+//! displaced by `resize` remain owned by the replacement descriptor.
+//! The owner detaches the chain only with the gate closed and no active
+//! readers, or when the last endpoint drops. Thieves never follow links.
 //!
 //! `ChaseLevDeque::shrink_to` is the reverse resize: the owner claims the same
 //! gate, and because the drain leaves no thief holding any buffer it frees the
@@ -81,7 +80,7 @@
 //! - `inner`: the shared state, its lifecycle, and the advisory observers.
 //! - `owner`: `push` and `pop`.
 //! - `thief`: single and batch `steal`.
-//! - `resize`: growth, shrink, and retired-buffer reclamation.
+//! - `inner::resize`: growth, shrink, and retired-buffer reclamation.
 //! - `endpoints`: the public owner and stealer handles.
 //! - `gate`, `contention`, `storage`: the steal gate, bounded waits, and
 //!   generation-tagged slot storage.
@@ -97,7 +96,6 @@ mod owner;
 // path in `tests/loom_chase_lev_resize_gate.rs` resolve `super::loom_interop`
 // in both the library and the test crate.
 pub(crate) use crate::deque::loom_interop;
-mod resize;
 mod steal_outcome;
 mod storage;
 mod thief;

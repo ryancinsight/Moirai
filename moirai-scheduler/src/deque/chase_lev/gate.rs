@@ -84,12 +84,14 @@ impl ResizeGate {
         // admission ordered after it reads the bit and backs out before touching
         // storage, and the drain observes the thieves admitted before it.
         let previous = self.state.fetch_or(RESIZE_CLAIMED_BIT, Ordering::Relaxed);
-        let claim = ResizeGateClaim { state: &self.state };
-        debug_assert_eq!(
+        // A failed nested claim must never create a guard: unwinding that
+        // guard would clear the outer owner's bit while it still holds storage.
+        assert_eq!(
             previous & RESIZE_CLAIMED_BIT,
             0,
             "the owner must not nest resize gate claims"
         );
+        let claim = ResizeGateClaim { state: &self.state };
         after_claim();
 
         let mut wait = ContentionWait::new();

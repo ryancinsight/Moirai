@@ -1,3 +1,5 @@
+mod generation;
+pub(super) use generation::Generation;
 mod region;
 mod states;
 

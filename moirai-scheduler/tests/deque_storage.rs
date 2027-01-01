@@ -3,6 +3,8 @@
 
 use moirai_scheduler::{ChaseLevDeque, DequeCapacity};
 use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
     ffi::c_void,
     sync::atomic::{AtomicIsize, AtomicUsize, Ordering::SeqCst},
 };
@@ -11,8 +13,34 @@ use std::{
 #[repr(align(128))]
 struct Task(usize);
 
-// Three generations with slots and states, plus one state-only generation.
-const EVENTS: usize = 3 * 2 + 1;
+// Observe the owner thread only, outside tracing setup and thread creation.
+// The endpoint Arc is created before measurement and survives the window.
+struct Host;
+
+#[global_allocator]
+static HOST: Host = Host;
+
+thread_local! {
+    static CALLS: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+// SAFETY: all requests go to System unchanged. The counter uses only a
+// constant-initialized, destructor-free TLS cell, even during thread teardown.
+unsafe impl GlobalAlloc for Host {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = CALLS.try_with(|c| c.set(c.get().map(|n| n.wrapping_add(1))));
+        // SAFETY: forward the caller's nonempty layout without alteration.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: alloc forwarded this allocation to System with this layout.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+// Three task generations and a state-only ZST ring each own a descriptor.
+const EVENTS: usize = 3 * 3 + 2;
 static ALLOC: AtomicUsize = AtomicUsize::new(0);
 static FREE: AtomicUsize = AtomicUsize::new(0);
 static SIZES: [AtomicUsize; EVENTS] = [const { AtomicUsize::new(0) }; EVENTS];
@@ -60,6 +88,7 @@ fn generations_release_each_slot_and_state_buffer_through_mnemosyne() {
         let _hooks = Hooks;
         let mut owner = ChaseLevDeque::<Task>::new(capacity);
         let thief = owner.stealer();
+        CALLS.set(Some(0));
         // The ring reserves one spare slot. The nth push grows n to 2n.
         for i in 0..n {
             owner.push(Task(i));
@@ -69,13 +98,18 @@ fn generations_release_each_slot_and_state_buffer_through_mnemosyne() {
             assert_eq!(owner.pop(), Some(Task(i)));
         }
         assert!(owner.shrink_to(capacity));
-        assert_eq!(FREE.load(SeqCst), 4, "both retired generations");
+        assert_eq!(
+            CALLS.take(),
+            Some(0),
+            "host allocations during growth and shrink"
+        );
+        assert_eq!(FREE.load(SeqCst), 6, "both retired generations");
         drop(owner);
-        assert_eq!(FREE.load(SeqCst), 4, "stealer retains live storage");
+        assert_eq!(FREE.load(SeqCst), 6, "stealer retains live storage");
         std::thread::spawn(move || drop(thief))
             .join()
             .expect("last endpoint releases storage on another thread");
-        assert_eq!(FREE.load(SeqCst), 6);
+        assert_eq!(FREE.load(SeqCst), 9);
         drop(ChaseLevDeque::<()>::new(DequeCapacity::minimum()));
     });
     tracing::info_span!("assert").in_scope(|| {
@@ -83,7 +117,22 @@ fn generations_release_each_slot_and_state_buffer_through_mnemosyne() {
         assert_eq!(FREE.load(SeqCst), EVENTS);
         let tasks = n * size_of::<Task>();
         let states = n * size_of::<AtomicIsize>();
-        let mut expected = [tasks, states, 2 * tasks, 2 * states, tasks, states, states];
+        // The descriptor holds five words of ring metadata plus the
+        // pointer and mask of the previous generation's region.
+        let descriptor = 7 * size_of::<usize>();
+        let mut expected = [
+            tasks,
+            states,
+            2 * tasks,
+            2 * states,
+            tasks,
+            states,
+            states,
+            descriptor,
+            descriptor,
+            descriptor,
+            descriptor,
+        ];
         let mut sizes = SIZES.each_ref().map(|v| v.load(SeqCst));
         let mut starts = STARTS.each_ref().map(|v| v.load(SeqCst));
         let mut ends = ENDS.each_ref().map(|v| v.load(SeqCst));

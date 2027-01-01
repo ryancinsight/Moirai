@@ -2,12 +2,18 @@
 
 ## Chase-Lev buffer ownership [patch]
 
-At fa4107fb the new public deque test observed only two Mnemosyne frees
-after shrink reclaimed two generations. Slot storage used Mnemosyne but
-the atomic states used a boxed slice. With the default provider, each
-nonempty generation now has one allocation of each kind. Three generations
-and a zero-sized task ring require seven matched allocations and frees.
-The final stealer can release its generation on a different thread.
+At fa4107fb the task slots used Mnemosyne while atomic states used a
+boxed slice. Scheduler 0.15.2 covered seven backing regions across three
+ordinary rings and one zero-sized task ring. At 2a7ffafa a process allocator
+counter observed four more requests during growth and shrink on macOS.
+Two came from boxed descriptors, one from the retirement vector and one
+from first use of the platform mutex.
+
+Scheduler 0.15.3 adds four Mnemosyne descriptors. Eleven allocation addresses
+match eleven frees, including final release on a different thread. The
+owner makes zero host allocations in the measured growth and shrink interval.
+The endpoint Arc is constructed before measurement and still uses the process
+allocator. The count does not describe all runtime allocations.
 
 Run `cargo nextest run --locked -p moirai-scheduler --test deque_storage`.
 The trace omits wall-clock timestamps so the same hook assertions run under
@@ -17,10 +23,12 @@ The signed-wrap regression now fills the actual ring. A request for four
 slots yields sixteen, so six items never tested growth. The sender and
 stealer check exact remaining values after the ring doubles.
 
-Scope covers the two backing regions. The shared endpoint, boxed descriptor
-and retired-pointer list still use the process allocator. Minimal builds
-and Loom use the process allocator for both regions. Keep #1041 open for
-the other ownership paths.
+The existing resize gate excludes readers and the owner exclusively borrows
+the generation chain. Growth doubles capacity, bounding retained depth by
+the number of bits in a capacity. A shrink temporarily adds one descriptor
+and detaches the old chain before the gate opens. A rejected nested claim
+cannot clear the outer claim. The benchmark contracts embed the generation
+and resize modules. Keep #1041 open for endpoint ownership.
 
 ## Scheduler benchmark contract [patch]
 

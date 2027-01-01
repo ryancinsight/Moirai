@@ -7,7 +7,10 @@ use super::split::SplitDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-static_assertions::assert_impl_all!(ChaseLevDeque<usize>: Send);
+// An owner can cross catch_unwind by value. Stealers can also be
+// captured by shared reference while the owner replaces a generation.
+static_assertions::assert_impl_all!(ChaseLevDeque<usize>: Send, std::panic::UnwindSafe);
+static_assertions::assert_impl_all!(ChaseLevStealer<usize>: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
 static_assertions::assert_not_impl_any!(ChaseLevDeque<usize>: Clone, Sync);
 static_assertions::assert_impl_all!(ChaseLevStealer<usize>: Clone, Send, Sync);
 
@@ -109,44 +112,6 @@ fn chase_lev_deque_resizes_without_per_item_heap_nodes() {
 
     assert_eq!(remaining.len(), 36);
     assert_eq!(remaining.iter().sum::<usize>(), (2..=37).sum::<usize>());
-}
-
-#[test]
-fn chase_lev_deque_recovers_poisoned_retired_array_lock() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        let mut deque: ChaseLevDeque<usize> = ChaseLevDeque::new(capacity(2));
-        for value in 0..40 {
-            deque.push(value);
-        }
-
-        let poison_result = catch_unwind(AssertUnwindSafe(|| {
-            deque.poison_retired_array_lock_for_test();
-        }));
-        let payload = poison_result.expect_err("the poison helper must panic");
-        assert_eq!(
-            payload.downcast_ref::<&str>(),
-            Some(&"poison retired-array mutex for recovery regression")
-        );
-
-        // Force another owner-only resize while the retired-array mutex is
-        // poisoned; the production path must recover its guarded pointer list.
-        for value in 40..80 {
-            deque.push(value);
-        }
-
-        let mut observed = Vec::new();
-        while let Some(value) = deque.pop() {
-            observed.push(value);
-        }
-        observed.sort_unstable();
-        assert_eq!(observed, (0..80).collect::<Vec<_>>());
-    }));
-
-    if let Err(payload) = result {
-        std::panic::resume_unwind(payload);
-    }
 }
 
 #[test]

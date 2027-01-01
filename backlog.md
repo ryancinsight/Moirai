@@ -4,10 +4,11 @@
 
 ## Scheduler memory ownership [patch]
 
-- [patch] Scheduler 0.15.2 uses one allocator selection for Chase-Lev
-  slots and states. Verify hosted tests and the registry consumer after
-  publication. Track descriptor, endpoint and retirement bookkeeping
-  separately under [#1041](https://github.com/ryancinsight/Moirai/issues/1041)
+- [patch] Scheduler 0.15.3 routes descriptors, slots and states through
+  Mnemosyne and removes the retirement vector. Check hosted integration
+  and the published archive. The endpoint Arc still uses the process
+  allocator. Track shared endpoint ownership and final-release safety in
+  [#1041](https://github.com/ryancinsight/Moirai/issues/1041)
   and [Atlas #1050](https://github.com/ryancinsight/atlas/issues/1050).
 
 ## Win32 application icon [patch]

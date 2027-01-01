@@ -110,25 +110,6 @@ where
     }
 
     #[cfg(test)]
-    pub(crate) fn retired_array_count(&self) -> usize {
-        self.inner
-            .retired_arrays
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn poison_retired_array_lock_for_test(&self) {
-        let _guard = self
-            .inner
-            .retired_arrays
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        panic!("poison retired-array mutex for recovery regression");
-    }
-
-    #[cfg(test)]
     pub(crate) fn set_indices_for_test(&self, index: isize) {
         self.inner.top.store(index, Ordering::Relaxed);
         self.inner.bottom.store(index, Ordering::Relaxed);

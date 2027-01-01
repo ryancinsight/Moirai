@@ -10,6 +10,11 @@ Parallel, Transport and Iterator. GPU advances separately to 0.14.0 in the
 same release. Runtime, QUIC, WebView and the Python wheel remain outside
 this release.
 
+### Scheduler 0.15.3 [patch]
+
+- [x] [patch] Observe zero owner-thread host allocations across growth and shrink and eleven matched Mnemosyne allocations and frees. Verify recovery after a claim unwinds and preserve endpoint unwind traits.
+- [ ] [patch] Qualify hosted checks and the registry archive after approval. Audit the shared endpoint separately.
+
 ### Scheduler 0.15.2 [patch]
 
 - [x] [patch] Count both ring regions through growth, shrink and cross-thread final release. Check signed wrap with an observed capacity change.
