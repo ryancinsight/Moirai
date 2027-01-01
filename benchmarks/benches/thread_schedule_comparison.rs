@@ -12,13 +12,14 @@ mod steal_batch_gate;
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use crossbeam::channel::{bounded, TrySendError};
 use moirai::Moirai;
 use moirai_core::{channel::spsc, error::ExecutorError, Priority};
 use moirai_executor::{BlockingTask, ThreadScheduler};
 use moirai_scheduler::{ChaseLevDeque, DequeCapacity, SharedEpochReclaim, SplitDeque};
 use rayon::prelude::*;
+use std::hint::black_box;
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},

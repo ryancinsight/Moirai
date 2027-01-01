@@ -25,6 +25,13 @@ The first breaking theme after the 0.15 provider release (see
   `hybrid::map_output`), so the collector's behaviour and tests are
   unchanged.
 
+## Benchmarks — Unreleased
+
+- [patch] Take `criterion` 0.8 across the workspace's benchmark suites, and
+  use `std::hint::black_box` in place of the deprecated
+  `criterion::black_box`. Drop the benchmarks' unused `rand` 0.8
+  dev-dependency.
+
 ## moirai-core 0.15.4 — Unreleased
 
 ### Fixed

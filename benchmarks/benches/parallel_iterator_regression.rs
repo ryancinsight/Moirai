@@ -7,13 +7,14 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use moirai_iter::parallel::IndexedParallelIterator as MoiraiIndexedParallelIterator;
 use moirai_iter::parallel::IntoParallelIterator as MoiraiIntoParallelIterator;
 use moirai_iter::parallel::IntoParallelRefIterator as MoiraiIntoParallelRefIterator;
 use moirai_iter::parallel::ParallelIterator as MoiraiParallelIterator;
 use rayon::iter::IndexedParallelIterator as RayonIndexedParallelIterator;
 use rayon::prelude::*;
+use std::hint::black_box;
 
 const INPUT_SIZES: [usize; 3] = [1_024, 32_768, 131_072];
 const CHUNK_SIZE: usize = 256;
