@@ -151,6 +151,11 @@ jobs:
           cargo check --locked -p moirai-core --no-default-features --features mnemosyne
           cargo check --locked -p moirai-utils --no-default-features
 
+      - name: Test Core without the std API on both allocator paths
+        run: |
+          cargo nextest run --locked -p moirai-core --no-default-features
+          cargo nextest run --locked -p moirai-core --no-default-features --features mnemosyne
+
       - name: Run native iterator and integration tests with default features
         run: cargo nextest run --locked -p moirai-iter -p moirai-tests
 

@@ -1,6 +1,6 @@
 [package]
 name = "moirai-core"
-version = "0.15.2"
+version = "0.15.4"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -28,6 +28,11 @@ bytemuck = { workspace = true }
 # Unix dependencies
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The public channel module exists only with std.
+[[test]]
+name = "channel_properties"
+required-features = ["std"]
 
 [dev-dependencies]
 tracing.workspace = true

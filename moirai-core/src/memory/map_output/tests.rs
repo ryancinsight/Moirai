@@ -3,6 +3,7 @@ use super::{ChunkWriter, MapOutput, NonZeroUsize, output_chunk_range};
 const fn size(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).expect("invariant: fixture chunks are nonempty")
 }
+use std::string::String;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Tracked<'a>(&'a AtomicUsize);
