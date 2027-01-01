@@ -5,6 +5,25 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## moirai-crypto — Unreleased
+
+### Changed
+
+- [patch] Move the TLS 1.3 AEAD suites to `aes-gcm` 0.11 and
+  `chacha20poly1305` 0.11 (RustCrypto `aead` 0.6). Records are sealed and
+  opened through `AeadInOut` over the same buffer, and nonce and tag slices
+  are borrowed as typed arrays without copying. The handshake test still
+  round-trips all three suites.
+- [patch] Move the system randomness source to `getrandom` 0.4
+  (`getrandom::fill`).
+
+## Workspace — Unreleased
+
+- [patch] Take `proptest` 1.12 (rand 0.10), and the matching `getrandom` 0.4
+  `wasm_js` dev-dependency for `moirai-pal`'s browser tests, so the
+  workspace no longer builds `getrandom` 0.3. `getrandom` 0.2 remains only
+  through `ring` and the benchmarks' `rand` 0.8.
+
 ## moirai-core 0.15.4 — Unreleased
 
 ### Fixed
