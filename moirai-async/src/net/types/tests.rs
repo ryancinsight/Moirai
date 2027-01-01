@@ -86,7 +86,6 @@ fn typed_byte_counters_round_trip_and_reject_out_of_range() {
         .get_active_connections()
         .remove(&id)
         .expect("tracked connection");
-    assert_eq!((info.bytes_received(), info.bytes_sent()), (7, 9));
     assert_eq!(info.data_received(), Ok(byte_size(7)));
     assert_eq!(info.data_sent(), Ok(byte_size(9)));
 
@@ -97,8 +96,8 @@ fn typed_byte_counters_round_trip_and_reject_out_of_range() {
         Err(ByteSizeError::NotWholeBytes)
     );
     assert_eq!(
-        pool.get_active_connections()[&id].bytes_received(),
-        7,
+        pool.get_active_connections()[&id].data_received(),
+        Ok(byte_size(7)),
         "a rejected record leaves the counters unchanged"
     );
     assert!(matches!(
@@ -129,7 +128,7 @@ fn typed_byte_counters_round_trip_and_reject_out_of_range() {
     assert_eq!(snapshot.data_sent(), Err(ByteSizeError::TooLarge));
     assert_eq!(snapshot.data_received(), Ok(byte_size(0)));
 
-    let stats = ConnectionStats::new(over, over, 0, 0);
+    let stats = ConnectionStats::from_bytes(over, over, 0, 0);
     assert_eq!(stats.data_read(), Err(ByteSizeError::TooLarge));
     assert_eq!(stats.data_written(), Err(ByteSizeError::TooLarge));
 }

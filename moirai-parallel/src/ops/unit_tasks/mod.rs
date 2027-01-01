@@ -20,7 +20,9 @@ mod triple;
 #[cfg(test)]
 mod tests;
 
-pub use layout::{UNIT_TASK_BYTES, unit_task_size, units_per_task, units_per_task_of};
+#[allow(deprecated)] // Keeps the deprecated raw form reachable until 0.17.0.
+pub use layout::units_per_task;
+pub use layout::{UNIT_TASK_BYTES, unit_task_size, units_per_task_of};
 pub use many::{for_each_unit_task_many_mut_with, try_for_each_unit_task_many_mut_with};
 pub use pair::{for_each_unit_task_pair_mut_with, try_for_each_unit_task_pair_mut_with};
 pub use range::{for_each_unit_task_range_with, try_for_each_unit_task_range_with};

@@ -27,20 +27,20 @@ fn darwin_shared_memory_name_limit_preserves_exact_bytes() {
     let mut name = segment_name();
     name.extend(std::iter::repeat_n('x', MAX_NAME_BYTES - name.len()));
     assert_eq!(name.len(), MAX_NAME_BYTES);
-    let mut segment = SharedMemory::create(&name, 4096).expect("inclusive name bound");
+    let mut segment = SharedMemory::create_bytes(&name, 4096).expect("inclusive name bound");
     let expected = b"Darwin exact shared-memory name";
     // SAFETY: this is the only mapped handle while it writes.
     let bytes = unsafe { segment.as_mut_slice() };
     bytes[..expected.len()].copy_from_slice(expected);
-    let opener = SharedMemory::open(&name, 4096).expect("same exact name");
+    let opener = SharedMemory::open_bytes(&name, 4096).expect("same exact name");
     // SAFETY: no handle writes after the initial copy.
     assert_eq!(&unsafe { opener.as_slice() }[..expected.len()], expected);
     name.push('x');
     assert!(
-        matches!(SharedMemory::create(&name, 4096), Err(IpcError::SystemError(code)) if code == libc::ENAMETOOLONG)
+        matches!(SharedMemory::create_bytes(&name, 4096), Err(IpcError::SystemError(code)) if code == libc::ENAMETOOLONG)
     );
     assert!(
-        matches!(SharedMemory::open(&name, 4096), Err(IpcError::SystemError(code)) if code == libc::ENAMETOOLONG)
+        matches!(SharedMemory::open_bytes(&name, 4096), Err(IpcError::SystemError(code)) if code == libc::ENAMETOOLONG)
     );
 }
 
@@ -50,7 +50,7 @@ fn test_shared_memory() {
     let size = 1024;
 
     // Create shared memory
-    let mut shm1 = SharedMemory::create(&name, size).unwrap();
+    let mut shm1 = SharedMemory::create_bytes(&name, size).unwrap();
 
     // Write some data
     let data = b"Hello, shared memory!";
@@ -59,7 +59,7 @@ fn test_shared_memory() {
     bytes[..data.len()].copy_from_slice(data);
 
     // Open from another "process"
-    let shm2 = SharedMemory::open(&name, size).unwrap();
+    let shm2 = SharedMemory::open_bytes(&name, size).unwrap();
 
     // Read the data
     // SAFETY: nothing writes the segment after the copy above.
@@ -68,13 +68,13 @@ fn test_shared_memory() {
 
 #[test]
 fn open_of_missing_segment_reports_system_error() {
-    let result = SharedMemory::open("/moirai_test_no_such_segment", 64);
+    let result = SharedMemory::open_bytes("/moirai_test_no_such_segment", 64);
     assert!(matches!(result, Err(IpcError::SystemError(_))));
 }
 
 #[test]
 fn zero_size_segment_is_rejected() {
-    let result = SharedMemory::create("/moirai_test_zero", 0);
+    let result = SharedMemory::create_bytes("/moirai_test_zero", 0);
     assert!(matches!(result, Err(IpcError::InvalidArgument)));
 }
 
@@ -118,11 +118,11 @@ fn open_larger_than_the_segment_is_rejected() {
     // so reading them raises SIGBUS; `open` has to reject the oversized request
     // itself. (Win32 `MapViewOfFile` already refuses a view beyond the mapping.)
     let name = segment_name();
-    let _creator = SharedMemory::create(&name, 4096).expect("create must succeed");
+    let _creator = SharedMemory::create_bytes(&name, 4096).expect("create must succeed");
 
     // Far enough past the segment that the surplus is whole unbacked pages, not
     // the zero-filled tail of the segment's own final page.
-    let result = SharedMemory::open(&name, 1 << 20);
+    let result = SharedMemory::open_bytes(&name, 1 << 20);
 
     // Which error depends on who caught it: POSIX `mmap` would have accepted the
     // oversized length, so `open` checks the segment itself with `fstat` and
@@ -145,12 +145,12 @@ fn open_smaller_than_the_segment_maps_a_prefix() {
     // The size check rejects only mappings the segment cannot back; opening a
     // prefix stays legal, so the guard above is not simply refusing every open.
     let name = segment_name();
-    let mut creator = SharedMemory::create(&name, 4096).expect("create must succeed");
+    let mut creator = SharedMemory::create_bytes(&name, 4096).expect("create must succeed");
     // SAFETY: the opener below is not created yet.
     let bytes = unsafe { creator.as_mut_slice() };
     bytes[..4].copy_from_slice(b"ipc!");
 
-    let opener = SharedMemory::open(&name, 1024).expect("prefix open must succeed");
+    let opener = SharedMemory::open_bytes(&name, 1024).expect("prefix open must succeed");
 
     // SAFETY: the creator writes nothing after the copy above.
     let mapped = unsafe { opener.as_slice() };
@@ -161,7 +161,7 @@ fn open_smaller_than_the_segment_maps_a_prefix() {
 #[cfg(all(unix, target_pointer_width = "64"))]
 #[test]
 fn segment_larger_than_off_t_is_rejected_before_creation() {
-    let result = SharedMemory::create("/moirai_test_off_t_overflow", usize::MAX);
+    let result = SharedMemory::create_bytes("/moirai_test_off_t_overflow", usize::MAX);
     assert!(matches!(result, Err(IpcError::InvalidArgument)));
 }
 
@@ -181,7 +181,7 @@ fn a_multi_page_segment_reads_back_across_its_whole_length() {
         u8::try_from(index % 251).expect("invariant: a remainder mod 251 fits in u8")
     };
 
-    let mut segment = SharedMemory::create(&name, size).expect("create must succeed");
+    let mut segment = SharedMemory::create_bytes(&name, size).expect("create must succeed");
     // SAFETY: `segment` is the only handle to this name.
     for (index, byte) in unsafe { segment.as_mut_slice() }.iter_mut().enumerate() {
         *byte = marker(index);
@@ -333,17 +333,17 @@ fn creating_a_taken_name_fails_and_leaves_the_live_segment_intact() {
     // A second `create` used to reach the live POSIX object and ftruncate it to
     // its own size, shrinking mappings already open on it.
     let name = segment_name();
-    let mut first = SharedMemory::create(&name, 8192).expect("first create must succeed");
+    let mut first = SharedMemory::create_bytes(&name, 8192).expect("first create must succeed");
     // SAFETY: no other handle has mapped the segment yet.
     let bytes = unsafe { first.as_mut_slice() };
     bytes[8191] = 0xA5;
 
-    let second = SharedMemory::create(&name, 4096);
+    let second = SharedMemory::create_bytes(&name, 4096);
     assert!(matches!(second, Err(IpcError::AlreadyExists)));
 
     // SAFETY: the failed create mapped nothing, so no writer exists.
     assert_eq!(unsafe { first.as_slice() }[8191], 0xA5);
-    let reopened = SharedMemory::open(&name, 8192).expect("the original size must survive");
+    let reopened = SharedMemory::open_bytes(&name, 8192).expect("the original size must survive");
     // SAFETY: nothing writes the segment.
     assert_eq!(unsafe { reopened.as_slice() }[8191], 0xA5);
 }

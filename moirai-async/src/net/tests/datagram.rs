@@ -1,4 +1,5 @@
 use super::*;
+use moirai_core::bytes::byte_size;
 
 #[test]
 fn test_udp_loopback_send_recv_and_stats_values() {
@@ -38,14 +39,14 @@ fn test_udp_loopback_send_recv_and_stats_values() {
 
         let send_stats = sender.stats();
         assert_eq!(send_stats.packets_sent, 1);
-        assert_eq!(send_stats.bytes_sent, 8);
+        assert_eq!(send_stats.data_sent(), Ok(byte_size(8)));
         assert_eq!(send_stats.packets_received, 0);
-        assert_eq!(send_stats.bytes_received, 0);
+        assert_eq!(send_stats.data_received(), Ok(byte_size(0)));
 
         let recv_stats = receiver.stats();
         assert_eq!(recv_stats.packets_sent, 0);
-        assert_eq!(recv_stats.bytes_sent, 0);
+        assert_eq!(recv_stats.data_sent(), Ok(byte_size(0)));
         assert_eq!(recv_stats.packets_received, 1);
-        assert_eq!(recv_stats.bytes_received, 8);
+        assert_eq!(recv_stats.data_received(), Ok(byte_size(8)));
     });
 }

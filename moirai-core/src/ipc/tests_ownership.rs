@@ -21,7 +21,7 @@ fn created_segments_are_owner_read_write_only() {
     // `0o600` survives every umask that leaves owner access alone (a umask
     // only clears bits), so the created object must be exactly `0o600`.
     let name = segment_name();
-    let _creator = SharedMemory::create(&name, 4096).expect("create must succeed");
+    let _creator = SharedMemory::create_bytes(&name, 4096).expect("create must succeed");
     let c_name = CString::new(name).expect("generated names contain no interior NUL");
 
     // SAFETY: `attach_fd` opens the segment this test just created.
@@ -51,8 +51,9 @@ fn create_with_mode_opt_in_round_trips_at_0600() {
     // The explicit opt-in with the default mode behaves exactly like `create`:
     // the segment opens for the creator.
     let name = segment_name();
-    let creator = SharedMemory::create_with_mode(&name, 4096, 0o600).expect("explicit 0600 create");
-    let opener = SharedMemory::open(&name, 4096).expect("open must succeed");
+    let creator =
+        SharedMemory::create_with_mode_bytes(&name, 4096, 0o600).expect("explicit 0600 create");
+    let opener = SharedMemory::open_bytes(&name, 4096).expect("open must succeed");
     // SAFETY: nothing writes the segment.
     assert_eq!(unsafe { opener.as_slice() }.len(), 4096);
     drop(creator);
@@ -65,7 +66,8 @@ fn open_rejects_group_or_other_accessible_segments() {
     // so the size check cannot be mistaken for an ownership check. `fchmod`
     // pins the exact bits: the umask must not launder them away mid-test.
     let name = segment_name();
-    let _creator = SharedMemory::create_with_mode(&name, 4096, 0o600).expect("create must succeed");
+    let _creator =
+        SharedMemory::create_with_mode_bytes(&name, 4096, 0o600).expect("create must succeed");
     let c_name = CString::new(name).expect("generated names contain no interior NUL");
 
     // SAFETY: `attach_fd` opens the segment this test just created, and
@@ -77,7 +79,7 @@ fn open_rejects_group_or_other_accessible_segments() {
         libc::close(fd);
     }
 
-    let result = SharedMemory::open(&c_name.to_string_lossy(), 4096);
+    let result = SharedMemory::open_bytes(&c_name.to_string_lossy(), 4096);
     assert!(
         matches!(result, Err(IpcError::PermissionDenied)),
         "a group/other-accessible segment must be refused"
@@ -135,7 +137,7 @@ fn open_rejects_a_squatted_queue_segment() {
         matches!(queue, Err(IpcError::PermissionDenied)),
         "opening a squatted queue segment must be refused"
     );
-    let memory = SharedMemory::open(&name, total);
+    let memory = SharedMemory::open_bytes(&name, total);
     assert!(
         matches!(memory, Err(IpcError::PermissionDenied)),
         "opening a squatted raw segment must be refused"

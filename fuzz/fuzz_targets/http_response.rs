@@ -1,6 +1,6 @@
 //! Fuzz target for the HTTP/1.1 response codec.
 //!
-//! Drives `read_response` with arbitrary byte streams under a fixed
+//! Drives `read_response_within` with arbitrary byte streams under a fixed
 //! slowloris budget, exercising header parsing, Content-Length and chunked
 //! body framing. A panic, a hang beyond libFuzzer's timeout, or an
 //! allocation blowup inside the parser is a defect: malformed input must
@@ -13,7 +13,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use moirai_async::io::AsyncRead;
-use moirai_http::codec::read_response;
+use moirai_core::bytes::byte_size;
+use moirai_http::codec::read_response_within;
 
 struct FuzzReader<'a> {
     data: &'a [u8],
@@ -41,11 +42,11 @@ impl AsyncRead for FuzzReader<'_> {
 }
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    let budget = 1 << 20; // 1 MiB cap keeps any single input bounded
+    let budget = byte_size(1 << 20); // 1 MiB cap keeps any single input bounded
     let mut reader = FuzzReader { data, pos: 0 };
     // A parser that panics or aborts on hostile bytes fails the run; every
     // rejection path must be a typed io::Error instead.
-    moirai_executor::block_on(read_response(&mut reader, false, budget)).map_or_else(
+    moirai_executor::block_on(read_response_within(&mut reader, false, budget)).map_or_else(
         |error| {
             std::hint::black_box(error);
         },
