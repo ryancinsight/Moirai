@@ -13,6 +13,12 @@ bounded lane isolated from that pool.
 - Per-worker Chase-Lev deques indexed by `moirai_core::Priority::index`.
 - `SchedulerScope` for completion-only borrowing of non-`'static` data.
 
+Ordered map initializes the final vector in place. One byte per chunk
+records ownership until all writers join. Up to one cache line of flags
+stays inline. Larger tables use Core’s aligned allocator, backed by
+Mnemosyne under Core’s default features. Disabling Executor defaults
+alone leaves the Core dependency defaults enabled.
+
 ```toml
 [dependencies]
 moirai-executor = "0.15"

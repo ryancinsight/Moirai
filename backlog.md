@@ -2,6 +2,13 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Ordered map storage [patch]
+
+- [patch] #1077 verify cold hook snapshots on hosted platforms.
+- [patch] #1076 verify malformed iterator cleanup in the release consumer.
+- [patch] #1074 verify completion ownership in the published Executor
+  0.15.3 consumer. Keep public result ownership in the #1041 audit.
+
 ## Core IPC fixtures [patch]
 
 - [patch] Verify the four ownership cases on hosted macOS and Linux (#1055).

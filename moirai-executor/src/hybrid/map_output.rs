@@ -1,5 +1,7 @@
 //! Panic-safe direct initialization for ordered parallel map output.
 
+mod completion;
+use completion::Completion;
 use core::{
     marker::PhantomData,
     mem::{self, ManuallyDrop, MaybeUninit},
@@ -30,7 +32,7 @@ fn output_chunk_range(len: usize, chunk_size: usize, chunk_index: usize) -> Rang
 /// One final output allocation plus per-chunk completion ownership.
 pub(crate) struct MapOutput<T> {
     values: Vec<MaybeUninit<T>>,
-    completed: Vec<usize>,
+    completed: Completion,
     chunk_size: usize,
 }
 
@@ -47,14 +49,14 @@ impl<T> MapOutput<T> {
 
         Self {
             values,
-            completed: core::iter::repeat_n(0, len.div_ceil(chunk_size)).collect(),
+            completed: Completion::new(len.div_ceil(chunk_size)),
             chunk_size,
         }
     }
 
     /// Return the number of disjoint output chunks.
     pub fn chunk_count(&self) -> usize {
-        self.completed.len()
+        self.completed.flags().len()
     }
 
     /// Return the final-storage pointer used by disjoint chunk writers.
@@ -65,7 +67,7 @@ impl<T> MapOutput<T> {
 
     /// Return the per-chunk completion pointer.
     #[cfg(test)]
-    fn completed_ptr(&mut self) -> *mut usize {
+    fn completed_ptr(&mut self) -> *mut u8 {
         self.completed.as_mut_ptr()
     }
 
@@ -83,58 +85,40 @@ impl<T> MapOutput<T> {
 
     /// Convert the fully initialized storage without allocating or copying.
     ///
-    /// # Panics
-    ///
-    /// Panics if any chunk has not completely initialized its slots.
-    #[track_caller]
-    pub fn into_vec(mut self) -> Vec<T> {
-        let mut next_start = 0;
-        for (chunk_index, &completed_end) in self.completed.iter().enumerate() {
-            let range_start = chunk_index
-                .checked_mul(self.chunk_size)
-                .expect("invariant: parallel map chunk start is representable");
-            assert_eq!(
-                range_start, next_start,
-                "invariant: parallel map chunks completed in source-slot order"
-            );
-            assert!(
-                completed_end > range_start && completed_end <= self.values.len(),
-                "invariant: every parallel map chunk completed in bounds"
-            );
-            next_start = completed_end;
+    /// A missing publication keeps all published values with the owner
+    /// for cleanup. No panic or unwinding is needed for a length error.
+    pub fn try_into_vec(mut self) -> Option<Vec<T>> {
+        // Exactly one byte per chunk. The checked range function partitions
+        // 0..len, and finish publishes only completely initialized ranges.
+        if !self.completed.flags().iter().all(|&flag| flag == 1) {
+            return None;
         }
-        assert_eq!(
-            next_start,
-            self.values.len(),
-            "invariant: parallel map chunks initialized the complete output"
-        );
-
-        self.completed.clear();
         let mut values = ManuallyDrop::new(mem::take(&mut self.values));
-        // SAFETY: the checked completion ranges are contiguous from zero to
+        // SAFETY: the disjoint chunk ranges are contiguous from zero to
         // `values.len()`, and a range is published only after its writer has
         // initialized every slot. `MaybeUninit<T>` has the same layout as `T`;
         // `ManuallyDrop` transfers the allocation to the returned vector.
         unsafe {
-            Vec::from_raw_parts(
+            Some(Vec::from_raw_parts(
                 values.as_mut_ptr().cast::<T>(),
                 values.len(),
                 values.capacity(),
-            )
+            ))
         }
     }
 }
 
 impl<T> Drop for MapOutput<T> {
     fn drop(&mut self) {
-        for (chunk_index, &completed_end) in self.completed.iter().enumerate() {
-            if completed_end == 0 {
+        // The successful handoff takes the values before Drop runs.
+        if self.values.is_empty() {
+            return;
+        }
+        for (chunk_index, &flag) in self.completed.flags().iter().enumerate() {
+            if flag == 0 {
                 continue;
             }
-            let range_start = chunk_index * self.chunk_size;
-            debug_assert!(completed_end > range_start);
-            debug_assert!(completed_end <= self.values.len());
-            for index in range_start..completed_end {
+            for index in output_chunk_range(self.values.len(), self.chunk_size, chunk_index) {
                 // SAFETY: a completion range is published only after all of
                 // its slots are initialized. Ranges belong to distinct chunk
                 // slots and therefore never overlap.
@@ -149,7 +133,7 @@ impl<T> Drop for MapOutput<T> {
 /// A borrowed view used by jobs that own disjoint output chunk indices.
 pub(crate) struct MapOutputChunks<'a, T> {
     values: *mut MaybeUninit<T>,
-    completed: *mut usize,
+    completed: *mut u8,
     len: usize,
     chunk_size: usize,
     borrow: PhantomData<&'a mut MapOutput<T>>,
@@ -178,9 +162,9 @@ impl<T> MapOutputChunks<'_, T> {
     ///
     /// # Panics
     ///
-    /// Panics for an invalid index, a completed chunk, or an iterator whose
-    /// yield count differs from the chunk length. A panicking iterator leaves
-    /// no values owned by the chunk.
+    /// Panics for an invalid index or a completed chunk. A length
+    /// mismatch instead leaves the slot unpublished and releases its
+    /// initialized prefix, including in abort-on-panic builds.
     #[track_caller]
     pub unsafe fn write_chunk(&self, index: usize, values: impl IntoIterator<Item = T>) {
         let range = self
@@ -197,15 +181,14 @@ impl<T> MapOutputChunks<'_, T> {
         assert_eq!(*completed, 0, "invariant: the chunk is unpublished");
 
         for value in values {
-            assert!(
-                writer.initialized < writer.len,
-                "invariant: the mapper yields at most one value per output slot"
-            );
+            if writer.initialized == writer.len {
+                return;
+            }
             // SAFETY: the writer retains an uninitialized slot and owns its range.
             unsafe { writer.push(value) };
         }
 
-        *completed = writer.finish();
+        writer.finish(completed);
     }
 }
 
@@ -214,7 +197,6 @@ struct ChunkWriter<T> {
     /// Pointer to the first slot owned by this writer.
     values: *mut MaybeUninit<T>,
     len: usize,
-    completed_end: usize,
     initialized: usize,
     armed: bool,
 }
@@ -237,7 +219,6 @@ impl<T> ChunkWriter<T> {
         Self {
             values,
             len,
-            completed_end: range.end,
             initialized: 0,
             armed: true,
         }
@@ -263,13 +244,12 @@ impl<T> ChunkWriter<T> {
     }
 
     /// Publish ownership of a completely initialized chunk range.
-    fn finish(mut self) -> usize {
-        assert_eq!(
-            self.initialized, self.len,
-            "invariant: parallel map chunk initialized every output slot"
-        );
+    fn finish(mut self, completed: &mut u8) {
+        if self.initialized != self.len {
+            return;
+        }
         self.armed = false;
-        self.completed_end
+        *completed = 1;
     }
 }
 

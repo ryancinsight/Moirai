@@ -12,7 +12,7 @@
 //! silently discard.
 
 use std::fmt;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::OnceLock;
 
 /// Maximum number of process-wide worker idle hooks.
 ///
@@ -48,55 +48,54 @@ impl std::error::Error for IdleHookRegistrationError {}
 
 /// Fixed-capacity registry used by the process-wide API and isolated tests.
 struct HookRegistry {
-    hooks: Mutex<[Option<IdleHook>; MAX_IDLE_HOOKS]>,
+    hooks: [OnceLock<IdleHook>; MAX_IDLE_HOOKS],
 }
 
 impl HookRegistry {
     const fn new() -> Self {
         Self {
-            hooks: Mutex::new([None; MAX_IDLE_HOOKS]),
+            hooks: [const { OnceLock::new() }; MAX_IDLE_HOOKS],
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, [Option<IdleHook>; MAX_IDLE_HOOKS]> {
-        self.hooks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn register(&self, hook: IdleHook) -> Result<(), IdleHookRegistrationError> {
+        // A failed set observes a published slot. Visiting slots in order
+        // therefore maintains a contiguous, immutable prefix under races.
+        for slot in &self.hooks {
+            if slot.set(hook).is_ok() {
+                return Ok(());
+            }
+        }
+        Err(IdleHookRegistrationError::CapacityExhausted)
     }
 
-    fn register(&self, hook: IdleHook) -> Result<(), IdleHookRegistrationError> {
-        let mut hooks = self.lock();
-        let Some(slot) = hooks.iter_mut().find(|entry| entry.is_none()) else {
-            return Err(IdleHookRegistrationError::CapacityExhausted);
-        };
-        *slot = Some(hook);
-        Ok(())
+    fn snapshot(&self) -> &[OnceLock<IdleHook>] {
+        // Linearize at the first unpublished slot (or the final load when
+        // full). Reentrant registrations cannot extend this borrowed slice.
+        let count = self
+            .hooks
+            .iter()
+            .take_while(|slot| slot.get().is_some())
+            .count();
+        &self.hooks[..count]
     }
 
     fn run(&self) {
-        let snapshot = {
-            let hooks = self.lock();
-            *hooks
-        };
-        for hook in snapshot.into_iter().flatten() {
+        for slot in self.snapshot() {
+            let hook = slot.get().expect("published hooks are never removed");
             hook();
         }
     }
 }
 
-/// Process-wide worker idle-hook registry.
-static HOOKS: OnceLock<HookRegistry> = OnceLock::new();
-
-fn registry() -> &'static HookRegistry {
-    HOOKS.get_or_init(HookRegistry::new)
-}
+static HOOKS: HookRegistry = HookRegistry::new();
 
 /// Registers `hook` to run on every worker thread before it parks for work.
 ///
 /// Registration fills the next fixed slot and never allocates. Hooks run in
 /// registration order, and duplicate function pointers are retained as
-/// separate registrations. The registry lock is released before callbacks
-/// execute, so a callback may register a later hook without deadlocking.
+/// separate registrations. A callback may register a later hook without
+/// changing the snapshot being executed.
 ///
 /// # Errors
 /// Returns [`IdleHookRegistrationError::CapacityExhausted`] when all
@@ -109,19 +108,19 @@ fn registry() -> &'static HookRegistry {
 /// [`ExecutorError::ShuttingDown`](moirai_core::error::ExecutorError::ShuttingDown),
 /// drains the jobs already queued, and then resumes the panic.
 pub fn register_idle_hook(hook: IdleHook) -> Result<(), IdleHookRegistrationError> {
-    registry().register(hook)
+    HOOKS.register(hook)
 }
 
 /// Runs the hooks registered for the calling worker.
 ///
-/// The fixed function-pointer snapshot is copied while the registry lock is
-/// held and callbacks run after that lock is released. A callback panic stops
+/// Each invocation borrows the immutable prefix published before the
+/// snapshot boundary. A callback panic stops
 /// the current snapshot and propagates to the caller; it does not poison the
-/// registry because callbacks never run while the lock is held. On a scheduler
+/// registry because callbacks run after slot publication. On a scheduler
 /// worker the worker catches it, closes admission, drains the jobs already
 /// queued, and then resumes the panic.
 pub fn run_idle_hooks() {
-    registry().run();
+    HOOKS.run();
 }
 
 #[cfg(test)]

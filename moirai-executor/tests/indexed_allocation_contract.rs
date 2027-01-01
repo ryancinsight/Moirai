@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[path = "indexed_allocation_contract/allocation_ledger.rs"]
 mod allocation_ledger;
 
-/// Serializes the two tests: both drive the same global counting state, and
+/// Serializes the allocation tests: both drive the same global counting state, and
 /// the plain `cargo test` harness runs tests as threads of one process.
 static HARNESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -352,3 +352,7 @@ fn warmed_indexed_operations_limit_allocations() {
 
     scheduler.shutdown();
 }
+
+#[cfg(all(not(miri), feature = "mnemosyne"))]
+#[path = "indexed_allocation_contract/ordered_map.rs"]
+mod ordered_map;

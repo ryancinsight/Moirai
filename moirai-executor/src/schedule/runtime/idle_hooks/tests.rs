@@ -84,16 +84,6 @@ fn panic_stops_snapshot_without_poisoning_registration() {
     let panic = catch_unwind(|| registry.run()).expect_err("callback panic propagates");
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"hook failure"));
     assert_eq!(take_calls(), [1]);
-    assert!(!registry.hooks.is_poisoned());
     assert_eq!(registry.register(second), Ok(()));
-    assert_eq!(
-        registry
-            .hooks
-            .lock()
-            .expect("callback held no registry lock")
-            .iter()
-            .flatten()
-            .count(),
-        3
-    );
+    assert_eq!(registry.snapshot().len(), 3);
 }

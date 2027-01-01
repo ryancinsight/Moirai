@@ -1,5 +1,30 @@
 # Moirai gap audit
 
+## Idle hook storage [patch]
+
+On macOS, first use of the empty registry allocated 64 bytes in the
+pthread mutex initializer. The warmed fan-out test also observed one or
+two intermittent allocations. Their precise provenance remains unconfirmed.
+The cold-path regression measures snapshots and each concurrent registration
+through Mnemosyne counters (#1077). The fan-out budget stays zero.
+
+## Ordered map length errors [patch]
+
+At 9a324a06 both short and long iterators invoked the panic hook on
+scheduled and shutdown paths under the workspace release profile. The
+collector now leaves failed chunks unpublished, joins peers and returns
+the existing error after cleanup (#1076). A panic inside user code still
+requires unwinding for recovery.
+
+## Ordered map completion [patch]
+
+At 80f0d49a, the public map with one more chunk than a cache line holds
+registered no direct Mnemosyne allocation. End indices duplicated the
+partition geometry in a host vector. Executor 0.15.3 uses inline flags
+through one line and one Core region above it (#1074). Each writer
+publishes a single byte after fully initializing its range. The result
+retains the original Vec allocator. Recheck the published consumer.
+
 ## Core 0.15.4 — POSIX ownership tests [patch]
 
 On macOS at bedbc950 both permissive-mode fixtures stopped at fchmod
