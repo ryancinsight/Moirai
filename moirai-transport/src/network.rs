@@ -2,10 +2,10 @@
 
 use crate::{Address, RemoteAddress, Transport, TransportError, TransportResult};
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::{TcpListener, TcpStream},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const NETWORK_LENGTH_PREFIX_BYTES: usize = core::mem::size_of::<u64>();
@@ -44,6 +44,19 @@ impl NetworkListener {
     /// frame.
     pub fn recv(self) -> TransportResult<Vec<u8>> {
         read_network_frame_from_listener(self.listener)
+    }
+
+    /// Receive one frame from the bound endpoint before `timeout` elapses.
+    ///
+    /// The deadline bounds both waiting for a peer connection to be accepted
+    /// and reading the full length-prefixed frame from the accepted stream.
+    ///
+    /// # Errors
+    /// Returns [`TransportError::Closed`] when the deadline expires, accepting
+    /// fails, or reading the frame fails, or [`TransportError::Full`] when the
+    /// peer declares an oversized frame.
+    pub fn recv_timeout(self, timeout: Duration) -> TransportResult<Vec<u8>> {
+        read_network_frame_from_listener_timeout(self.listener, timeout)
     }
 }
 
@@ -143,6 +156,125 @@ pub(crate) fn read_network_frame_from_listener(listener: TcpListener) -> Transpo
         .set_read_timeout(Some(NETWORK_IO_TIMEOUT))
         .map_err(|_| TransportError::Closed)?;
     read_network_frame_from_stream(&mut stream)
+}
+
+pub(crate) fn read_network_frame_from_listener_timeout(
+    listener: TcpListener,
+    timeout: Duration,
+) -> TransportResult<Vec<u8>> {
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return read_network_frame_from_listener(listener);
+    };
+    let mut stream = accept_stream_before_deadline(&listener, deadline)?;
+    read_network_frame_from_stream_before_deadline(&mut stream, deadline)
+}
+
+fn accept_stream_before_deadline(
+    listener: &TcpListener,
+    deadline: Instant,
+) -> TransportResult<TcpStream> {
+    listener
+        .set_nonblocking(true)
+        .map_err(|_| TransportError::Closed)?;
+
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                // On BSD/macOS an accepted socket can inherit `O_NONBLOCK` from
+                // its listener; restore blocking mode so `set_read_timeout`
+                // enforces the remaining deadline below.
+                stream
+                    .set_nonblocking(false)
+                    .map_err(|_| TransportError::Closed)?;
+                return Ok(stream);
+            }
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(TransportError::Closed);
+                }
+                wait_listener_readable(listener, remaining)?;
+            }
+            Err(_) => return Err(TransportError::Closed),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn wait_listener_readable(listener: &TcpListener, timeout: Duration) -> TransportResult<()> {
+    use std::os::fd::AsRawFd;
+
+    let millis = timeout.as_millis();
+    let timeout_ms = if millis == 0 {
+        1
+    } else {
+        i32::try_from(millis).unwrap_or(i32::MAX)
+    };
+    let mut pfd = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` points to a single valid stack-allocated `pollfd`
+    // referencing the live `listener` file descriptor for the duration of this
+    // call.
+    let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+    if rc > 0 && (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
+        return Err(TransportError::Closed);
+    }
+    if rc >= 0 || std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+        Ok(())
+    } else {
+        Err(TransportError::Closed)
+    }
+}
+
+#[cfg(not(unix))]
+fn wait_listener_readable(_listener: &TcpListener, timeout: Duration) -> TransportResult<()> {
+    thread::sleep(timeout.min(Duration::from_millis(2)));
+    Ok(())
+}
+
+fn read_network_frame_from_stream_before_deadline(
+    stream: &mut TcpStream,
+    deadline: Instant,
+) -> TransportResult<Vec<u8>> {
+    let mut length_bytes = [0u8; NETWORK_LENGTH_PREFIX_BYTES];
+    read_exact_before_deadline(stream, &mut length_bytes, deadline)?;
+
+    let length = u64::from_le_bytes(length_bytes);
+    if length > MAX_NETWORK_MESSAGE_BYTES {
+        return Err(TransportError::Full);
+    }
+
+    let payload_len = usize::try_from(length).map_err(|_| TransportError::Full)?;
+    let mut data = vec![0u8; payload_len];
+    read_exact_before_deadline(stream, &mut data, deadline)?;
+    Ok(data)
+}
+
+fn read_exact_before_deadline(
+    stream: &mut TcpStream,
+    mut buf: &mut [u8],
+    deadline: Instant,
+) -> TransportResult<()> {
+    while !buf.is_empty() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(TransportError::Closed);
+        }
+        stream
+            .set_read_timeout(Some(remaining))
+            .map_err(|_| TransportError::Closed)?;
+        match stream.read(buf) {
+            Ok(0) => return Err(TransportError::Closed),
+            Ok(n) => buf = &mut buf[n..],
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return Err(TransportError::Closed),
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn write_network_frame_to_stream(

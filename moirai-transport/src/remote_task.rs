@@ -1,10 +1,12 @@
 //! Remote task envelopes over transport-owned bytes.
 
 use crate::{
-    Address, NetworkTransport, RemoteAddress, Transport, TransportError, TransportResult,
+    Address, NETWORK_IO_TIMEOUT, NetworkTransport, RemoteAddress, Transport, TransportError,
+    TransportResult,
     payload::{ServerPayloadRegion, TransportPayload, archive_transport_payload},
     safe_channel::{ArchiveSerialize, ArchiveView, ArchivedMessage},
 };
+use std::time::Duration;
 
 mod capability;
 mod server;
@@ -150,19 +152,52 @@ pub struct RemoteTaskResultView<'a> {
 pub struct RemoteTaskClient {
     server: RemoteAddress,
     reply_to: RemoteAddress,
+    reply_timeout: Duration,
 }
 
 impl RemoteTaskClient {
+    /// Default deadline for waiting on a remote task reply.
+    pub const DEFAULT_REPLY_TIMEOUT: Duration = NETWORK_IO_TIMEOUT;
+
     /// Construct a remote task client.
     ///
     /// A reply address with port `0` requests an operating-system-assigned
     /// reply port. The client publishes that bound port in each task envelope;
     /// nonzero ports retain their explicit binding and failure behavior.
+    ///
+    /// Replies are bounded by [`Self::DEFAULT_REPLY_TIMEOUT`] unless
+    /// overridden via [`Self::with_reply_timeout`].
     pub fn new(server: RemoteAddress, reply_to: RemoteAddress) -> Self {
-        Self { server, reply_to }
+        Self {
+            server,
+            reply_to,
+            reply_timeout: Self::DEFAULT_REPLY_TIMEOUT,
+        }
     }
 
-    /// Send a task, wait for its result, and validate the returned id.
+    /// Return a copy of this client configured with `timeout` as the maximum
+    /// time [`Self::execute`] waits for the reply frame.
+    #[must_use]
+    pub fn with_reply_timeout(mut self, timeout: Duration) -> Self {
+        self.reply_timeout = timeout;
+        self
+    }
+
+    /// Return the configured reply wait timeout.
+    #[must_use]
+    pub const fn reply_timeout(&self) -> Duration {
+        self.reply_timeout
+    }
+
+    /// Send a task, wait for its result within the configured reply timeout,
+    /// and validate the returned id.
+    ///
+    /// # Errors
+    /// Returns [`TransportError::Closed`] if binding the reply listener,
+    /// sending the request, receiving the reply before [`Self::reply_timeout`]
+    /// elapses, or decoding/matching the reply fails, or
+    /// [`TransportError::Full`] if an envelope or reply exceeds the frame size
+    /// limit.
     pub fn execute(
         &self,
         task_id: RemoteTaskId,
@@ -188,7 +223,7 @@ impl RemoteTaskClient {
 
         let payload = archive_transport_payload::<ServerPayloadRegion, _>(&envelope)?;
         NetworkTransport {}.send(&Address::Remote(self.server.clone()), payload.into_bytes())?;
-        let bytes = reply.recv()?;
+        let bytes = reply.recv_timeout(self.reply_timeout)?;
         let payload = TransportPayload::<ServerPayloadRegion>::from_bytes(bytes);
         let message = ArchivedMessage::<RemoteTaskResult>::from_bytes(payload.into_bytes());
         let view = message.get()?;
