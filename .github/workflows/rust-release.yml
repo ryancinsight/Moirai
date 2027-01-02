@@ -131,4 +131,4 @@ jobs:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
       maintenance-branch: release/moirai-scheduler-0.15.x
-      cohort-json: '{"moirai-scheduler":"0.15.3"}'
+      cohort-json: '{"moirai-scheduler":"0.15.4"}'
