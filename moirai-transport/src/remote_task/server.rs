@@ -1,50 +1,58 @@
 use super::{RemoteTaskEnvelope, RemoteTaskId, execute_remote_task};
 use crate::{
     Address, NETWORK_IO_TIMEOUT, NetworkTransport, RemoteAddress, Transport, TransportError,
-    TransportResult, bind_network_listener,
+    TransportResult,
     payload::{ServerPayloadRegion, TransportPayload, archive_transport_payload},
-    read_network_frame_from_listener, read_network_frame_from_stream,
+    read_network_frame_from_stream,
     safe_channel::ArchivedMessage,
 };
 use std::{
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::{Arc, Mutex, mpsc},
     thread,
 };
 
-/// Single-request remote task server.
-///
-/// `RemoteTaskServer` stores only its address: [`serve_one`](Self::serve_one)
-/// binds the listener when it is called, on the calling thread. A client that
-/// connects before that bind exists (for example one started right after
-/// spawning `serve_one` on another thread) can exhaust its connection attempts
-/// and fail with [`TransportError::Closed`]. Use [`RemoteTaskServer::bind`] to
-/// own the listener from construction instead; it also supports port `0` and
-/// reports the port the operating system assigned.
+/// Single-request remote task server configuration.
 #[derive(Debug, Clone)]
 pub struct RemoteTaskServer {
     bind: RemoteAddress,
 }
 
+/// Single-request remote task server holding an already-bound listener.
+///
+/// Created by [`RemoteTaskServer::bind`] so callers can inspect the resolved
+/// [`Self::local_address`] and publish it before serving with
+/// [`Self::serve_one`], eliminating bind-drop-rebind port races by construction.
+pub struct BoundRemoteTaskServer {
+    listener: crate::NetworkListener,
+    local_address: RemoteAddress,
+}
+
+impl BoundRemoteTaskServer {
+    /// Return the bound server address, including any OS-assigned ephemeral port.
+    #[must_use]
+    pub fn local_address(&self) -> &RemoteAddress {
+        &self.local_address
+    }
+
+    /// Receive, execute, and return one remote task from the bound listener.
+    pub fn serve_one(self) -> TransportResult<RemoteTaskId> {
+        RemoteTaskServer::serve_listener(self.listener)
+    }
+}
+
 impl RemoteTaskServer {
     /// Construct a remote task server bound to `bind`.
-    ///
-    /// The listener is created lazily by [`serve_one`](Self::serve_one); see
-    /// [`RemoteTaskServer::bind`] for a server whose listener exists as soon
-    /// as it is constructed.
     pub fn new(bind: RemoteAddress) -> Self {
         Self { bind }
     }
 
-    /// Bind a listener at `bind` now and return a server that owns it.
+    /// Bind the listening socket and return a type-state handle carrying the
+    /// live listener and resolved [`BoundRemoteTaskServer::local_address`].
     ///
-    /// The listener exists when this returns, so clients may connect at once:
-    /// their connection waits in the operating-system backlog until
-    /// [`BoundRemoteTaskServer::serve_one`] (or
-    /// [`BoundRemoteTaskServer::serve_bounded`]) accepts it. A port of `0`
-    /// requests an operating-system-assigned port; read it back from
-    /// [`BoundRemoteTaskServer::address`]. The wire format is the same as
-    /// [`RemoteTaskServer::serve_one`]'s.
+    /// The listener exists when this returns, so a client may connect before
+    /// [`BoundRemoteTaskServer::serve_one`] runs: its connection waits in the
+    /// operating-system backlog. A port of `0` requests an OS-assigned port.
     ///
     /// ```
     /// use moirai_transport::RemoteAddress;
@@ -53,13 +61,13 @@ impl RemoteTaskServer {
     /// };
     ///
     /// # fn main() -> moirai_transport::TransportResult<()> {
-    /// let loopback = |port| RemoteAddress {
+    /// let ephemeral = || RemoteAddress {
     ///     host: "127.0.0.1".to_string(),
-    ///     port,
+    ///     port: 0,
     ///     service: "doc-remote-task".to_string(),
     /// };
-    /// let server = RemoteTaskServer::bind(loopback(0))?;
-    /// let client = RemoteTaskClient::new(server.address().clone(), loopback(0));
+    /// let server = RemoteTaskServer::new(ephemeral()).bind()?;
+    /// let client = RemoteTaskClient::new(server.local_address().clone(), ephemeral());
     /// let serving = std::thread::spawn(move || server.serve_one());
     ///
     /// let result = client.execute(RemoteTaskId::new(1), RemoteTaskOperation::SumU64(vec![2, 3]))?;
@@ -72,99 +80,36 @@ impl RemoteTaskServer {
     ///
     /// # Errors
     /// Returns [`TransportError::Closed`] when the address cannot be bound or
-    /// the bound socket address cannot be read.
-    pub fn bind(bind: RemoteAddress) -> TransportResult<BoundRemoteTaskServer> {
-        BoundRemoteTaskServer::bind(bind)
-    }
-
-    /// Receive, execute, and return one remote task.
-    pub fn serve_one(&self) -> TransportResult<RemoteTaskId> {
-        let bytes = NetworkTransport {}.recv(&Address::Remote(self.bind.clone()))?;
-        serve_request(bytes)
-    }
-}
-
-/// Remote task server that owns a listener bound at construction.
-///
-/// Built by [`RemoteTaskServer::bind`]. The listener stays open for the
-/// server's lifetime, so [`serve_one`](Self::serve_one) may be called
-/// repeatedly and clients never race the bind.
-#[derive(Debug)]
-pub struct BoundRemoteTaskServer {
-    listener: TcpListener,
-    address: RemoteAddress,
-}
-
-impl BoundRemoteTaskServer {
-    fn bind(bind: RemoteAddress) -> TransportResult<Self> {
-        let listener = bind_network_listener(&bind)?;
-        let port = listener
-            .local_addr()
-            .map_err(|_| TransportError::Closed)?
-            .port();
-        Ok(Self {
+    /// the bound port cannot be read.
+    pub fn bind(&self) -> TransportResult<BoundRemoteTaskServer> {
+        let listener = NetworkTransport {}.listen(&self.bind)?;
+        let port = listener.local_port()?;
+        let local_address = RemoteAddress {
+            host: self.bind.host.clone(),
+            port,
+            service: self.bind.service.clone(),
+        };
+        Ok(BoundRemoteTaskServer {
             listener,
-            address: RemoteAddress { port, ..bind },
+            local_address,
         })
     }
 
-    /// The address clients connect to.
+    /// Receive, execute, and return one remote task.
     ///
-    /// Host and service are the ones passed to [`RemoteTaskServer::bind`];
-    /// the port is the one actually bound, so a requested port of `0` reads
-    /// back as the operating-system-assigned port.
-    #[must_use]
-    pub fn address(&self) -> &RemoteAddress {
-        &self.address
-    }
-
-    /// The bound port (see [`address`](Self::address)).
-    #[must_use]
-    pub fn port(&self) -> u16 {
-        self.address.port
-    }
-
-    /// Accept one connection on the bound listener, execute its task, and
-    /// send the result to the envelope's reply address.
-    ///
-    /// # Errors
-    /// Returns [`TransportError::Closed`] when accepting, reading, decoding or
-    /// replying fails, or [`TransportError::Full`] when the peer declares an
-    /// oversized frame.
+    /// This binds when it is called, so a client that connects before then
+    /// can exhaust its connection attempts. Use [`Self::bind`] to own the
+    /// listener before any client starts.
     pub fn serve_one(&self) -> TransportResult<RemoteTaskId> {
-        serve_request(read_network_frame_from_listener(&self.listener)?)
+        self.bind()?.serve_one()
     }
 
-    /// Serve up to `limit` requests from the bound listener through one bounded
-    /// queue drained by `worker_count` workers.
-    ///
-    /// This is [`BoundedRemoteTaskServer::serve`] on a listener that already
-    /// exists, so clients may connect before the call.
-    ///
-    /// # Errors
-    /// Returns the first accept, read or worker error, as
-    /// [`BoundedRemoteTaskServer::serve`] does.
-    pub fn serve_bounded(
-        &self,
-        queue_capacity: RemoteTaskQueueCapacity,
-        worker_count: RemoteTaskWorkerCount,
-        limit: RemoteTaskRequestLimit,
-    ) -> TransportResult<RemoteTaskServerStats> {
-        serve_bounded_on(&self.listener, queue_capacity, worker_count, limit)
+    /// Receive, execute, and return one remote task from an already-bound listener.
+    pub fn serve_listener(listener: crate::NetworkListener) -> TransportResult<RemoteTaskId> {
+        let mut stream = listener.accept_stream()?;
+        let bytes = read_network_frame_from_stream(&mut stream)?;
+        execute_and_reply(bytes, stream)
     }
-}
-
-/// Decode one request frame, execute it, and reply to its `reply_to` address.
-fn serve_request(bytes: Vec<u8>) -> TransportResult<RemoteTaskId> {
-    let payload = TransportPayload::<ServerPayloadRegion>::from_bytes(bytes);
-    let message = ArchivedMessage::<RemoteTaskEnvelope>::from_bytes(payload.into_bytes());
-    let request = message.get()?;
-    let result = execute_remote_task(&request);
-    let task_id = result.task_id;
-
-    let payload = archive_transport_payload::<ServerPayloadRegion, _>(&result)?;
-    NetworkTransport {}.send(&Address::Remote(request.reply_to), payload.into_bytes())?;
-    Ok(task_id)
 }
 
 /// Bounded request queue capacity for a remote task server.
@@ -266,6 +211,28 @@ pub struct BoundedRemoteTaskServer {
     worker_count: RemoteTaskWorkerCount,
 }
 
+/// Bounded remote task server holding an already-bound TCP listener.
+///
+/// Created by [`BoundedRemoteTaskServer::bind`] so callers can publish
+/// [`Self::local_address`] before serving requests with [`Self::serve`].
+pub struct BoundBoundedRemoteTaskServer {
+    listener: TcpListener,
+    server: BoundedRemoteTaskServer,
+}
+
+impl BoundBoundedRemoteTaskServer {
+    /// Return the bound server address, including any OS-assigned ephemeral port.
+    #[must_use]
+    pub fn local_address(&self) -> &RemoteAddress {
+        &self.server.bind
+    }
+
+    /// Serve a bounded number of requests from the bound listener.
+    pub fn serve(self, limit: RemoteTaskRequestLimit) -> TransportResult<RemoteTaskServerStats> {
+        self.server.serve_listener(self.listener, limit)
+    }
+}
+
 impl BoundedRemoteTaskServer {
     /// Construct a bounded remote task server.
     pub fn new(
@@ -280,85 +247,107 @@ impl BoundedRemoteTaskServer {
         }
     }
 
-    /// Serve a bounded number of requests using one listener and one bounded queue.
+    /// Bind the listening socket and return a type-state handle carrying the
+    /// live listener and resolved [`BoundBoundedRemoteTaskServer::local_address`].
     ///
-    /// The listener is bound when this is called; for a listener that exists
-    /// before the call (so clients cannot race the bind), use
-    /// [`RemoteTaskServer::bind`] and [`BoundRemoteTaskServer::serve_bounded`].
-    pub fn serve(&self, limit: RemoteTaskRequestLimit) -> TransportResult<RemoteTaskServerStats> {
+    /// # Errors
+    /// Returns [`TransportError::Closed`] when the address cannot be bound or
+    /// the bound port cannot be read.
+    pub fn bind(&self) -> TransportResult<BoundBoundedRemoteTaskServer> {
         let listener =
             TcpListener::bind(remote_socket(&self.bind)).map_err(|_| TransportError::Closed)?;
-        serve_bounded_on(&listener, self.queue_capacity, self.worker_count, limit)
-    }
-}
-
-fn serve_bounded_on(
-    listener: &TcpListener,
-    queue_capacity: RemoteTaskQueueCapacity,
-    worker_count: RemoteTaskWorkerCount,
-    limit: RemoteTaskRequestLimit,
-) -> TransportResult<RemoteTaskServerStats> {
-    let (sender, receiver) = mpsc::sync_channel(queue_capacity.get());
-    let receiver = Arc::new(Mutex::new(receiver));
-    let mut workers = Vec::with_capacity(worker_count.get());
-
-    for _ in 0..worker_count.get() {
-        let receiver = Arc::clone(&receiver);
-        workers.push(thread::spawn(move || remote_task_worker(receiver)));
+        let port = listener
+            .local_addr()
+            .map_err(|_| TransportError::Closed)?
+            .port();
+        let local_address = RemoteAddress {
+            host: self.bind.host.clone(),
+            port,
+            service: self.bind.service.clone(),
+        };
+        Ok(BoundBoundedRemoteTaskServer {
+            listener,
+            server: Self::new(local_address, self.queue_capacity, self.worker_count),
+        })
     }
 
-    let mut accepted = 0usize;
-    let mut first_error = None;
-    for _ in 0..limit.get() {
-        let (mut stream, _) = match listener.accept() {
-            Ok(conn) => conn,
-            Err(_) => {
+    /// Serve a bounded number of requests using one listener and one bounded queue.
+    pub fn serve(&self, limit: RemoteTaskRequestLimit) -> TransportResult<RemoteTaskServerStats> {
+        self.bind()?.serve(limit)
+    }
+
+    /// Serve a bounded number of requests from an already-bound TCP listener.
+    ///
+    /// Separating binding from serving lets callers bind an ephemeral port
+    /// (`127.0.0.1:0`) and publish the actual address before starting the
+    /// server thread, avoiding port-reuse races and connect-retry timeouts.
+    pub fn serve_listener(
+        &self,
+        listener: TcpListener,
+        limit: RemoteTaskRequestLimit,
+    ) -> TransportResult<RemoteTaskServerStats> {
+        let (sender, receiver) = mpsc::sync_channel(self.queue_capacity.get());
+        let receiver = Arc::new(Mutex::new(receiver));
+        let mut workers = Vec::with_capacity(self.worker_count.get());
+
+        for _ in 0..self.worker_count.get() {
+            let receiver = Arc::clone(&receiver);
+            workers.push(thread::spawn(move || remote_task_worker(receiver)));
+        }
+
+        let mut accepted = 0usize;
+        let mut first_error = None;
+        for _ in 0..limit.get() {
+            let (mut stream, _) = match listener.accept() {
+                Ok(conn) => conn,
+                Err(_) => {
+                    first_error = Some(TransportError::Closed);
+                    break;
+                }
+            };
+            // Bound the per-connection frame read so a stalled peer cannot wedge
+            // the single-threaded accept loop and starve all workers.
+            if stream.set_read_timeout(Some(NETWORK_IO_TIMEOUT)).is_err() {
                 first_error = Some(TransportError::Closed);
                 break;
             }
-        };
-        // Bound the per-connection frame read so a stalled peer cannot wedge
-        // the single-threaded accept loop and starve all workers.
-        if stream.set_read_timeout(Some(NETWORK_IO_TIMEOUT)).is_err() {
-            first_error = Some(TransportError::Closed);
-            break;
-        }
-        let bytes = match read_network_frame_from_stream(&mut stream) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                first_error = Some(err);
+            let bytes = match read_network_frame_from_stream(&mut stream) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    first_error = Some(err);
+                    break;
+                }
+            };
+            if sender.send(bytes).is_err() {
+                first_error = Some(TransportError::Closed);
                 break;
             }
-        };
-        if sender.send(bytes).is_err() {
-            first_error = Some(TransportError::Closed);
-            break;
+            accepted += 1;
         }
-        accepted += 1;
-    }
-    drop(sender);
+        drop(sender);
 
-    let mut completed = 0usize;
-    for worker in workers {
-        match worker.join() {
-            Ok(Ok(count)) => completed += count,
-            Ok(Err(err)) => {
-                if first_error.is_none() {
-                    first_error = Some(err);
+        let mut completed = 0usize;
+        for worker in workers {
+            match worker.join() {
+                Ok(Ok(count)) => completed += count,
+                Ok(Err(err)) => {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
                 }
-            }
-            Err(_) => {
-                if first_error.is_none() {
-                    first_error = Some(TransportError::Closed);
+                Err(_) => {
+                    if first_error.is_none() {
+                        first_error = Some(TransportError::Closed);
+                    }
                 }
             }
         }
-    }
 
-    if let Some(err) = first_error {
-        return Err(err);
+        if let Some(err) = first_error {
+            return Err(err);
+        }
+        Ok(RemoteTaskServerStats::new(accepted, completed))
     }
-    Ok(RemoteTaskServerStats::new(accepted, completed))
 }
 
 fn remote_task_worker(receiver: Arc<Mutex<mpsc::Receiver<Vec<u8>>>>) -> TransportResult<usize> {
@@ -388,6 +377,20 @@ fn remote_task_worker(receiver: Arc<Mutex<mpsc::Receiver<Vec<u8>>>>) -> Transpor
         completed += 1;
     }
     Ok(completed)
+}
+
+fn execute_and_reply(bytes: Vec<u8>, stream: TcpStream) -> TransportResult<RemoteTaskId> {
+    let payload = TransportPayload::<ServerPayloadRegion>::from_bytes(bytes);
+    let message = ArchivedMessage::<RemoteTaskEnvelope>::from_bytes(payload.into_bytes());
+    let request = message.get()?;
+    let result = execute_remote_task(&request);
+    let task_id = result.task_id;
+
+    let payload = archive_transport_payload::<ServerPayloadRegion, _>(&result)?;
+    // The request stream carries no reply: close it before dialing `reply_to`.
+    drop(stream);
+    NetworkTransport {}.send(&Address::Remote(request.reply_to), payload.into_bytes())?;
+    Ok(task_id)
 }
 
 fn remote_socket(address: &RemoteAddress) -> String {

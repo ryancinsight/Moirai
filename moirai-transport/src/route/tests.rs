@@ -43,22 +43,25 @@ fn address_book_for_port(port: u16) -> RouteAddressBook {
     )
 }
 
-fn loopback(port: u16) -> RemoteAddress {
+fn ephemeral_remote_address() -> RemoteAddress {
     RemoteAddress {
         host: "127.0.0.1".to_string(),
-        port,
+        port: 0,
         service: "moirai-route".to_string(),
     }
 }
 
-/// A free loopback port for a child process to bind.
+/// A free loopback port for a child process's task server.
 ///
-/// The child owns its listener, so the parent can only name a port: it probes
-/// one and releases it, which another process may take before the child binds.
-/// In-process servers use `RemoteTaskServer::bind` with port `0` instead.
-fn probe_child_server_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+/// The child binds its own listener, so the parent can only name a port: it
+/// probes one and releases it for the child. In-process servers bind port `0`
+/// with `RemoteTaskServer::bind` instead.
+fn child_server_address() -> RemoteAddress {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    RemoteAddress {
+        port: probe.local_addr().unwrap().port(),
+        ..ephemeral_remote_address()
+    }
 }
 
 fn process_route_sequence(
@@ -206,8 +209,12 @@ fn server_route_resolves_to_remote_endpoint_without_sending() {
 
 #[test]
 fn routed_remote_task_client_executes_selected_server_route() {
-    let server = RemoteTaskServer::bind(loopback(0)).unwrap();
-    let address_book = address_book_for_port(server.port());
+    let server = RemoteTaskServer::new(ephemeral_remote_address())
+        .bind()
+        .unwrap();
+    let server_address = server.local_address().clone();
+    let reply_address = ephemeral_remote_address();
+    let address_book = address_book_for_port(server_address.port);
     let router = HybridRouter::<ServerRoutePolicy>::new(topology(1));
     let sequence = (0..64)
         .find(|sequence| {
@@ -218,7 +225,7 @@ fn routed_remote_task_client_executes_selected_server_route() {
         })
         .expect("test topology must produce a server route");
     let server_thread = std::thread::spawn(move || server.serve_one().unwrap());
-    let client = RoutedRemoteTaskClient::<ServerRoutePolicy>::new(address_book, loopback(0));
+    let client = RoutedRemoteTaskClient::<ServerRoutePolicy>::new(address_book, reply_address);
     let task_id = RemoteTaskId::new(41);
 
     let (route, result) = client
@@ -238,8 +245,8 @@ fn routed_remote_task_client_executes_selected_server_route() {
 
 #[test]
 fn routed_process_task_client_executes_selected_process_route() {
-    let server_address = loopback(probe_child_server_port());
-    let reply_address = loopback(0);
+    let server_address = child_server_address();
+    let reply_address = ephemeral_remote_address();
     let router = HybridRouter::<HybridRoutePolicy>::new(topology(0));
     let (sequence, process) = process_route_sequence(&router);
     let task_id = RemoteTaskId::new(53);
@@ -289,12 +296,11 @@ fn process_route_child_serves_one_remote_task() {
         .expect("process task id must be provided")
         .parse::<u64>()
         .expect("process task id must be a u64");
-    let server = RemoteTaskServer::bind(RemoteAddress {
+    let server = RemoteTaskServer::new(RemoteAddress {
         host: "127.0.0.1".to_string(),
         port,
         service: "moirai-process".to_string(),
-    })
-    .unwrap();
+    });
 
     assert_eq!(
         server.serve_one().unwrap(),

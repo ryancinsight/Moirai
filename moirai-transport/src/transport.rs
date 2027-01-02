@@ -304,12 +304,14 @@ mod tests {
 
     #[test]
     fn network_transport_transfers_length_prefixed_remote_bytes() {
-        // Bind on this thread before the receiver exists: the listener owns
-        // its OS-assigned port, so no probed port can be taken in between.
         let listener = NetworkTransport {}
-            .listen(&loopback_remote_address(0))
+            .listen(&ephemeral_remote_address())
             .unwrap();
-        let address = loopback_remote_address(listener.local_port().unwrap());
+        let address = RemoteAddress {
+            host: "127.0.0.1".to_string(),
+            port: listener.local_port().unwrap(),
+            service: "moirai-test".to_string(),
+        };
         let payload = b"server route payload".to_vec();
         let expected = payload.clone();
         let receiver = std::thread::spawn(move || listener.recv());
@@ -325,9 +327,13 @@ mod tests {
     fn transport_manager_routes_remote_bytes_through_network_transport() {
         let manager = TransportManager::new();
         let listener = NetworkTransport {}
-            .listen(&loopback_remote_address(0))
+            .listen(&ephemeral_remote_address())
             .unwrap();
-        let address = loopback_remote_address(listener.local_port().unwrap());
+        let address = RemoteAddress {
+            host: "127.0.0.1".to_string(),
+            port: listener.local_port().unwrap(),
+            service: "moirai-test".to_string(),
+        };
         let payload = b"transport manager remote payload".to_vec();
         let expected = payload.clone();
         let receiver = std::thread::spawn(move || listener.recv());
@@ -357,10 +363,10 @@ mod tests {
         assert!(mgr.connected_addresses().is_empty());
     }
 
-    fn loopback_remote_address(port: u16) -> RemoteAddress {
+    fn ephemeral_remote_address() -> RemoteAddress {
         RemoteAddress {
             host: "127.0.0.1".to_string(),
-            port,
+            port: 0,
             service: "moirai-test".to_string(),
         }
     }

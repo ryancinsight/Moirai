@@ -139,19 +139,24 @@ removal.
 
 ## moirai-transport — Unreleased
 
-- [patch] Let a remote task server own its listener from construction
-  (#1127). `RemoteTaskServer::bind(addr)` binds at once and returns a
-  `BoundRemoteTaskServer`, whose `serve_one` accepts on that listener, so a
-  client started right after the server thread is spawned no longer races
-  the bind and fails with `Closed`. Port `0` is supported; `address()` and
-  `port()` report the port actually bound. `serve_bounded` runs the
-  `BoundedRemoteTaskServer` queue and workers on the same bound listener. The
-  wire format is unchanged, and `RemoteTaskServer::new`/`serve_one` and
-  `BoundedRemoteTaskServer::serve` keep their bind-on-call behaviour, now
-  documented with a pointer to `bind`. The crate's tests and the
-  `process_server_routed_execution` benchmark's server routes bind first and
-  take the port from the bound server instead of probing a port and
-  dropping the probe; reply endpoints use port `0`.
+- [patch] Let remote task servers bind before they serve (#1127).
+  `RemoteTaskServer::bind(&self)` returns a `BoundRemoteTaskServer` that
+  owns the listener; `local_address()` reports the bound address, with port
+  `0` read back as the OS-assigned port, and `serve_one(self)` serves one
+  request on that listener, so a client started before the serving call
+  waits in the backlog instead of racing the bind and failing with `Closed`.
+  `RemoteTaskServer::serve_listener` serves one request from a
+  `NetworkListener` already bound with `NetworkTransport::listen`.
+  `BoundedRemoteTaskServer::bind(&self)` returns a
+  `BoundBoundedRemoteTaskServer` with `local_address()` and
+  `serve(self, limit)`, and `BoundedRemoteTaskServer::serve_listener` runs the
+  bounded queue and workers on a `TcpListener` the caller bound.
+  `RemoteTaskServer::serve_one(&self)` and `BoundedRemoteTaskServer::serve`
+  keep their signatures and bind when called, now through `bind()`. The
+  additions are additive and the wire format is unchanged. The crate's tests
+  and the `process_server_routed_execution` benchmark bind in-process servers
+  on port `0` first and publish `local_address()`; reply endpoints use port
+  `0`, and only child-process servers still take a probed port.
 
 ## moirai-crypto — Unreleased
 
