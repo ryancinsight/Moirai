@@ -126,7 +126,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             body[7],
             "      semver-baseline-source: locked-registry",
             "      maintenance-branch: release/moirai-scheduler-0.15.x",
-            '      cohort-json: \'{"moirai-scheduler":"0.15.3"}\'',
+            '      cohort-json: \'{"moirai-scheduler":"0.15.4"}\'',
         ])
         self.assertEqual(lines[lines.index("  publish-pending:"):], body)
 
@@ -139,7 +139,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assert_empty_cohort(text)
         expected_branch = "maintenance-branch: release/moirai-scheduler-0.15.x"
-        expected = 'cohort-json: \'{"moirai-scheduler":"0.15.3"}\''
+        expected = 'cohort-json: \'{"moirai-scheduler":"0.15.4"}\''
         self.assertEqual(text.count(expected_branch), 1)
         self.assertEqual(text.count(expected), 1)
         self.assertIn(
