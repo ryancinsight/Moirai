@@ -1063,3 +1063,82 @@ fn test_sharded_resource_pool_clear_serializes_take_and_release() {
         );
     }
 }
+
+#[test]
+fn test_sharded_resource_pool_clear_serializes_recycle_with_evictions() {
+    use std::sync::{Barrier, mpsc::sync_channel};
+
+    let (recycle_entered_tx, recycle_entered_rx) = sync_channel(0);
+    let (clear_started_tx, clear_started_rx) = sync_channel(0);
+    let (clear_done_tx, clear_done_rx) = sync_channel(0);
+    let release = Arc::new(Barrier::new(2));
+    let pool = Arc::new(ShardedResourcePool::<TestResource>::from_bytes(16, 1024));
+    let _hook = pool.install_test_hook(recycle_entered_tx, clear_started_tx, Arc::clone(&release));
+
+    let recycle_pool = Arc::clone(&pool);
+    let recycler = thread::spawn(move || {
+        let mut evicted = Vec::new();
+        recycle_pool.recycle_with_evictions(TestResource { id: 9, size: 100 }, |item| {
+            evicted.push(item.id);
+        });
+        evicted
+    });
+    recycle_entered_rx
+        .recv()
+        .expect("recycle_with_evictions must hit the reservation/insertion hook");
+
+    let clear_pool = Arc::clone(&pool);
+    let clearer = thread::spawn(move || {
+        clear_pool.clear();
+        clear_done_tx
+            .send(())
+            .expect("clear completion receiver remains active");
+    });
+    clear_started_rx
+        .recv()
+        .expect("clear must wait on the locked target bin");
+    assert!(clear_done_rx.try_recv().is_err());
+
+    release.wait();
+    let evicted = recycler.join().expect("recycler must not panic");
+    assert_eq!(evicted, Vec::<usize>::new());
+    clear_done_rx.recv().expect("clear must finish");
+    clearer.join().expect("clearer must not panic");
+    assert!(pool.is_empty());
+}
+
+#[test]
+fn test_sharded_resource_pool_recycle_with_evictions_retries_after_drain() {
+    use std::sync::{Barrier, mpsc::sync_channel};
+
+    let pool = Arc::new(ShardedResourcePool::<TestResource>::from_bytes(1, 1024));
+    pool.recycle_on_shard(TestResource { id: 1, size: 1024 }, 0);
+
+    let (failed_tx, failed_rx) = sync_channel(0);
+    let release = Arc::new(Barrier::new(2));
+    let _hook = pool.install_failed_reservation_hook(failed_tx, Arc::clone(&release));
+
+    let recycle_pool = Arc::clone(&pool);
+    let recycler = thread::spawn(move || {
+        let mut evicted = Vec::new();
+        recycle_pool.recycle_with_evictions(TestResource { id: 2, size: 64 }, |item| {
+            evicted.push(item.id);
+        });
+        evicted
+    });
+
+    failed_rx
+        .recv()
+        .expect("recycle_with_evictions must hit the failed-reservation hook");
+    let drained = pool.take_at_least_bytes(1024).expect("seed exists");
+    assert_eq!(drained.id, 1);
+
+    release.wait();
+    let evicted = recycler.join().expect("recycler must not panic");
+    assert_eq!(evicted, Vec::<usize>::new());
+    assert_eq!(
+        pool.take_at_least_bytes(64).map(|r| r.id),
+        Some(2),
+        "retried recycle_with_evictions must retain item instead of evicting"
+    );
+}
