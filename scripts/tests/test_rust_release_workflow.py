@@ -109,7 +109,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
         ])
         pending = yaml_block(text, "publish-pending:", 2)
         body = pending.splitlines()
-        self.assertEqual(len(body), 10)
+        self.assertEqual(len(body), 11)
         self.assertRegex(
             body[2],
             r"^    uses: ryancinsight/atlas/\.github/workflows/crates-publish-pending\.yml@[0-9a-f]{40}$",
@@ -125,6 +125,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             "    with:",
             body[7],
             "      semver-baseline-source: locked-registry",
+            "      maintenance-branch: release/moirai-scheduler-0.15.x",
             '      cohort-json: \'{"moirai-scheduler":"0.15.3"}\'',
         ])
         self.assertEqual(lines[lines.index("  publish-pending:"):], body)
@@ -137,9 +138,17 @@ class RustReleaseWorkflowTests(unittest.TestCase):
     def test_pending_publisher_receives_only_the_scheduler_maintenance_cohort(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assert_empty_cohort(text)
+        expected_branch = "maintenance-branch: release/moirai-scheduler-0.15.x"
         expected = 'cohort-json: \'{"moirai-scheduler":"0.15.3"}\''
+        self.assertEqual(text.count(expected_branch), 1)
         self.assertEqual(text.count(expected), 1)
+        self.assertIn(
+            "branches: [main, maint/moirai-0.15, release/moirai-scheduler-0.15.x]",
+            text,
+        )
         for damaged in (
+            text.replace(expected_branch, "maintenance-branch: maint/moirai-0.15"),
+            text.replace(expected_branch, "maintenance-branch: release/moirai-runtime-0.15.x"),
             text.replace(expected, "cohort-json: '{}'"),
             text.replace(expected, "cohort-json: '{\"moirai-scheduler\":\"0.15.2\"}'"),
             text.replace(expected, "cohort-json: '{\"moirai-runtime\":\"0.15.0\"}'"),
