@@ -20,7 +20,8 @@ pub use occupancy::{
     plan_launch_3d_clamped, plan_persistent_launch, resident_blocks,
 };
 pub use regulator::{
-    DeviceDescriptor, HeterogeneousRegulator, InFlightPermit, PressureLevel, TelemetrySample,
+    AdaptivePolicy, BorrowedInFlightPermit, DefaultDispatchPolicy, DeviceDescriptor,
+    DispatchPolicy, HeterogeneousRegulator, InFlightPermit, PressureLevel, TelemetrySample,
     WorkSlice, WorkloadClass,
 };
 pub use tile::{
@@ -31,8 +32,9 @@ pub use tile::{
 /// Convenient imports for Moirai GPU planning consumers.
 pub mod prelude {
     pub use crate::{
-        DeviceDescriptor, HeterogeneousRegulator, InFlightPermit, KernelResourceBudget,
-        LaunchShape, LaunchShape3D, PressureLevel, SramCapacityBytes, TelemetrySample, TileBytes,
+        AdaptivePolicy, BorrowedInFlightPermit, DefaultDispatchPolicy, DeviceDescriptor,
+        DispatchPolicy, HeterogeneousRegulator, InFlightPermit, KernelResourceBudget, LaunchShape,
+        LaunchShape3D, PressureLevel, SramCapacityBytes, TelemetrySample, TileBytes,
         TileLaunchShape, TilePlanInput, WorkSlice, WorkloadClass, plan_launch, plan_launch_2d,
         plan_launch_3d, plan_launch_3d_clamped, plan_persistent_launch, plan_sram_tile_batch,
         plan_tile_batch, plan_tpu_batch, resident_blocks, sram_resident_tiles,
