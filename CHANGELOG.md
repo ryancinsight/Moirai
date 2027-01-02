@@ -188,6 +188,13 @@ qualified (backlog, #744); ships as 0.14.0 then.
 - [patch] Exercise shared-memory access checks on Darwin using explicit
   creation modes and a real queue in an isolated test process (#1055).
 
+## moirai-pal — Unreleased
+
+### Fixed
+
+- [patch] Test both immediate and staggered UDP delivery. Require a fresh
+  notification when a second receiver parks again (#1067).
+
 ## moirai-core 0.15.3 — not published; ships in moirai-core 0.16.0
 
 ### Fixed

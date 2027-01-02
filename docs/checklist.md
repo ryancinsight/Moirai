@@ -24,6 +24,11 @@ The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
 - [x] [patch] Verify exact modes, public admission and cleanup under four inherited masks (#1055).
 - [ ] [patch] Confirm hosted macOS and Linux coverage and the published archive.
 
+### PAL UDP readiness (#1067) [patch]
+
+- [x] [patch] Reproduce the second pending poll and check both peer addresses and payloads (#1067).
+- [ ] [patch] Confirm the integrated Apple host job on the reviewed revision.
+
 ### Core 0.15.3 [patch]
 
 - [x] [patch] Exercise no-default, no-std marker and Mnemosyne-only configurations (#1054).

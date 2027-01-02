@@ -15,6 +15,10 @@ separately in #1041.
 - [patch] Verify the four ownership cases on hosted macOS and Linux (#1055).
   Check the published archive after integration.
 
+## PAL socket readiness [patch]
+
+- [patch] Verify #1067 on hosted Apple and Linux jobs, including the original back-to-back sends.
+
 ## Core feature coverage [patch]
 
 - [patch] Verify the hosted no-default and Mnemosyne test jobs (#1054).
