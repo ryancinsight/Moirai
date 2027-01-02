@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use crate::sync::wait_queue::{WaitQueue, WaiterPoll};
+use crate::sync::wait_queue::{WaitQueue, WaiterPoll, lock_unpoison};
 
 const UNLOCKED: u8 = 0;
 const LOCKED: u8 = 1;
@@ -66,9 +66,7 @@ impl<T> Mutex<T> {
     }
 
     fn lock_waiters(&self) -> std::sync::MutexGuard<'_, WaitQueue<()>> {
-        self.waiters
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock_unpoison(&self.waiters)
     }
 
     fn release_locked(&self, waiters: &mut WaitQueue<()>) -> Option<Waker> {

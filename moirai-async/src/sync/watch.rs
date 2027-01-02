@@ -5,10 +5,11 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 
 use super::subscribers::{SubscriberRegistry, wake_drained};
+use super::wait_queue::lock_unpoison;
 
 /// Watch channel for state monitoring with change notifications
 pub struct Watch<T> {
@@ -31,7 +32,7 @@ struct WatchState<T> {
 /// served as live data: the unwinding path marks the channel closed before the
 /// poison propagates, so recovered state is always observed as closed.
 fn lock_state<T>(state: &Mutex<WatchState<T>>) -> MutexGuard<'_, WatchState<T>> {
-    state.lock().unwrap_or_else(PoisonError::into_inner)
+    lock_unpoison(state)
 }
 
 impl<T: Clone + Send + 'static> Watch<T> {

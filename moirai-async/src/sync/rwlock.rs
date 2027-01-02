@@ -12,7 +12,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
-use crate::sync::wait_queue::{WaitQueue, WaiterPoll};
+use crate::sync::wait_queue::{WaitQueue, WaiterPoll, lock_unpoison};
 
 /// Async-aware RwLock
 pub struct RwLock<T> {
@@ -86,10 +86,7 @@ impl<T> RwLock<T> {
 
     /// Try to acquire a read lock immediately
     pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T>> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.state);
         if !state.writer && state.write_waiters.is_empty() {
             state.readers += 1;
             Some(RwLockReadGuard { lock: self })
@@ -100,10 +97,7 @@ impl<T> RwLock<T> {
 
     /// Try to acquire a write lock immediately
     pub fn try_write(&self) -> Option<RwLockWriteGuard<'_, T>> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.state);
         if state.readers == 0 && !state.writer {
             state.writer = true;
             Some(RwLockWriteGuard { lock: self })
@@ -113,10 +107,7 @@ impl<T> RwLock<T> {
     }
 
     fn release_read(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.state);
         state.readers -= 1;
         if state.readers == 0 {
             let waker = state.grant_oldest_writer();
@@ -128,10 +119,7 @@ impl<T> RwLock<T> {
     }
 
     fn release_write(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.state);
         state.writer = false;
 
         // Prefer waking every pending reader (reader batch); only if there are
@@ -163,11 +151,7 @@ impl<'a, T> Future for RwLockReadFuture<'a, T> {
     type Output = RwLockReadGuard<'a, T>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self
-            .lock
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.lock.state);
 
         // 1. Check if we were already registered and have been granted the lock
         if let Some(id) = self.id {
@@ -201,12 +185,12 @@ impl<'a, T> Future for RwLockReadFuture<'a, T> {
 
 impl<'a, T> Drop for RwLockReadFuture<'a, T> {
     fn drop(&mut self) {
-        if let Some(id) = self.id
-            && let Ok(mut state) = self.lock.state.lock()
-            && state.read_waiters.deregister(id).is_some()
-        {
-            drop(state);
-            self.lock.release_read();
+        if let Some(id) = self.id {
+            let mut state = lock_unpoison(&self.lock.state);
+            if state.read_waiters.deregister(id).is_some() {
+                drop(state);
+                self.lock.release_read();
+            }
         }
     }
 }
@@ -221,11 +205,7 @@ impl<'a, T> Future for RwLockWriteFuture<'a, T> {
     type Output = RwLockWriteGuard<'a, T>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self
-            .lock
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.lock.state);
 
         // 1. Check if we were already registered and have been granted the lock
         if let Some(id) = self.id {
@@ -259,9 +239,8 @@ impl<'a, T> Future for RwLockWriteFuture<'a, T> {
 
 impl<'a, T> Drop for RwLockWriteFuture<'a, T> {
     fn drop(&mut self) {
-        if let Some(id) = self.id
-            && let Ok(mut state) = self.lock.state.lock()
-        {
+        if let Some(id) = self.id {
+            let mut state = lock_unpoison(&self.lock.state);
             if state.write_waiters.deregister(id).is_some() {
                 drop(state);
                 self.lock.release_write();
@@ -424,6 +403,126 @@ mod tests {
             Poll::Pending => panic!("R2 must be admitted once pending writers cancel"),
         };
         drop((r1, g2));
+        assert!(lock.try_write().is_some());
+    }
+
+    #[test]
+    fn dropped_granted_read_future_releases_lock_after_mutex_poison() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let lock = RwLock::new(10_u32);
+        let writer = lock.try_write().expect("initial write lock");
+
+        let mut reader = lock.read();
+        assert!(poll_future(&mut reader).is_pending());
+
+        let (writer_wakes, writer_waker) = crate::sync::wait_queue::counting_waker();
+        let mut next_writer = lock.write();
+        assert!(
+            Pin::new(&mut next_writer)
+                .poll(&mut Context::from_waker(&writer_waker))
+                .is_pending()
+        );
+
+        let panic_waker = crate::sync::wait_queue::panicking_clone_waker();
+        let mut poisoner = lock.read();
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let _ = Pin::new(&mut poisoner).poll(&mut Context::from_waker(&panic_waker));
+            }))
+            .is_err()
+        );
+        assert!(lock.state.is_poisoned());
+        drop(poisoner);
+
+        // Releasing the initial writer grants `reader`. Dropping `reader` must
+        // release the read count and wake `next_writer`.
+        drop(writer);
+        drop(reader);
+
+        assert_eq!(
+            writer_wakes.load(std::sync::atomic::Ordering::Acquire),
+            1,
+            "dropped granted read future on poisoned mutex must wake waiting writer"
+        );
+        let Poll::Ready(mut guard) =
+            Pin::new(&mut next_writer).poll(&mut Context::from_waker(&writer_waker))
+        else {
+            panic!("waiting writer must be granted after poisoned read future drop");
+        };
+        *guard = 99;
+        drop(guard);
+        assert_eq!(*lock.try_read().expect("read lock after writer"), 99);
+    }
+
+    #[test]
+    fn dropped_write_future_restores_lock_and_unblocks_readers_after_mutex_poison() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        // Case 1: dropping a granted write future on a poisoned mutex wakes queued readers.
+        let lock = RwLock::new(7_u32);
+        let r1 = lock.try_read().expect("initial read lock");
+
+        let mut writer = lock.write();
+        assert!(poll_future(&mut writer).is_pending());
+
+        let (r2_wakes, r2_waker) = crate::sync::wait_queue::counting_waker();
+        let mut r2 = lock.read();
+        assert!(
+            Pin::new(&mut r2)
+                .poll(&mut Context::from_waker(&r2_waker))
+                .is_pending()
+        );
+
+        let panic_waker = crate::sync::wait_queue::panicking_clone_waker();
+        let mut poisoner = lock.write();
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let _ = Pin::new(&mut poisoner).poll(&mut Context::from_waker(&panic_waker));
+            }))
+            .is_err()
+        );
+        assert!(lock.state.is_poisoned());
+        drop(poisoner);
+
+        drop(r1); // grants `writer`
+        drop(writer); // must release write lock and grant `r2`
+
+        assert_eq!(
+            r2_wakes.load(std::sync::atomic::Ordering::Acquire),
+            1,
+            "dropped granted write future on poisoned mutex must wake queued readers"
+        );
+        let Poll::Ready(g2) = Pin::new(&mut r2).poll(&mut Context::from_waker(&r2_waker)) else {
+            panic!("queued reader must be granted after poisoned write future drop");
+        };
+        assert_eq!(*g2, 7);
+        drop(g2);
+        assert!(lock.try_write().is_some());
+
+        // Case 2: cancelling the last pending writer on a poisoned mutex unblocks queued readers.
+        let r3 = lock.try_read().expect("read lock");
+        let mut pending_writer = lock.write();
+        assert!(poll_future(&mut pending_writer).is_pending());
+
+        let (r4_wakes, r4_waker) = crate::sync::wait_queue::counting_waker();
+        let mut r4 = lock.read();
+        assert!(
+            Pin::new(&mut r4)
+                .poll(&mut Context::from_waker(&r4_waker))
+                .is_pending()
+        );
+
+        drop(pending_writer);
+        assert_eq!(
+            r4_wakes.load(std::sync::atomic::Ordering::Acquire),
+            1,
+            "cancelling last pending writer on poisoned mutex must unblock queued readers"
+        );
+        let Poll::Ready(g4) = Pin::new(&mut r4).poll(&mut Context::from_waker(&r4_waker)) else {
+            panic!("queued reader must be admitted after poisoned pending writer drop");
+        };
+        drop((r3, g4));
         assert!(lock.try_write().is_some());
     }
 }
