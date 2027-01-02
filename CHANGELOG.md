@@ -5,24 +5,41 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.16.0] - Unreleased (Deprecations)
+## [0.16.0] - 2027-01-02 (Deprecations)
 
 The first breaking theme after the 0.15 provider release (see
 `docs/roadmap-1.0.md`). Each crate it changes takes its own next minor.
 
+### Released
+
+- 0.16.0: `moirai-core`, `moirai-pal`, `moirai-scheduler`,
+  `moirai-executor`, `moirai-transport`, `moirai-async`, `moirai-iter`,
+  `moirai-parallel`, `moirai-tls`, `moirai-http` and `moirai-runtime`.
+- `moirai-sync` 0.15.0 and `moirai-quic` 0.14.0, on the same Core 0.16
+  provider line.
+- Compatible patches `moirai-utils` 0.14.1 and `moirai-gpu` 0.14.1, which the
+  0.16.0 crates require. Their notes are in each crate's own CHANGELOG.md, as
+  are the Sync 0.15.0 notes.
+- `moirai-core` 0.16.0 and `moirai-scheduler` 0.16.0 also carry the
+  unpublished 0.15.2 to 0.15.4 patch notes below.
+- Unchanged and not republished: `moirai-async-macros` 0.13.0,
+  `moirai-crypto` 0.13.0, `moirai-stream` 0.12.0 and `moirai-metrics` 0.14.1.
+
 ### Changed
 
 - #1089 raises the minimum to Mnemosyne Memory 0.17.1 and Memory Core
-  0.9.2. Both locks select Arena 0.14.2. GPU targets 0.14.1 for its
-  Memory Core requirement. Automatic publication remains disarmed.
+  0.9.2. Both locks select Memory 0.17.2, Memory Core 0.9.3 and Arena
+  0.14.3. GPU 0.14.1 carries the Memory Core requirement.
 
 ### Migration from 0.15
 
 - Update direct dependencies on Core, PAL, Scheduler, Executor, Async,
   Parallel, Iter, Transport, TLS, HTTP and Runtime to 0.16.0, Sync to
-  0.15.0 and QUIC to 0.14.0. Older consumers can resolve a second Core
-  0.15 whose types do not interchange with Core 0.16. Check the full
-  feature and platform graph with `cargo tree --target all --all-features -d`.
+  0.15.0 and QUIC to 0.14.0. Utils 0.14.1 and GPU 0.14.1 are compatible
+  patches that Cargo selects on their existing 0.14 lines. Older consumers
+  can resolve a second Core 0.15 whose types do not interchange with Core
+  0.16. Check the full feature and platform graph with
+  `cargo tree --target all --all-features -d`.
 - `moirai_core::memory::MapOutput` and `MapOutputChunks` are gone from
   `moirai-core`; they were hidden and deprecated since 0.14.0. Collect ordered
   parallel output with `HybridExecutor::map_collect_chunks_or_inline`, which
@@ -136,20 +153,20 @@ removal.
   change. Build with maturin 1.17.3, and add CPython 3.14 to the release
   wheels and the package classifiers.
 
-## moirai-tls — Unreleased
+## moirai-tls 0.16.0 — 2027-01-02
 
 - [patch] The crate docs and README now say the raw `rustls` re-exports move
   behind the `rustls-compat` feature in 0.21.0, as the roadmap has it, not
   0.15.0.
 
-## moirai-core 0.15.4 — Unreleased
+## moirai-core 0.15.4 — not published; ships in moirai-core 0.16.0
 
 ### Fixed
 
 - [patch] Exercise shared-memory access checks on Darwin using explicit
   creation modes and a real queue in an isolated test process (#1055).
 
-## moirai-core 0.15.3 — Unreleased
+## moirai-core 0.15.3 — not published; ships in moirai-core 0.16.0
 
 ### Fixed
 
@@ -170,7 +187,7 @@ removal.
 - [patch] Isolate package verification by pull request while preserving
   publication concurrency and the empty automatic cohort (#1062).
 
-## moirai-scheduler 0.15.2 — Unreleased
+## moirai-scheduler 0.15.2 — not published; ships in moirai-scheduler 0.16.0
 
 ### Fixed
 
@@ -178,7 +195,7 @@ removal.
   slots. Default builds now report both regions through Mnemosyne hooks.
   Verify growth across signed index wrap (#1041, #1042).
 
-## moirai-core 0.15.2 — Unreleased
+## moirai-core 0.15.2 — not published; ships in moirai-core 0.16.0
 
 ### Changed
 

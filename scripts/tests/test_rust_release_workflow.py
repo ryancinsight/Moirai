@@ -1,4 +1,4 @@
-"""Executable contract for Moirai's unarmed Rust release workflow."""
+"""Executable contract for Moirai's scoped Rust release workflow."""
 
 from __future__ import annotations
 
@@ -18,6 +18,9 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "rust-release.yml"
 ATLAS = "https://github.com/ryancinsight/atlas.git"
 COMMAND_TIMEOUT_SECONDS = 60
+# The armed release scope, '{}' at rest; test_rust_release_cohort.py checks it.
+COHORT = json.loads(Path(__file__).with_name("rust_release_cohort.json").read_text(encoding="utf-8"))
+SELECTOR = "cohort-json: '" + json.dumps(COHORT, separators=(",", ":")) + "'"
 
 
 def yaml_block(text: str, heading: str, indent: int) -> str:
@@ -74,7 +77,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             "  cancel-in-progress: false",
         ])
 
-    def assert_empty_cohort(self, text: str) -> None:
+    def assert_cohort(self, text: str) -> None:
         # This source contract accepts only the canonical release workflow
         # mapping shape, not a subset of YAML key spellings. Otherwise quoted
         # escapes, explicit pairs or a second `with` mapping can override an
@@ -125,7 +128,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             "    with:",
             body[7],
             "      semver-baseline-source: locked-registry",
-            "      cohort-json: '{}'",
+            "      " + SELECTOR,
         ])
         self.assertEqual(lines[lines.index("  publish-pending:"):], body)
 
@@ -134,15 +137,15 @@ class RustReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("startsWith(github.event.release.tag_name, 'crate-')", manual)
         self.assertNotIn("cohort-json", manual)
 
-    def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
+    def test_pending_publisher_receives_only_the_reviewed_cohort(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
-        self.assert_empty_cohort(text)
+        self.assert_cohort(text)
         pending = yaml_block(text, "publish-pending:", 2)
         uses = next(line.strip() for line in pending.splitlines()
                     if line.strip().startswith("uses: "))
         for damaged in (
-            text.replace("cohort-json: '{}'", "cohort-json: '" + json.dumps({"moirai-runtime": "0.0.0"}) + "'"),
-            text.replace("cohort-json: '{}'", "cohort-json: '" + json.dumps({"moirai-quic": "0.0.0"}) + "'"),
+            text.replace(SELECTOR, "cohort-json: '" + json.dumps({"moirai-runtime": "0.0.0"}) + "'"),
+            text.replace(SELECTOR, "cohort-json: '" + json.dumps({"moirai-quic": "0.0.0"}) + "'"),
             re.sub(r"(?m)^ +cohort-json: .*\n", "", text),
             text + "\n      cohort-json: '{}'\n",
             text + "\n      cohort-json: '" + json.dumps({"moirai-runtime": "0.0.0"}) + "'\n",
@@ -173,7 +176,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             text.replace("jobs:\n", "jobs:\n\u00a0x:\n", 1),
         ):
             with self.subTest(damaged=damaged[-120:]), self.assertRaises(AssertionError):
-                self.assert_empty_cohort(damaged)
+                self.assert_cohort(damaged)
 
     def assert_transport_qualification(self, release: str, native: str) -> None:
         paths = yaml_block(release, "pull_request:", 2)
@@ -371,25 +374,22 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             )
             self.assertEqual(scope_control.returncode, 0, scope_control.stderr)
 
-            # Metrics 0.14.1's breaking notes must not classify Sync 0.14.1.
-            # Keep the global history and require the nearest package changelog
-            # to preserve both compatible acceptance and real-breaking refusal.
+            # Metrics 0.14.1's breaking notes must not classify the compatible Sync, Utils
+            # or GPU 0.14.1: each nearest package changelog keeps acceptance and refusal.
             control = run(
                 [
                     sys.executable, "-c",
-                    "import pathlib, runpy, sys, tempfile; "
-                    "root = pathlib.Path(sys.argv[2]); "
-                    "guard = runpy.run_path(sys.argv[1])['breaking_in_compatible_bump']; "
-                    "name = 'moirai-sync'; version = '0.14.1'; "
-                    "package = {'name': name, 'version': version, "
-                    "'manifest_path': str(root / name / 'Cargo.toml')}; "
-                    "assert guard(package, '0.14.0', str(root)) is None; "
-                    "scratch = tempfile.TemporaryDirectory(); red = pathlib.Path(scratch.name); "
-                    "(red / name).mkdir(); "
-                    "(red / 'CHANGELOG.md').write_bytes((root / 'CHANGELOG.md').read_bytes()); "
-                    "package['manifest_path'] = str(red / name / 'Cargo.toml'); "
-                    "(red / name / 'CHANGELOG.md').write_text('## 0.14.1\\n### Breaking\\n'); "
-                    "assert guard(package, '0.14.0', str(red)) is not None; scratch.cleanup()",
+                    "import pathlib, runpy, sys, tempfile\n"
+                    "root = pathlib.Path(sys.argv[2])\n"
+                    "guard = runpy.run_path(sys.argv[1])['breaking_in_compatible_bump']\n"
+                    "for name in ('moirai-sync', 'moirai-utils', 'moirai-gpu'):\n"
+                    "    package = {'name': name, 'version': '0.14.1', 'manifest_path': str(root / name / 'Cargo.toml')}\n"
+                    "    assert guard(package, '0.14.0', str(root)) is None, name\n"
+                    "    scratch = tempfile.TemporaryDirectory(); red = pathlib.Path(scratch.name)\n"
+                    "    (red / name).mkdir(); package['manifest_path'] = str(red / name / 'Cargo.toml')\n"
+                    "    (red / 'CHANGELOG.md').write_bytes((root / 'CHANGELOG.md').read_bytes())\n"
+                    "    (red / name / 'CHANGELOG.md').write_text('## 0.14.1\\n### Breaking\\n')\n"
+                    "    assert guard(package, '0.14.0', str(red)) is not None, name; scratch.cleanup()",
                     str(helper), str(ROOT),
                 ],
                 cwd=workspace,
