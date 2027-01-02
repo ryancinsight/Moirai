@@ -137,6 +137,22 @@ now have typed writers (`record_received`/`record_sent`) and readers
 crate-private raw helpers, so deprecating the fields is left for the 0.17.0
 removal.
 
+## moirai-transport — Unreleased
+
+- [patch] Let a remote task server own its listener from construction
+  (#1127). `RemoteTaskServer::bind(addr)` binds at once and returns a
+  `BoundRemoteTaskServer`, whose `serve_one` accepts on that listener, so a
+  client started right after the server thread is spawned no longer races
+  the bind and fails with `Closed`. Port `0` is supported; `address()` and
+  `port()` report the port actually bound. `serve_bounded` runs the
+  `BoundedRemoteTaskServer` queue and workers on the same bound listener. The
+  wire format is unchanged, and `RemoteTaskServer::new`/`serve_one` and
+  `BoundedRemoteTaskServer::serve` keep their bind-on-call behaviour, now
+  documented with a pointer to `bind`. The crate's tests and the
+  `process_server_routed_execution` benchmark's server routes bind first and
+  take the port from the bound server instead of probing a port and
+  dropping the probe; reply endpoints use port `0`.
+
 ## moirai-crypto — Unreleased
 
 Held back from the 0.16.0 cohort until the Moirai-owned X25519 ladder is

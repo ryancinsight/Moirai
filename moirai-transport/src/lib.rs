@@ -46,7 +46,10 @@ pub use moirai_core::channel::{
 };
 #[cfg(feature = "network")]
 pub use network::TcpTransport;
-pub(crate) use network::{NETWORK_IO_TIMEOUT, read_network_frame_from_stream};
+pub(crate) use network::{
+    NETWORK_IO_TIMEOUT, bind_network_listener, read_network_frame_from_listener,
+    read_network_frame_from_stream,
+};
 pub use network::{NetworkListener, NetworkTransport};
 pub use router::{MessageRouter, RemoteAddress};
 // The canonical typed cross-boundary channel: rkyv-style archive serialization

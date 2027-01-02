@@ -128,7 +128,9 @@ fn process_server_routed_execution_benchmark_uses_real_routes() {
         "RemoteCapabilityToken::<SumU64Capability>::new()",
         "execute_routed_server_task::<AsyncTask, ServerRoutePolicy, _, _>",
         "execute_routed_process_task::<AsyncTask, HybridRoutePolicy, _, _>",
-        "RemoteTaskServer::new(server_address.clone())",
+        "RemoteTaskServer::bind(loopback_remote_address(service, 0))",
+        "let server = bind_loopback_server(",
+        "address_book_for(server.address())",
         "std::thread::spawn(move || server.serve_one().unwrap())",
         "ProcessSpec::new(std::env::current_exe().unwrap())",
         ".env(CHILD_MODE, \"1\")",
@@ -156,6 +158,8 @@ fn process_server_routed_execution_benchmark_uses_real_routes() {
         "todo!",
         "unimplemented!",
         "Default::default()",
+        // #1127: a lazily binding server races the client's connect.
+        "RemoteTaskServer::new(",
     ] {
         assert!(
             !source.contains(prohibited),

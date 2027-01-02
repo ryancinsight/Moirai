@@ -17,7 +17,10 @@ use moirai_executor::schedule::{
 };
 use moirai_transport::{
     process::{ProcessDropPolicy, ProcessOutcome, ProcessSpec, ProcessWaitPolicy},
-    remote_task::{RemoteTaskId, RemoteTaskOperation, RemoteTaskOutput, RemoteTaskServer},
+    remote_task::{
+        BoundRemoteTaskServer, RemoteTaskId, RemoteTaskOperation, RemoteTaskOutput,
+        RemoteTaskServer,
+    },
     route::{
         ProcessEndpoint, RouteAddressBook, RouteNamespace, RouteService, RoutedProcessTaskClient,
         RoutedRemoteTaskClient, ServerEndpoint,
@@ -40,15 +43,36 @@ fn topology(servers: usize) -> RouteTopology {
     )
 }
 
-fn loopback_remote_address(service: &'static str) -> RemoteAddress {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+fn loopback_remote_address(service: &'static str, port: u16) -> RemoteAddress {
     RemoteAddress {
         host: "127.0.0.1".to_string(),
         port,
         service: service.to_string(),
     }
+}
+
+/// Bind the in-process task server before any client exists (#1127). Port 0
+/// asks the operating system for a port, read back from the bound server, so
+/// no probed port can be lost to another process and no client can connect
+/// before the listener exists.
+fn bind_loopback_server(service: &'static str) -> BoundRemoteTaskServer {
+    RemoteTaskServer::bind(loopback_remote_address(service, 0)).unwrap()
+}
+
+/// Reply endpoints use port 0: the client binds its reply listener before it
+/// sends and publishes the bound port in the task envelope.
+fn loopback_reply_address(service: &'static str) -> RemoteAddress {
+    loopback_remote_address(service, 0)
+}
+
+/// Port for a child process's task server. The child binds its own listener
+/// (with `RemoteTaskServer::bind`), so the parent can only name a port: it
+/// probes a free one and releases it for the child.
+fn child_server_address(service: &'static str) -> RemoteAddress {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    loopback_remote_address(service, port)
 }
 
 fn address_book_for(server_address: &RemoteAddress) -> RouteAddressBook {
@@ -90,17 +114,16 @@ fn process_route_sequence(
 }
 
 fn run_server_route_once(iteration: u64) {
-    let server_address = loopback_remote_address("moirai-routed-server-bench");
-    let reply_address = loopback_remote_address("moirai-routed-server-reply");
+    let server = bind_loopback_server("moirai-routed-server-bench");
+    let reply_address = loopback_reply_address("moirai-routed-server-reply");
     let router = HybridRouter::<ServerRoutePolicy>::new(topology(1));
     let sequence = server_route_sequence(&router);
     let task_id = RemoteTaskId::new(10_000 + iteration);
-    let server = RemoteTaskServer::new(server_address.clone());
-    let server_thread = std::thread::spawn(move || server.serve_one().unwrap());
     let client = RoutedRemoteTaskClient::<ServerRoutePolicy>::new(
-        address_book_for(&server_address),
+        address_book_for(server.address()),
         reply_address,
     );
+    let server_thread = std::thread::spawn(move || server.serve_one().unwrap());
 
     let (route, result) = client
         .execute_selected::<AsyncTask>(
@@ -121,8 +144,8 @@ fn run_server_route_once(iteration: u64) {
 }
 
 fn run_process_route_once(iteration: u64) {
-    let server_address = loopback_remote_address("moirai-routed-process-bench");
-    let reply_address = loopback_remote_address("moirai-routed-process-reply");
+    let server_address = child_server_address("moirai-routed-process-bench");
+    let reply_address = loopback_reply_address("moirai-routed-process-reply");
     let router = HybridRouter::<HybridRoutePolicy>::new(topology(0));
     let (sequence, process) = process_route_sequence(&router);
     let task_id = RemoteTaskId::new(20_000 + iteration);
@@ -159,14 +182,13 @@ fn run_process_route_once(iteration: u64) {
 }
 
 fn run_public_server_route_once(runtime: &Moirai, iteration: u64) {
-    let server_address = loopback_remote_address("moirai-public-routed-server-bench");
-    let reply_address = loopback_remote_address("moirai-public-routed-server-reply");
+    let server = bind_loopback_server("moirai-public-routed-server-bench");
+    let reply_address = loopback_reply_address("moirai-public-routed-server-reply");
     let router = HybridRouter::<ServerRoutePolicy>::new(topology(1));
     let sequence = server_route_sequence(&router);
     let task_id = RemoteTaskId::new(30_000 + iteration);
-    let server = RemoteTaskServer::new(server_address.clone());
+    let target = RoutedServerTarget::new(address_book_for(server.address()), reply_address);
     let server_thread = std::thread::spawn(move || server.serve_one().unwrap());
-    let target = RoutedServerTarget::new(address_book_for(&server_address), reply_address);
     let task = FixedRemoteTask::new(
         task_id,
         RemoteCapabilityToken::<SumU64Capability>::new(),
@@ -192,8 +214,8 @@ fn run_public_server_route_once(runtime: &Moirai, iteration: u64) {
 }
 
 fn run_public_process_route_once(runtime: &Moirai, iteration: u64) {
-    let server_address = loopback_remote_address("moirai-public-routed-process-bench");
-    let reply_address = loopback_remote_address("moirai-public-routed-process-reply");
+    let server_address = child_server_address("moirai-public-routed-process-bench");
+    let reply_address = loopback_reply_address("moirai-public-routed-process-reply");
     let router = HybridRouter::<HybridRoutePolicy>::new(topology(0));
     let (sequence, process) = process_route_sequence(&router);
     let task_id = RemoteTaskId::new(40_000 + iteration);
@@ -302,11 +324,9 @@ fn run_child_server() -> bool {
         .expect("child task id must be provided")
         .parse::<u64>()
         .expect("child task id must be a u64");
-    let server = RemoteTaskServer::new(RemoteAddress {
-        host: "127.0.0.1".to_string(),
-        port,
-        service: "moirai-routed-process-bench".to_string(),
-    });
+    let server =
+        RemoteTaskServer::bind(loopback_remote_address("moirai-routed-process-bench", port))
+            .unwrap();
 
     assert_eq!(
         server.serve_one().unwrap(),

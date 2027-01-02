@@ -43,7 +43,7 @@ impl NetworkListener {
     /// fails, or [`TransportError::Full`] when the peer declares an oversized
     /// frame.
     pub fn recv(self) -> TransportResult<Vec<u8>> {
-        read_network_frame_from_listener(self.listener)
+        read_network_frame_from_listener(&self.listener)
     }
 }
 
@@ -135,7 +135,11 @@ pub(crate) fn bind_network_listener(address: &RemoteAddress) -> TransportResult<
     TcpListener::bind(socket_address(address)).map_err(|_| TransportError::Closed)
 }
 
-pub(crate) fn read_network_frame_from_listener(listener: TcpListener) -> TransportResult<Vec<u8>> {
+/// Accept one connection on `listener` and read one frame from it.
+///
+/// Borrows the listener so a caller that owns a persistent listener (such as
+/// `BoundRemoteTaskServer`) can accept repeatedly on the same socket.
+pub(crate) fn read_network_frame_from_listener(listener: &TcpListener) -> TransportResult<Vec<u8>> {
     let (mut stream, _) = listener.accept().map_err(|_| TransportError::Closed)?;
     // Bound the frame read: a peer that connects then stalls must not hang the
     // thread forever in `read_exact`.

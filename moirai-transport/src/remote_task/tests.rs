@@ -4,10 +4,11 @@ use super::{
     BoundedRemoteTaskServer, RemoteTaskClient, RemoteTaskEnvelope, RemoteTaskId,
     RemoteTaskOperation, RemoteTaskOperationView, RemoteTaskOutput, RemoteTaskOutputView,
     RemoteTaskQueueCapacity, RemoteTaskRequestLimit, RemoteTaskResult, RemoteTaskServer,
-    RemoteTaskWorkerCount,
+    RemoteTaskServerStats, RemoteTaskWorkerCount,
 };
-use crate::RemoteAddress;
-use crate::safe_channel::{ArchiveSerialize, ArchiveView};
+use crate::payload::{ServerPayloadRegion, TransportPayload, archive_transport_payload};
+use crate::safe_channel::{ArchiveSerialize, ArchiveView, ArchivedMessage};
+use crate::{Address, NetworkTransport, RemoteAddress, Transport};
 
 #[test]
 fn occupied_reply_endpoint_rejects_before_dispatching_remote_work() {
@@ -48,7 +49,7 @@ fn remote_task_envelope_view_borrows_echo_payload() {
     let payload = b"borrowed remote payload".to_vec();
     let envelope = RemoteTaskEnvelope {
         task_id: RemoteTaskId::new(7),
-        reply_to: loopback_remote_address(),
+        reply_to: loopback(9),
         operation: RemoteTaskOperation::EchoBytes(payload.clone()),
     };
     let bytes = envelope.archive_bytes().unwrap();
@@ -65,7 +66,7 @@ fn remote_task_envelope_view_sums_without_materialized_vector() {
     let values = vec![1u64, 2, u64::MAX, 9];
     let envelope = RemoteTaskEnvelope {
         task_id: RemoteTaskId::new(8),
-        reply_to: loopback_remote_address(),
+        reply_to: loopback(9),
         operation: RemoteTaskOperation::SumU64(values),
     };
     let bytes = envelope.archive_bytes().unwrap();
@@ -98,11 +99,9 @@ fn remote_task_result_view_borrows_bytes() {
 
 #[test]
 fn remote_task_client_server_executes_sum_roundtrip() {
-    let server_address = loopback_remote_address();
-    let reply_address = loopback_remote_address();
-    let server = RemoteTaskServer::new(server_address.clone());
+    let server = RemoteTaskServer::bind(loopback(0)).unwrap();
+    let client = RemoteTaskClient::new(server.address().clone(), loopback(0));
     let server_thread = std::thread::spawn(move || server.serve_one().unwrap());
-    let client = RemoteTaskClient::new(server_address, reply_address);
     let task_id = RemoteTaskId::new(10);
 
     let result = client
@@ -115,15 +114,9 @@ fn remote_task_client_server_executes_sum_roundtrip() {
 
 #[test]
 fn remote_task_client_server_executes_echo_roundtrip() {
-    let server_address = loopback_remote_address();
-    let reply_address = RemoteAddress {
-        host: "127.0.0.1".to_string(),
-        port: 0,
-        service: "moirai-remote-task".to_string(),
-    };
-    let server = RemoteTaskServer::new(server_address.clone());
+    let server = RemoteTaskServer::bind(loopback(0)).unwrap();
+    let client = RemoteTaskClient::new(server.address().clone(), loopback(0));
     let server_thread = std::thread::spawn(move || server.serve_one().unwrap());
-    let client = RemoteTaskClient::new(server_address, reply_address);
     let task_id = RemoteTaskId::new(11);
 
     let result = client
@@ -140,26 +133,111 @@ fn remote_task_client_server_executes_echo_roundtrip() {
     );
 }
 
+/// Regression for #1127: a request sent before `serve_one` is even called
+/// must be served. The lazily binding `RemoteTaskServer::new` creates its
+/// listener inside `serve_one`, so this send would exhaust its connection
+/// attempts and fail with `Closed`. Everything runs on one thread, with no
+/// sleeps, so the order is deterministic.
+#[test]
+fn bound_remote_task_server_accepts_request_sent_before_serving() {
+    let server = RemoteTaskServer::bind(loopback(0)).unwrap();
+    assert_ne!(server.port(), 0, "port 0 must read back as the bound port");
+    assert_eq!(server.address().port, server.port());
+    assert_eq!(server.address().host, "127.0.0.1");
+    assert_eq!(server.address().service, "moirai-remote-task");
+
+    let reply = NetworkTransport {}.listen(&loopback(0)).unwrap();
+    let reply_to = loopback(reply.local_port().unwrap());
+    let task_id = RemoteTaskId::new(14);
+    let envelope = RemoteTaskEnvelope {
+        task_id,
+        reply_to,
+        operation: RemoteTaskOperation::SumU64(vec![1, 2, 3, 4]),
+    };
+    let request = archive_transport_payload::<ServerPayloadRegion, _>(&envelope).unwrap();
+
+    NetworkTransport {}
+        .send(
+            &Address::Remote(server.address().clone()),
+            request.into_bytes(),
+        )
+        .unwrap();
+    assert_eq!(server.serve_one().unwrap(), task_id);
+
+    let bytes = reply.recv().unwrap();
+    let payload = TransportPayload::<ServerPayloadRegion>::from_bytes(bytes);
+    let message = ArchivedMessage::<RemoteTaskResult>::from_bytes(payload.into_bytes());
+    let result = message.get().unwrap().into_owned();
+    assert_eq!(result.task_id, task_id);
+    assert_eq!(result.output, RemoteTaskOutput::U64(10));
+}
+
+/// Regression for #1127: the client starts immediately after the serving
+/// thread is spawned, with no readiness handshake or sleep, and the bound
+/// listener serves repeated requests on the same port.
+#[test]
+fn bound_remote_task_server_serves_clients_started_immediately_after_spawn() {
+    const REQUESTS: u64 = 8;
+    let server = RemoteTaskServer::bind(loopback(0)).unwrap();
+    let address = server.address().clone();
+    let server_thread = std::thread::spawn(move || {
+        (0..REQUESTS)
+            .map(|_| server.serve_one().unwrap())
+            .collect::<Vec<_>>()
+    });
+
+    for request in 0..REQUESTS {
+        let result = RemoteTaskClient::new(address.clone(), loopback(0))
+            .execute(
+                RemoteTaskId::new(100 + request),
+                RemoteTaskOperation::SumU64(vec![request, 1]),
+            )
+            .unwrap();
+        assert_eq!(result.task_id, RemoteTaskId::new(100 + request));
+        assert_eq!(result.output, RemoteTaskOutput::U64(request + 1));
+    }
+
+    let served = server_thread.join().unwrap();
+    assert_eq!(
+        served,
+        (0..REQUESTS)
+            .map(|request| RemoteTaskId::new(100 + request))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn bound_remote_task_server_rejects_occupied_address() {
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port();
+
+    assert!(matches!(
+        RemoteTaskServer::bind(loopback(port)),
+        Err(crate::TransportError::Closed)
+    ));
+}
+
 #[test]
 fn bounded_remote_task_server_executes_multiple_requests_with_bounded_queue() {
-    let server_address = loopback_remote_address();
-    let first_reply = loopback_remote_address();
-    let second_reply = loopback_remote_address();
-    let server = BoundedRemoteTaskServer::new(
-        server_address.clone(),
-        RemoteTaskQueueCapacity::new(1),
-        RemoteTaskWorkerCount::new(1),
-    );
-    let server_thread =
-        std::thread::spawn(move || server.serve(RemoteTaskRequestLimit::new(2)).unwrap());
+    let server = RemoteTaskServer::bind(loopback(0)).unwrap();
+    let server_address = server.address().clone();
+    let server_thread = std::thread::spawn(move || {
+        server
+            .serve_bounded(
+                RemoteTaskQueueCapacity::new(1),
+                RemoteTaskWorkerCount::new(1),
+                RemoteTaskRequestLimit::new(2),
+            )
+            .unwrap()
+    });
 
-    let first = RemoteTaskClient::new(server_address.clone(), first_reply)
+    let first = RemoteTaskClient::new(server_address.clone(), loopback(0))
         .execute(
             RemoteTaskId::new(12),
             RemoteTaskOperation::SumU64(vec![34, 55]),
         )
         .unwrap();
-    let second = RemoteTaskClient::new(server_address, second_reply)
+    let second = RemoteTaskClient::new(server_address, loopback(0))
         .execute(
             RemoteTaskId::new(13),
             RemoteTaskOperation::EchoBytes(b"bounded server".to_vec()),
@@ -177,6 +255,60 @@ fn bounded_remote_task_server_executes_multiple_requests_with_bounded_queue() {
 }
 
 #[test]
+fn bounded_remote_task_server_serves_requests_queued_before_serving() {
+    let server = RemoteTaskServer::bind(loopback(0)).unwrap();
+    let server_address = server.address().clone();
+    // Clients start before the bounded loop runs; their connections wait in
+    // the bound listener's backlog.
+    let clients = (0..3u64)
+        .map(|request| {
+            let server_address = server_address.clone();
+            std::thread::spawn(move || {
+                RemoteTaskClient::new(server_address, loopback(0))
+                    .execute(
+                        RemoteTaskId::new(200 + request),
+                        RemoteTaskOperation::SumU64(vec![request, request]),
+                    )
+                    .unwrap()
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let stats = server
+        .serve_bounded(
+            RemoteTaskQueueCapacity::new(2),
+            RemoteTaskWorkerCount::new(2),
+            RemoteTaskRequestLimit::new(3),
+        )
+        .unwrap();
+
+    for (request, client) in (0..3u64).zip(clients) {
+        let result = client.join().unwrap();
+        assert_eq!(result.task_id, RemoteTaskId::new(200 + request));
+        assert_eq!(result.output, RemoteTaskOutput::U64(request * 2));
+    }
+    assert_eq!(stats, RemoteTaskServerStats::new(3, 3));
+}
+
+#[test]
+fn bounded_remote_task_server_type_still_serves_through_its_own_bind() {
+    // `BoundedRemoteTaskServer::serve` keeps its bind-on-call behaviour; an
+    // unbindable address still surfaces as `Closed` before any worker runs.
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port();
+    let server = BoundedRemoteTaskServer::new(
+        loopback(port),
+        RemoteTaskQueueCapacity::new(1),
+        RemoteTaskWorkerCount::new(1),
+    );
+
+    assert!(matches!(
+        server.serve(RemoteTaskRequestLimit::new(1)),
+        Err(crate::TransportError::Closed)
+    ));
+}
+
+#[test]
 fn remote_task_archives_reject_malformed_bytes() {
     assert!(RemoteTaskEnvelope::view_archive(&[1, 2, 3]).is_err());
     assert!(RemoteTaskResult::view_archive(&[1, 2, 3]).is_err());
@@ -190,10 +322,7 @@ fn remote_task_archives_reject_malformed_bytes() {
     assert!(RemoteTaskResult::view_archive(&bytes).is_err());
 }
 
-fn loopback_remote_address() -> RemoteAddress {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+fn loopback(port: u16) -> RemoteAddress {
     RemoteAddress {
         host: "127.0.0.1".to_string(),
         port,

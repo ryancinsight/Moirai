@@ -209,7 +209,7 @@ fn remote_transport_uses_real_length_prefixed_tcp_bytes() {
     for required in [
         "mod network;",
         "pub use network::{NetworkListener, NetworkTransport};",
-        "pub(crate) use network::{NETWORK_IO_TIMEOUT, read_network_frame_from_stream};",
+        "pub(crate) use network::{\n    NETWORK_IO_TIMEOUT, bind_network_listener, read_network_frame_from_listener,\n    read_network_frame_from_stream,\n};",
     ] {
         assert!(
             lib.contains(required),
@@ -224,7 +224,7 @@ fn remote_transport_uses_real_length_prefixed_tcp_bytes() {
         "fn write_network_frame(address: &RemoteAddress, data: &[u8]) -> TransportResult<()>",
         "pub struct NetworkListener",
         "pub fn listen(&self, address: &RemoteAddress) -> TransportResult<NetworkListener>",
-        "pub(crate) fn read_network_frame_from_listener(listener: TcpListener) -> TransportResult<Vec<u8>>",
+        "pub(crate) fn read_network_frame_from_listener(listener: &TcpListener) -> TransportResult<Vec<u8>>",
         "pub(crate) fn read_network_frame_from_stream(stream: &mut impl Read) -> TransportResult<Vec<u8>>",
         "fn connect_network_stream(address: &RemoteAddress) -> TransportResult<TcpStream>",
         "const NETWORK_CONNECT_ATTEMPTS: usize = 64;",
@@ -322,7 +322,13 @@ fn remote_task_envelopes_execute_value_checked_builtin_operations() {
         "archive_transport_payload::<ServerPayloadRegion, _>(&result)",
         "pub fn serve_one(&self) -> TransportResult<RemoteTaskId>",
         "pub fn serve(&self, limit: RemoteTaskRequestLimit) -> TransportResult<RemoteTaskServerStats>",
-        "mpsc::sync_channel(self.queue_capacity.get())",
+        "mpsc::sync_channel(queue_capacity.get())",
+        "pub struct BoundRemoteTaskServer",
+        "pub fn bind(bind: RemoteAddress) -> TransportResult<BoundRemoteTaskServer>",
+        "read_network_frame_from_listener(&self.listener)",
+        "serve_bounded_on(&self.listener, queue_capacity, worker_count, limit)",
+        "bound_remote_task_server_accepts_request_sent_before_serving",
+        "bound_remote_task_server_serves_clients_started_immediately_after_spawn",
         "TcpListener::bind(remote_socket(&self.bind))",
         "read_network_frame_from_stream(&mut stream)",
         "remote_task_worker(receiver)",
