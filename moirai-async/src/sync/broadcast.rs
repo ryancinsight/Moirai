@@ -27,6 +27,57 @@ struct BroadcastState<T> {
     capacity: usize,
 }
 
+/// Evicted values buffered while the state mutex is held so their destructors
+/// always run after unlock (including on unwind). Stays empty when
+/// `!needs_drop::<T>()`, so LLVM folds buffering away for POD payloads.
+struct EvictedMessages<T> {
+    first: Option<T>,
+    extra: Vec<T>,
+}
+
+impl<T> EvictedMessages<T> {
+    fn new() -> Self {
+        Self {
+            first: None,
+            extra: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, value: T) {
+        if std::mem::needs_drop::<T>() {
+            if self.first.is_none() {
+                self.first = Some(value);
+            } else {
+                self.extra.push(value);
+            }
+        }
+    }
+}
+
+impl<T> BroadcastState<T> {
+    /// Pop every leading message already consumed by all live subscribers
+    /// (plus any surplus beyond `capacity` when `enforce_capacity` is true),
+    /// returning evicted values to drop outside the mutex.
+    fn reclaim_messages(
+        &mut self,
+        min_position: u64,
+        enforce_capacity: bool,
+    ) -> EvictedMessages<T> {
+        let mut evicted = EvictedMessages::new();
+        while (enforce_capacity && self.messages.len() > self.capacity)
+            || self
+                .messages
+                .front()
+                .is_some_and(|(seq, _)| *seq <= min_position)
+        {
+            if let Some((_, value)) = self.messages.pop_front() {
+                evicted.push(value);
+            }
+        }
+        evicted
+    }
+}
+
 impl<T: Clone + Send + 'static> Broadcast<T> {
     /// Create a new broadcast channel with the given capacity
     /// Returns (sender, receiver) tuple per channel pattern conventions
@@ -72,11 +123,8 @@ impl<T: Clone> BroadcastSender<T> {
     /// Send a message to all receivers
     pub fn send(&self, message: T) -> Result<usize, BroadcastError> {
         // Declared outside the lock so `state` unlocks before evicted values
-        // drop even on unwind. Both stay empty when `!needs_drop::<T>()`, so
-        // LLVM folds the buffering away for POD payloads.
-        let mut first_evicted: Option<T> = None;
-        let mut extra_evicted: Vec<T> = Vec::new();
-        let (receiver_count, wakers) = {
+        // drop even on unwind.
+        let (receiver_count, wakers, evicted) = {
             let mut state = self
                 .state
                 .lock()
@@ -100,28 +148,12 @@ impl<T: Clone> BroadcastSender<T> {
             let receiver_count = state.subscribers.len();
             let (wakers, min_position) = state.subscribers.drain_wakers_and_min_cursor();
             let min_position = min_position.unwrap_or(sequence);
-            while state.messages.len() > state.capacity
-                || state
-                    .messages
-                    .front()
-                    .is_some_and(|(seq, _)| *seq <= min_position)
-            {
-                if let Some((_, value)) = state.messages.pop_front()
-                    && std::mem::needs_drop::<T>()
-                {
-                    if first_evicted.is_none() {
-                        first_evicted = Some(value);
-                    } else {
-                        extra_evicted.push(value);
-                    }
-                }
-            }
+            let evicted = state.reclaim_messages(min_position, true);
 
-            (receiver_count, wakers)
+            (receiver_count, wakers, evicted)
         };
         wake_drained(wakers);
-        drop(first_evicted);
-        drop(extra_evicted);
+        drop(evicted);
 
         Ok(receiver_count)
     }
@@ -203,6 +235,10 @@ impl<T: Clone> BroadcastReceiver<T> {
             if let Some(subscriber) = state.subscribers.get_mut(self.id) {
                 subscriber.cursor = self.position;
             }
+            let min_position = state.subscribers.min_cursor().unwrap_or(state.sequence);
+            let evicted = state.reclaim_messages(min_position, false);
+            drop(state);
+            drop(evicted);
             return Ok(message);
         }
 
@@ -269,6 +305,10 @@ impl<T: Clone> BroadcastReceiver<T> {
             if let Some(subscriber) = state.subscribers.get_mut(self.id) {
                 subscriber.cursor = self.position;
             }
+            let min_position = state.subscribers.min_cursor().unwrap_or(state.sequence);
+            let evicted = state.reclaim_messages(min_position, false);
+            drop(state);
+            drop(evicted);
             Poll::Ready(Ok(message))
         } else if state.closed {
             Poll::Ready(Err(BroadcastError::Closed))
@@ -289,11 +329,16 @@ impl<T: Clone> Clone for BroadcastReceiver<T> {
 
 impl<T> Drop for BroadcastReceiver<T> {
     fn drop(&mut self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.subscribers.remove(self.id);
+        let evicted = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.subscribers.remove(self.id);
+            let min_position = state.subscribers.min_cursor().unwrap_or(state.sequence);
+            state.reclaim_messages(min_position, false)
+        };
+        drop(evicted);
     }
 }
 
@@ -478,5 +523,56 @@ mod tests {
         // Dropping receiver after mutex poisoning must still decrement count.
         drop(rx);
         assert_eq!(tx.receiver_count(), 0);
+    }
+
+    #[test]
+    fn consumed_and_abandoned_messages_are_reclaimed_without_waiting_for_next_send() {
+        let (tx, mut rx1) = Broadcast::<Arc<u64>>::new(4);
+        let mut rx2 = rx1.resubscribe();
+
+        let p1 = Arc::new(1u64);
+        let p2 = Arc::new(2u64);
+        tx.send(Arc::clone(&p1)).expect("send 1");
+        tx.send(Arc::clone(&p2)).expect("send 2");
+
+        // Consuming on only one receiver keeps messages alive for the lagging peer.
+        let r1 = rx1.try_recv().expect("rx1 recv 1");
+        drop(r1);
+        assert_eq!(Arc::strong_count(&p1), 2);
+
+        // Once the slowest receiver consumes p1 via poll_recv, p1 is reclaimed immediately.
+        let mut cx = Context::from_waker(Waker::noop());
+        match rx2.poll_recv(&mut cx) {
+            Poll::Ready(Ok(r2)) => drop(r2),
+            other => panic!("expected Ready(Ok) for rx2, got {other:?}"),
+        }
+        assert_eq!(
+            Arc::strong_count(&p1),
+            1,
+            "consumed message must be reclaimed immediately on poll_recv"
+        );
+        assert_eq!(Arc::strong_count(&p2), 2);
+
+        // rx1 consumes p2; dropping lagging rx2 advances min_cursor and reclaims p2 immediately.
+        let r1_2 = rx1.try_recv().expect("rx1 recv 2");
+        drop(r1_2);
+        assert_eq!(Arc::strong_count(&p2), 2);
+        drop(rx2);
+        assert_eq!(
+            Arc::strong_count(&p2),
+            1,
+            "dropping lagging receiver must immediately reclaim already-consumed messages"
+        );
+
+        // Dropping the last receiver immediately reclaims unread buffered messages.
+        let p3 = Arc::new(3u64);
+        tx.send(Arc::clone(&p3)).expect("send 3");
+        assert_eq!(Arc::strong_count(&p3), 2);
+        drop(rx1);
+        assert_eq!(
+            Arc::strong_count(&p3),
+            1,
+            "dropping final receiver must immediately reclaim unread messages"
+        );
     }
 }

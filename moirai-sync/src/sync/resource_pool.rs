@@ -365,8 +365,14 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
                     if guard.is_empty() {
                         local_shard.mark_bin_empty(start_bin);
                     }
-                    drop(guard);
+                    #[cfg(test)]
+                    self.test_hook.pause_before_release(local_idx, start_bin);
+                    // Release accounting before dropping `guard` so a concurrent
+                    // `clear()` (which acquires every bin lock before resetting
+                    // counters to zero) cannot interleave and cause `fetch_sub`
+                    // to underflow `retained_bytes` / `retained_count`.
                     local_shard.release(retained.size);
+                    drop(guard);
                     return Some(retained.item);
                 }
             }
@@ -381,8 +387,10 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
                     if guard.is_empty() {
                         local_shard.mark_bin_empty(b);
                     }
-                    drop(guard);
+                    #[cfg(test)]
+                    self.test_hook.pause_before_release(local_idx, b);
                     local_shard.release(retained.size);
+                    drop(guard);
                     return Some(retained.item);
                 }
             }
@@ -407,8 +415,10 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
                 if guard.is_empty() {
                     other_shard.mark_bin_empty(start_bin);
                 }
-                drop(guard);
+                #[cfg(test)]
+                self.test_hook.pause_before_release(other_idx, start_bin);
                 other_shard.release(retained.size);
+                drop(guard);
                 return Some(retained.item);
             }
 
@@ -423,8 +433,10 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
                     if guard.is_empty() {
                         other_shard.mark_bin_empty(b);
                     }
-                    drop(guard);
+                    #[cfg(test)]
+                    self.test_hook.pause_before_release(other_idx, b);
                     other_shard.release(retained.size);
+                    drop(guard);
                     return Some(retained.item);
                 }
             }
@@ -637,13 +649,17 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
         };
         let range_mask = low_mask & high_mask;
 
-        let try_shard = |shard: &Shard<T>, non_blocking: bool| -> Option<T> {
+        let try_shard = |shard_idx: usize, non_blocking: bool| -> Option<T> {
+            let shard = &self.shards[shard_idx];
             let mut mask = shard.occupied_bins.load(Ordering::Acquire) & range_mask;
             while mask != 0 {
                 let b = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
                 let mut guard = if non_blocking {
-                    shard.bins[b].try_lock()?
+                    let Some(guard) = shard.bins[b].try_lock() else {
+                        continue;
+                    };
+                    guard
                 } else {
                     shard.bins[b].lock()
                 };
@@ -655,21 +671,25 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
                     if guard.is_empty() {
                         shard.mark_bin_empty(b);
                     }
-                    drop(guard);
+                    #[cfg(test)]
+                    self.test_hook.pause_before_release(shard_idx, b);
+                    // Release accounting while holding the bin guard so a concurrent
+                    // `clear()` cannot reset counters before `fetch_sub`.
                     shard.release(retained.size);
+                    drop(guard);
                     return Some(retained.item);
                 }
             }
             None
         };
 
-        if let Some(item) = try_shard(&self.shards[local_idx], false) {
+        if let Some(item) = try_shard(local_idx, false) {
             return Some(item);
         }
         let active_shards = self.active_shards;
         for i in 1..active_shards {
             let other_idx = (local_idx + i) % active_shards;
-            if let Some(item) = try_shard(&self.shards[other_idx], true) {
+            if let Some(item) = try_shard(other_idx, true) {
                 return Some(item);
             }
         }
@@ -813,8 +833,27 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
         clear_started: std::sync::mpsc::SyncSender<()>,
         release: std::sync::Arc<std::sync::Barrier>,
     ) -> test_support::HookGuard {
-        self.test_hook
-            .install(recycle_entered, clear_started, release)
+        self.test_hook.install(
+            test_support::HookPoint::AfterReservation,
+            recycle_entered,
+            clear_started,
+            release,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_take_test_hook(
+        &self,
+        take_entered: std::sync::mpsc::SyncSender<()>,
+        clear_started: std::sync::mpsc::SyncSender<()>,
+        release: std::sync::Arc<std::sync::Barrier>,
+    ) -> test_support::HookGuard {
+        self.test_hook.install(
+            test_support::HookPoint::BeforeRelease,
+            take_entered,
+            clear_started,
+            release,
+        )
     }
 
     #[cfg(test)]
@@ -841,8 +880,15 @@ impl<T: SizeBounded> ShardedResourcePool<T> {
 pub(crate) mod test_support {
     use std::sync::{Arc, Barrier, Mutex, mpsc::SyncSender};
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum HookPoint {
+        AfterReservation,
+        BeforeRelease,
+    }
+
     struct InterleavingHook {
-        recycle_entered: SyncSender<()>,
+        point: HookPoint,
+        entered: SyncSender<()>,
         clear_started: SyncSender<()>,
         release: Arc<Barrier>,
         target: Option<(usize, usize)>,
@@ -915,7 +961,8 @@ pub(crate) mod test_support {
 
         pub(crate) fn install(
             &self,
-            recycle_entered: SyncSender<()>,
+            point: HookPoint,
+            entered: SyncSender<()>,
             clear_started: SyncSender<()>,
             release: Arc<Barrier>,
         ) -> HookGuard {
@@ -928,7 +975,8 @@ pub(crate) mod test_support {
                 "invariant: only one interleaving hook is active"
             );
             *hook = Some(InterleavingHook {
-                recycle_entered,
+                point,
+                entered,
                 clear_started,
                 release,
                 target: None,
@@ -940,6 +988,14 @@ pub(crate) mod test_support {
         }
 
         pub(crate) fn pause_after_reservation(&self, shard_idx: usize, bin_idx: usize) {
+            self.pause_at(HookPoint::AfterReservation, shard_idx, bin_idx);
+        }
+
+        pub(crate) fn pause_before_release(&self, shard_idx: usize, bin_idx: usize) {
+            self.pause_at(HookPoint::BeforeRelease, shard_idx, bin_idx);
+        }
+
+        fn pause_at(&self, point: HookPoint, shard_idx: usize, bin_idx: usize) {
             let (entered, release) = {
                 let mut hook = self
                     .state
@@ -948,11 +1004,11 @@ pub(crate) mod test_support {
                 let Some(hook) = hook.as_mut() else {
                     return;
                 };
-                if hook.target.is_some() {
+                if hook.point != point || hook.target.is_some() {
                     return;
                 }
                 hook.target = Some((shard_idx, bin_idx));
-                (hook.recycle_entered.clone(), Arc::clone(&hook.release))
+                (hook.entered.clone(), Arc::clone(&hook.release))
             };
 
             entered
@@ -1060,5 +1116,35 @@ mod bidi_tests {
         assert_eq!(drained, vec![Item { id: 11, size: 256 }]);
         assert!(single_shard.is_empty());
         assert_eq!(single_shard.retained_bytes(), 0);
+    }
+
+    #[test]
+    fn take_in_range_skips_contended_remote_bin_and_scans_remaining_bins() {
+        let pool = ShardedResourcePool::from_bytes(8, 8192);
+        assert!(pool.active_shards >= 2);
+        let local_idx = pool.get_shard_index();
+        let remote_idx = (local_idx + 1) % pool.active_shards;
+
+        // Populate two distinct bins on a remote shard within the requested range.
+        pool.recycle_on_shard(Item { id: 1, size: 128 }, remote_idx);
+        pool.recycle_on_shard(Item { id: 2, size: 256 }, remote_idx);
+        assert_eq!(pool.retained_count(), 2);
+        assert_eq!(pool.retained_bytes(), 384);
+
+        // Hold the lower occupied bin's lock so `try_lock` fails on that bin.
+        let contended_bin = bin_index(128);
+        let contended_guard = pool.shards[remote_idx].bins[contended_bin].lock();
+
+        // `take_in_range` must skip the contended bin and steal the uncontended
+        // 256-byte item from the next occupied bin on the same remote shard.
+        let stolen = pool.take_in_range(64, 512);
+        assert_eq!(stolen, Some(Item { id: 2, size: 256 }));
+        assert_eq!(pool.retained_count(), 1);
+        assert_eq!(pool.retained_bytes(), 128);
+
+        drop(contended_guard);
+        assert_eq!(pool.take_in_range(64, 512), Some(Item { id: 1, size: 128 }));
+        assert_eq!(pool.retained_count(), 0);
+        assert_eq!(pool.retained_bytes(), 0);
     }
 }

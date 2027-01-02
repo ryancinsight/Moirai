@@ -955,3 +955,111 @@ fn test_sharded_resource_pool_retries_reservation_when_drained_before_eviction()
         .expect("recycled item must be retained after concurrent drain");
     assert_eq!(retained.id, 2);
 }
+
+#[test]
+fn test_sharded_resource_pool_clear_serializes_take_and_release() {
+    use std::sync::{Barrier, mpsc::sync_channel};
+
+    // Exercises exact-bin and larger-bin local pops, cross-shard steals, and
+    // `take_in_range` so every pop path linearizes `shard.release` under the bin lock.
+    for (recycle_size, take_size, use_second_shard_steal, use_range_take) in [
+        (100u64, 100u64, false, false),
+        (256u64, 64u64, false, false),
+        (100u64, 100u64, true, false),
+        (256u64, 64u64, true, false),
+        (256u64, 64u64, false, true),
+        (256u64, 64u64, true, true),
+    ] {
+        let pool = Arc::new(ShardedResourcePool::<TestResource>::from_bytes(16, 1024));
+        if use_second_shard_steal {
+            pool.recycle_on_shard(
+                TestResource {
+                    id: 1,
+                    size: recycle_size,
+                },
+                0,
+            );
+            pool.recycle_on_shard(
+                TestResource {
+                    id: 2,
+                    size: recycle_size,
+                },
+                1,
+            );
+            // Pop local shard's item first so only a foreign shard holds an item.
+            let _local = pool
+                .take_at_least_bytes(take_size)
+                .expect("local or stolen seed must exist");
+        } else {
+            pool.recycle(TestResource {
+                id: 7,
+                size: recycle_size,
+            });
+        }
+
+        let (take_entered_tx, take_entered_rx) = sync_channel(0);
+        let (clear_started_tx, clear_started_rx) = sync_channel(0);
+        let (clear_done_tx, clear_done_rx) = sync_channel(0);
+        let release = Arc::new(Barrier::new(2));
+        let _hook =
+            pool.install_take_test_hook(take_entered_tx, clear_started_tx, Arc::clone(&release));
+
+        let take_pool = Arc::clone(&pool);
+        let taker = thread::spawn(move || {
+            if use_range_take {
+                take_pool.take_in_range(take_size, recycle_size)
+            } else {
+                take_pool.take_at_least_bytes(take_size)
+            }
+        });
+        take_entered_rx
+            .recv()
+            .expect("take must reach the pop/release boundary");
+
+        let clear_pool = Arc::clone(&pool);
+        let clearer = thread::spawn(move || {
+            clear_pool.clear();
+            clear_done_tx
+                .send(())
+                .expect("clear completion receiver remains active");
+        });
+        clear_started_rx
+            .recv()
+            .expect("clear must enter before waiting on the popped bin");
+        assert!(
+            clear_done_rx.try_recv().is_err(),
+            "clear must not reset counters before take finishes shard.release()"
+        );
+
+        release.wait();
+        let taken = taker.join().expect("taker worker must not panic");
+        assert!(taken.is_some(), "take must return the popped resource");
+        clear_done_rx
+            .recv()
+            .expect("clear must complete after take releases the bin guard");
+        clearer.join().expect("clear worker must not panic");
+        drop(_hook);
+
+        // If `release()` ran after `clear()` zeroed the counters, `retained_count`
+        // and `retained_bytes` would wrap to `usize::MAX` / `u64::MAX - size + 1`
+        // and every subsequent `recycle()` into that shard would silently fail.
+        for shard_idx in 0..4 {
+            pool.recycle_on_shard(
+                TestResource {
+                    id: 100 + shard_idx,
+                    size: recycle_size,
+                },
+                shard_idx,
+            );
+        }
+        let mut recovered = 0usize;
+        while pool.take_at_least_bytes(take_size).is_some() {
+            recovered += 1;
+        }
+        assert_eq!(
+            recovered, 4,
+            "every shard must remain usable after concurrent take and clear \
+             (recycle_size={recycle_size}, take_size={take_size}, steal={use_second_shard_steal}, range={use_range_take})"
+        );
+    }
+}
