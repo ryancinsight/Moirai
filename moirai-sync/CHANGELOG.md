@@ -2,7 +2,34 @@
 
 Earlier workspace release history remains in the [Moirai changelog](../CHANGELOG.md).
 
-## 0.14.1 — Unreleased
+## 0.15.0 — 2027-01-02
+
+### Breaking
+
+- Sync 0.15.0 uses the Core 0.16 provider line. Its resource-pool byte
+  budgets and errors carry Core 0.16 types, so upgrade direct Core and Sync
+  dependencies together.
+
+### Added
+
+- `BoundedConcurrentCache` and `BoundedCacheStats`, a capacity-bounded
+  segmented cache.
+- `ConcurrentHashMap::clear`, `len`, `is_empty` and `retain`.
+- `ShardedResourcePool::retained_bytes`, `retained_count`, `is_empty`,
+  `take_in_range`, `take_in_size_range`, `recycle_with_evictions` and
+  `drain`.
+
+### Deprecated
+
+- `ShardedResourcePool::new` and `take_at_least` for `with_byte_budget` and
+  `take_at_least_size` (see the workspace 0.16.0 notes).
+
+### Changed
+
+- Sharded resource pools search occupied bins bitmask-first (#1093) and
+  retry a reservation after a concurrent drain (#1094).
+
+## 0.14.1 — 2027-01-01
 
 ### Changed
 

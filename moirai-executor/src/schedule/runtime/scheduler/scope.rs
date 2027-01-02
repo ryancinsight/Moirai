@@ -450,7 +450,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
     /// scheduler owns the thread. Indexing this scheduler's worker table with
     /// a foreign id panics or drains the wrong deques, so membership is
     /// confirmed against the thread each worker registers when it starts.
-    fn own_worker_id(&self) -> Option<usize> {
+    pub(super) fn own_worker_id(&self) -> Option<usize> {
         let id = get_current_worker_id()?;
         let registered = self.inner.workers.get(id)?.thread.get()?;
         (registered.id() == std::thread::current().id()).then_some(id)

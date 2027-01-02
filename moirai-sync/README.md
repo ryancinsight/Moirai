@@ -18,7 +18,7 @@ does not provide:
 
 ```toml
 [dependencies]
-moirai-sync = "0.14"
+moirai-sync = "0.15"
 ```
 
 ```rust

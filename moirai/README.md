@@ -6,7 +6,7 @@ asynchronous and parallel execution behind one API. The package is published as
 
 ```toml
 [dependencies]
-moirai-runtime = "0.14"
+moirai-runtime = "0.16"
 ```
 
 ```rust

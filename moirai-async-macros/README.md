@@ -18,7 +18,7 @@ rather than on this one directly.
 
 ```toml
 [dependencies]
-moirai-async = "0.14"
+moirai-async = "0.16"
 ```
 
 ```rust

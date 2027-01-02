@@ -71,3 +71,34 @@ fn public_deque_owner_pop_and_thief_steal_take_each_element_exactly_once() {
         );
     });
 }
+
+#[test]
+fn steal_precheck_acquire_top_never_pairs_new_top_with_stale_bottom() {
+    use loom::sync::Arc;
+    use loom::sync::atomic::{AtomicIsize, Ordering};
+
+    loom::model(|| {
+        // Deque starts non-empty: top = 0, bottom = 1 (item 0 present).
+        let top = Arc::new(AtomicIsize::new(0));
+        let bottom = Arc::new(AtomicIsize::new(1));
+
+        // Thread 1 pushes item 1 (bottom = 2, Release) and advances top 0 -> 1
+        // via SeqCst CAS after the push, so the deque is never empty.
+        let t1_top = Arc::clone(&top);
+        let t1_bottom = Arc::clone(&bottom);
+        let t1 = loom::thread::spawn(move || {
+            t1_bottom.store(2, Ordering::Release);
+            let _ = t1_top.compare_exchange(0, 1, Ordering::SeqCst, Ordering::Relaxed);
+        });
+
+        // Thread 2 runs the steal/steal_batch pre-check with Acquire on `top`.
+        let t_cur = top.load(Ordering::Acquire);
+        let b_cur = bottom.load(Ordering::Acquire);
+        assert!(
+            b_cur.wrapping_sub(t_cur) > 0,
+            "Acquire on top must prevent pairing top={t_cur} with stale bottom={b_cur}"
+        );
+
+        t1.join().expect("producer model must not panic");
+    });
+}

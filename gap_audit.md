@@ -1,5 +1,22 @@
 # Moirai gap audit
 
+## Mnemosyne resolution #1089 [minor]
+
+The registry comparison against Core 0.15.1 rejected a patch for the
+MapOutput removals and SharedMemory deprecations. At a85baf04 the benchmark
+version contract also rejected Core 0.16 under the 0.15 workspace target.
+A path build hid another risk. Published PAL and Scheduler 0.15.1 both
+require Core 0.15, so the old floors could introduce two Core identities
+at the Executor boundary.
+
+The new requirements follow the reverse dependency graph through Async
+to TLS, through target-specific QUIC, and through optional Runtime edges.
+Benchmark, Python and integration consumers inherit the Runtime floor
+without changing their default feature selection. The version regression
+and scheduler and executor allocation tests pass locally. Verify the
+packaged graph separately from a fresh registry consumer after publication.
+The [release checklist](docs/checklist.md) records candidate versions.
+
 ## Core 0.15.4 — POSIX ownership tests [patch]
 
 On macOS at bedbc950 both permissive-mode fixtures stopped at fchmod
@@ -15,13 +32,7 @@ The default suite passes 156 tests and std without the provider passes
 155. Hosted Linux and macOS results remain pending. No production
 permission or mapping logic changed.
 
-## PAL 0.16.0 — Independent receive wakeups [minor]
-
-At 05b580b3 the patch comparison against a684ef7d passed. Against registry
-0.15.1 it rejected two UDP fields and six methods newly deprecated in #1064.
-The existing migration targets 0.16.0. Use that minor for PAL and keep the
-UDP regression classified as a patch within it (#1081). The release cohort
-remains empty pending provider and downstream qualification.
+## PAL — Independent receive wakeups [patch]
 
 At 6e48d742 the Apple job failed on the second immediate receive (#1067).
 Holding back the second send until that poll reproduces Pending on loopback.

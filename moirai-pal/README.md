@@ -115,7 +115,7 @@ drops its child future, releasing a pending PAL receive or timer.
 
 ```toml
 [dependencies]
-moirai-pal = "0.15"
+moirai-pal = "0.16"
 ```
 
 ```rust

@@ -119,6 +119,14 @@ impl<C> SubscriberRegistry<C> {
         self.entries.len()
     }
 
+    /// Minimum cursor across all registered subscribers, or `None` when empty.
+    pub(crate) fn min_cursor(&self) -> Option<C>
+    where
+        C: Ord + Copy,
+    {
+        self.entries.values().map(|s| s.cursor).min()
+    }
+
     /// Take every registered waker, leaving each slot's waker clear.
     ///
     /// The wakers are returned rather than woken here because the caller holds

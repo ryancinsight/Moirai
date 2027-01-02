@@ -33,7 +33,7 @@ under `--cfg loom`).
 
 ```toml
 [dependencies]
-moirai-scheduler = "0.15"
+moirai-scheduler = "0.16"
 ```
 
 ```rust

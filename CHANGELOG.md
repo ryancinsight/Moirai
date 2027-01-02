@@ -5,13 +5,47 @@ All notable changes to the Moirai concurrency library will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.16.0] - Unreleased (Deprecations)
+## [0.16.0] - 2027-01-02 (Deprecations)
 
 The first breaking theme after the 0.15 provider release (see
 `docs/roadmap-1.0.md`). Each crate it changes takes its own next minor.
 
+### Released
+
+- 0.16.0: `moirai-core`, `moirai-pal`, `moirai-scheduler`,
+  `moirai-executor`, `moirai-transport`, `moirai-async`, `moirai-iter`,
+  `moirai-parallel`, `moirai-tls`, `moirai-http` and `moirai-runtime`.
+- `moirai-sync` 0.15.0 and `moirai-quic` 0.14.0, on the same Core 0.16
+  provider line.
+- Compatible patches `moirai-utils` 0.14.1 and `moirai-gpu` 0.14.1, which the
+  0.16.0 crates require. Their notes are in each crate's own CHANGELOG.md, as
+  are the Sync 0.15.0 notes.
+- `moirai-core` 0.16.0 and `moirai-scheduler` 0.16.0 also carry the
+  unpublished 0.15.2 to 0.15.4 patch notes below.
+- `moirai-async-macros` 0.14.0. Its only change moves `syn` to the 3 line,
+  which takes a minor before 1.0; its API is unchanged.
+- Not republished: `moirai-stream` 0.12.0 and `moirai-metrics` 0.14.1
+  (unchanged), and `moirai-crypto`. Published `moirai-crypto` 0.13.0 uses the
+  Dalek X25519 adapter, while main carries the Moirai-owned X25519 ladder
+  whose release qualification is still open (backlog, #744). TLS and HTTP
+  0.16.0 keep requiring `moirai-crypto` 0.13, whose public API is unchanged,
+  so they build against the published crate.
+
+### Changed
+
+- #1089 raises the minimum to Mnemosyne Memory 0.17.1 and Memory Core
+  0.9.2. Both locks select Memory 0.17.2, Memory Core 0.9.3 and Arena
+  0.14.3. GPU 0.14.1 carries the Memory Core requirement.
+
 ### Migration from 0.15
 
+- Update direct dependencies on Core, PAL, Scheduler, Executor, Async,
+  Parallel, Iter, Transport, TLS, HTTP and Runtime to 0.16.0, Sync to
+  0.15.0 and QUIC to 0.14.0. Utils 0.14.1 and GPU 0.14.1 are compatible
+  patches that Cargo selects on their existing 0.14 lines. Older consumers
+  can resolve a second Core 0.15 whose types do not interchange with Core
+  0.16. Check the full feature and platform graph with
+  `cargo tree --target all --all-features -d`.
 - `moirai_core::memory::MapOutput` and `MapOutputChunks` are gone from
   `moirai-core`; they were hidden and deprecated since 0.14.0. Collect ordered
   parallel output with `HybridExecutor::map_collect_chunks_or_inline`, which
@@ -31,6 +65,19 @@ The first breaking theme after the 0.15 provider release (see
   user, now keeps them as a private module (`moirai-executor`'s
   `hybrid::map_output`), so the collector's behaviour and tests are
   unchanged.
+- `moirai-core`: `ipc::SharedQueue` now keeps two-lap head and tail cursors in
+  shared memory instead of wrapped indices, which fixes a full-versus-empty
+  ambiguity at wraparound (#1090). A 0.15 process and a 0.16 process must not
+  attach to the same named queue; the header has no layout version yet
+  (#1111).
+
+### Fixed
+
+- `moirai-core`: Chase-Lev steal loads `top` with Acquire, and broadcast
+  reclamation tracks the slowest receiver (#1090).
+- `moirai-sync`: resource pool takes release under the bin lock,
+  `take_in_range` skips a contended bin instead of ending the scan, and
+  `BoundedConcurrentCache` caps its segment count to the capacity (#1097).
 
 ### Added
 
@@ -92,14 +139,17 @@ removal.
 
 ## moirai-crypto — Unreleased
 
+Held back from the 0.16.0 cohort until the Moirai-owned X25519 ladder is
+qualified (backlog, #744); ships as 0.14.0 then.
+
 ### Changed
 
-- [patch] Move the TLS 1.3 AEAD suites to `aes-gcm` 0.11 and
+- [minor] Move the TLS 1.3 AEAD suites to `aes-gcm` 0.11 and
   `chacha20poly1305` 0.11 (RustCrypto `aead` 0.6). Records are sealed and
   opened through `AeadInOut` over the same buffer, and nonce and tag slices
   are borrowed as typed arrays without copying. The handshake test still
   round-trips all three suites.
-- [patch] Move the system randomness source to `getrandom` 0.4
+- [minor] Move the system randomness source to `getrandom` 0.4
   (`getrandom::fill`).
 
 ## Workspace — Unreleased
@@ -125,44 +175,38 @@ removal.
   change. Build with maturin 1.17.3, and add CPython 3.14 to the release
   wheels and the package classifiers.
 
-## moirai-tls — Unreleased
+## moirai-tls 0.16.0 — 2027-01-02
 
 - [patch] The crate docs and README now say the raw `rustls` re-exports move
   behind the `rustls-compat` feature in 0.21.0, as the roadmap has it, not
   0.15.0.
 
-## moirai-core 0.15.4 — Unreleased
+## moirai-core 0.15.4 — not published; ships in moirai-core 0.16.0
 
 ### Fixed
 
 - [patch] Exercise shared-memory access checks on Darwin using explicit
   creation modes and a real queue in an isolated test process (#1055).
 
-## moirai-pal 0.16.0 — Unreleased
-
-### Changed
-
-- [minor] #1081 align the package and workspace requirement with the typed
-  byte deprecations listed under 0.16.0 above. Use the size accessors there
-  when migrating from 0.15.1. No raw UDP accessor is removed in this release.
+## moirai-pal — Unreleased
 
 ### Fixed
 
 - [patch] Test both immediate and staggered UDP delivery. Require a fresh
   notification when a second receiver parks again (#1067).
 
-## moirai-core 0.15.3 — Unreleased
+## moirai-core 0.15.3 — not published; ships in moirai-core 0.16.0
 
 ### Fixed
 
 - [patch] Restore hosted no-default Core tests for both allocator choices
   and check handle identity with and without result storage (#1054).
 
-## moirai-async-macros — Unreleased
+## moirai-async-macros 0.14.0 — 2027-01-02
 
 ### Changed
 
-- [patch] Parse with `syn` 3 (3.0.15) instead of `syn` 2. The macro's input
+- [minor] Parse with `syn` 3 (3.0.15) instead of `syn` 2. The macro's input
   rules and expansion are unchanged; `syn` is a private build dependency of
   the proc macro, so callers see no API change (roadmap 0.16.0, latest
   dependencies).
@@ -172,7 +216,7 @@ removal.
 - [patch] Isolate package verification by pull request while preserving
   publication concurrency and the empty automatic cohort (#1062).
 
-## moirai-scheduler 0.15.2 — Unreleased
+## moirai-scheduler 0.15.2 — not published; ships in moirai-scheduler 0.16.0
 
 ### Fixed
 
@@ -180,7 +224,7 @@ removal.
   slots. Default builds now report both regions through Mnemosyne hooks.
   Verify growth across signed index wrap (#1041, #1042).
 
-## moirai-core 0.15.2 — Unreleased
+## moirai-core 0.15.2 — not published; ships in moirai-core 0.16.0
 
 ### Changed
 
