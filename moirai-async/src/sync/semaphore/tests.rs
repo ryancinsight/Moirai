@@ -232,3 +232,35 @@ fn owned_ready_moves_one_owner_into_worker() {
     assert_eq!(Arc::strong_count(&sem), 1);
     assert_eq!(sem.available_permits(), 1);
 }
+
+// Loom schedules calls at the semaphore's public operation boundaries.
+// The internal std mutex remains real. Miri covers the queue implementation.
+#[cfg(loom)]
+#[test]
+fn owned_drop_races_with_release() {
+    loom::model(|| {
+        let sem = Arc::new(Semaphore::new(1));
+        let Ok(held) = Arc::clone(&sem).try_acquire_owned() else {
+            panic!("initial grant");
+        };
+        let mut first = Box::pin(Arc::clone(&sem).acquire_owned());
+        let mut second = Box::pin(sem.acquire());
+        let wakes = Arc::new(WakeCount::default());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        assert!(poll_acquire(&mut second, &wakes).is_pending());
+
+        let release = loom::thread::spawn(move || drop(held));
+        loom::thread::yield_now();
+        drop(first);
+        release.join().expect("release completes");
+
+        assert_eq!(wakes.count(), 1);
+        assert!(sem.try_acquire().is_none());
+        let Poll::Ready(permit) = poll_acquire(&mut second, &wakes) else {
+            panic!("lost permit");
+        };
+        drop(permit);
+        assert_eq!(sem.available_permits(), 1);
+    });
+}
