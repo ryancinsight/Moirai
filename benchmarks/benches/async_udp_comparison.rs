@@ -2,7 +2,8 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
+use std::hint::black_box;
 use std::io;
 use std::net::UdpSocket as StdUdpSocket;
 use std::time::{Duration, Instant};

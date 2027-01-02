@@ -32,6 +32,21 @@ The first breaking theme after the 0.15 provider release (see
   `hybrid::map_output`), so the collector's behaviour and tests are
   unchanged.
 
+### Added
+
+- Typed constructors and writers for the types #1065 found with no typed way
+  to build them, so every raw byte form deprecated here has a typed path
+  before 0.17.0 removes it:
+  - `moirai-async`: `TcpServerStats::from_data`, `UdpSocketStats::from_data`,
+    `ConnectionInfo::from_data` and `FileStats::from_data`, beside
+    `ConnectionStats::from_data`; `ServerStats::record_received`/
+    `record_sent` and `UdpStats::record_received`/`record_sent`, typed writes
+    to the atomic counters. Each rejects a partial byte with
+    `ByteSizeError::NotWholeBytes`; a rejected write records nothing.
+  - `moirai-pal`: `UdpBufferSizes::from_sizes`.
+  - `moirai-http`: `ServerConfig::new_sized` and `WebSocketConfig::new_sized`.
+  - `moirai-iter`: `PerformanceMetrics::new`.
+
 ### Deprecated
 
 - `moirai-core`: `SharedMemory::create`, `open` and (Unix) `create_with_mode`
@@ -43,7 +58,9 @@ The first breaking theme after the 0.15 provider release (see
   `max_header_bytes` and `max_message_bytes` for `max_header_size`/
   `with_max_header_size` and `max_message_size`/`with_max_message_size`;
   `HttpClient::set_max_response_bytes` for `set_max_response_size`;
-  `codec::read_response` for `codec::read_response_within`.
+  `codec::read_response` for `codec::read_response_within`;
+  `ServerConfig::new` and `WebSocketConfig::new` for `ServerConfig::new_sized`
+  and `WebSocketConfig::new_sized`.
 - `moirai-pal`: `UdpBufferConfig::with_receive`, `with_send`, `receive` and
   `send` for `with_receive_size`, `with_send_size`, `receive_size` and
   `send_size`; the `UdpBufferSizes` fields and getters `receive`/`send` for
@@ -61,13 +78,58 @@ The first breaking theme after the 0.15 provider release (see
   `data_read`/`data_written`; `ConnectionStats::new` for `from_data`;
   `ConnectionPool::record_io` for `record_data`.
 - `moirai-parallel`: `units_per_task` for `units_per_task_of`.
+- `moirai-iter`: the `PerformanceMetrics::memory_used_bytes` field for
+  `PerformanceMetrics::new` and `memory_used`.
 
-Left raw, with no typed sibling: the `ServerConfig::new` and
-`WebSocketConfig::new` byte arguments, the `UdpBufferConfig` fields (QUIC
-still builds them until #831), the `ServerStats`/`UdpStats` atomic counters
-(their only write path), `SizeBounded::size` (the implementor hook under
-`byte_size`), `PerformanceMetrics::memory_used_bytes` (callers build the
-struct), `pub const` limits and the `unit_bytes` kernel arguments.
+Left raw, with no typed sibling: the `UdpBufferConfig` fields (QUIC still
+builds them until #831), `SizeBounded::size` (the implementor hook under
+`byte_size`), `pub const` limits and the `unit_bytes` kernel arguments. The
+`ServerStats`/`UdpStats` atomic counters stay public and undeprecated: they
+now have typed writers (`record_received`/`record_sent`) and readers
+(`data_received`/`data_sent`), and the streams add to them through inline
+crate-private raw helpers, so deprecating the fields is left for the 0.17.0
+removal.
+
+## moirai-crypto — Unreleased
+
+### Changed
+
+- [patch] Move the TLS 1.3 AEAD suites to `aes-gcm` 0.11 and
+  `chacha20poly1305` 0.11 (RustCrypto `aead` 0.6). Records are sealed and
+  opened through `AeadInOut` over the same buffer, and nonce and tag slices
+  are borrowed as typed arrays without copying. The handshake test still
+  round-trips all three suites.
+- [patch] Move the system randomness source to `getrandom` 0.4
+  (`getrandom::fill`).
+
+## Workspace — Unreleased
+
+- [patch] Take `proptest` 1.12 (rand 0.10), and the matching `getrandom` 0.4
+  `wasm_js` dev-dependency for `moirai-pal`'s browser tests, so the
+  workspace no longer builds `getrandom` 0.3. `getrandom` 0.2 remains only
+  through `ring` and the benchmarks' `rand` 0.8.
+
+## Benchmarks — Unreleased
+
+- [patch] Take `criterion` 0.8 across the workspace's benchmark suites, and
+  use `std::hint::black_box` in place of the deprecated
+  `criterion::black_box`. Drop the benchmarks' unused `rand` 0.8
+  dev-dependency and its `num_cpus` dependency (now
+  `std::thread::available_parallelism`), and the workspace's unused
+  `quickcheck`/`quickcheck_macros` entries. The benchmarks crate takes
+  criterion from the workspace requirement.
+
+## moirai-python — Unreleased
+
+- [patch] Build the bindings on PyO3 0.30.1. The binding code needed no
+  change. Build with maturin 1.17.3, and add CPython 3.14 to the release
+  wheels and the package classifiers.
+
+## moirai-tls — Unreleased
+
+- [patch] The crate docs and README now say the raw `rustls` re-exports move
+  behind the `rustls-compat` feature in 0.21.0, as the roadmap has it, not
+  0.15.0.
 
 ## moirai-core 0.15.4 — Unreleased
 
@@ -95,6 +157,15 @@ struct), `pub const` limits and the `unit_bytes` kernel arguments.
 
 - [patch] Restore hosted no-default Core tests for both allocator choices
   and check handle identity with and without result storage (#1054).
+
+## moirai-async-macros — Unreleased
+
+### Changed
+
+- [patch] Parse with `syn` 3 (3.0.15) instead of `syn` 2. The macro's input
+  rules and expansion are unchanged; `syn` is a private build dependency of
+  the proc macro, so callers see no API change (roadmap 0.16.0, latest
+  dependencies).
 
 ## CI — Unreleased
 

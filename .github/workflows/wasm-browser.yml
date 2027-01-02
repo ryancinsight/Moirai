@@ -36,8 +36,6 @@ jobs:
           wasm_bindgen_version=$(python3 -c 'import tomllib; p=tomllib.load(open("Cargo.lock","rb"))["package"]; v=[x["version"] for x in p if x["name"]=="wasm-bindgen"]; assert len(v)==1; print(v[0])')
           cargo install --locked wasm-bindgen-cli --version "$wasm_bindgen_version"
       - name: Lint WASM production and real browser test code
-        env:
-          RUSTFLAGS: --cfg getrandom_backend="wasm_js"
         run: >-
           cargo clippy --locked -p moirai-pal --lib --tests
           --no-default-features --target wasm32-unknown-unknown -- -D warnings

@@ -5,8 +5,9 @@
 //! sizes, exact operation bodies, and Criterion windows. Runtime construction,
 //! input allocation, and value validation happen outside timed regions.
 
-use criterion::{black_box, BenchmarkId, Criterion, Throughput};
+use criterion::{BenchmarkId, Criterion, Throughput};
 use moirai::Moirai;
+use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const WORKER_THREADS: usize = 4;

@@ -1,3 +1,5 @@
+/// Lock-sharded bounded FIFO cache with per-segment eviction.
+pub mod bounded_cache;
 /// Sharded concurrent hash map with per-segment locking.
 pub mod concurrent_hash_map;
 /// Futex-backed mutex with OS-assisted parking for fair, contended sections.
@@ -13,6 +15,7 @@ pub mod wait_group;
 #[cfg(test)]
 mod tests;
 
+pub use self::bounded_cache::{BoundedCacheStats, BoundedConcurrentCache};
 pub use self::concurrent_hash_map::{ConcurrentHashMap, SegmentPoisoned};
 pub use self::futex_mutex::{FutexMutex, FutexMutexGuard};
 pub use self::resource_pool::{ShardedResourcePool, SizeBounded};

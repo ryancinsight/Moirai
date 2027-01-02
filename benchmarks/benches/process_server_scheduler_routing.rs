@@ -1,12 +1,13 @@
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use moirai_core::Priority;
 use moirai_executor::schedule::{
     AcceleratorCounts, AcceleratorKind, AcceleratorRoutePolicy, AsyncLanesPerProcess, AsyncTask,
     BlockingTask, HybridRoutePolicy, HybridRouter, ProcessCount, RoutePolicy, RouteSummary,
     RouteTopology, ServerCount, ServerRoutePolicy, SyncTask, WorkClass, WorkerCount,
 };
+use std::hint::black_box;
 
 fn route_topology() -> RouteTopology {
     RouteTopology::new(

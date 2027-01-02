@@ -17,7 +17,7 @@ description = "Proc-macros for moirai-async runtime"
 proc-macro = true
 
 [dependencies]
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 quote = "1"
 
 [lints]

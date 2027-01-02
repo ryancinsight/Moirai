@@ -10,9 +10,10 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use moirai::*;
 use moirai_core::{Priority, TaskBuilder};
+use std::hint::black_box;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};

@@ -43,18 +43,19 @@ fn async_executor_uses_monomorphized_erased_future_queue() {
     let source = read_benchmark("../moirai-async/src/executor.rs");
 
     for required in [
-        "future: ErasedTaskFuture",
-        "struct ErasedTaskFuture",
-        "poll: unsafe fn(NonNull<()>, &mut Context<'_>) -> Poll<()>",
-        "poll_erased_future::<F>",
-        "drop_erased_future::<F>",
-        "let ptr = Box::into_raw(Box::new(future)).cast::<()>();",
-        "Pin::new_unchecked(&mut *ptr.cast::<F>().as_ptr())",
+        "struct TaskStorage<F, T>",
+        "pub(super) struct TaskVTable",
+        "poll: unsafe fn(NonNull<TaskHeader>, &mut Context<'_>) -> bool",
+        "poll_task_storage::<F, T>",
+        "drop_task_future::<F, T>",
+        "dealloc_task_storage::<F, T>",
+        "Box::into_raw(boxed).cast::<TaskHeader>()",
+        "Pin::new_unchecked",
         "next_task_id: AtomicU64",
     ] {
         assert!(
             source.contains(required),
-            "async executor must retain monomorphized erased future queue through {required}"
+            "async executor must retain monomorphized single-allocation task queue through {required}"
         );
     }
 
@@ -408,18 +409,20 @@ fn async_executor_erases_futures_with_monomorphized_poll_drop() {
     let source = read_benchmark("../moirai-async/src/executor.rs");
 
     for required in [
-        "struct ErasedTaskFuture",
-        "poll: unsafe fn(NonNull<()>, &mut Context<'_>) -> Poll<()>",
-        "drop: unsafe fn(NonNull<()>)",
-        "fn new<F>(future: F) -> Self",
-        "Box::into_raw(Box::new(future))",
-        "poll_erased_future::<F>",
-        "drop_erased_future::<F>",
+        "struct TaskStorage<F, T>",
+        "pub(super) struct TaskVTable",
+        "poll: unsafe fn(NonNull<TaskHeader>, &mut Context<'_>) -> bool",
+        "drop_future: unsafe fn(NonNull<TaskHeader>)",
+        "dealloc: unsafe fn(NonNull<TaskHeader>)",
+        "Box::new(TaskStorage::<F, T>",
+        "poll_task_storage::<F, T>",
+        "drop_task_future::<F, T>",
+        "dealloc_task_storage::<F, T>",
         "Pin::new_unchecked",
     ] {
         assert!(
             source.contains(required),
-            "async executor future erasure must retain monomorphized storage through {required}"
+            "async executor future erasure must retain monomorphized single-allocation storage through {required}"
         );
     }
 

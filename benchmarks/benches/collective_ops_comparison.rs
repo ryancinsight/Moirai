@@ -7,8 +7,9 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use moirai_core::communication::{ChunkedVec, CollectiveOps};
+use std::hint::black_box;
 
 /// Jagged baseline: the pre-conversion `scatter` formulation.
 fn jagged_scatter<T: Clone>(data: &[T], num_participants: usize) -> Vec<Vec<T>> {

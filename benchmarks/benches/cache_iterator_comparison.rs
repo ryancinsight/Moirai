@@ -2,9 +2,10 @@
 
 #[path = "common/time_model.rs"]
 mod time_model;
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use moirai_iter::cache::CacheIterExt;
 use rayon::prelude::*;
+use std::hint::black_box;
 
 const WORK_ITEMS: usize = 1_024;
 const LARGE_WORK_ITEMS: usize = 32_768;
