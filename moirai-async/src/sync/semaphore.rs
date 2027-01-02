@@ -8,7 +8,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use crate::sync::wait_queue::{DeregisterOutcome, WaitQueue, WaiterPoll, lock_unpoison};
@@ -38,20 +38,51 @@ impl Semaphore {
 
     /// Acquire a permit asynchronously
     pub fn acquire(&self) -> SemaphoreAcquire<'_> {
-        SemaphoreAcquire {
+        SemaphoreAcquire { wait: self.wait() }
+    }
+
+    /// Try to acquire a permit immediately
+    pub fn try_acquire(&self) -> Option<SemaphorePermit<'_>> {
+        if self.try_take() {
+            Some(SemaphorePermit { semaphore: self })
+        } else {
+            None
+        }
+    }
+
+    fn wait(&self) -> Wait<'_> {
+        Wait {
             semaphore: self,
             id: None,
         }
     }
 
-    /// Try to acquire a permit immediately
-    pub fn try_acquire(&self) -> Option<SemaphorePermit<'_>> {
+    fn try_take(&self) -> bool {
         let mut state = lock_unpoison(&self.state);
-        if state.available > 0 {
-            state.available -= 1;
-            Some(SemaphorePermit { semaphore: self })
+        if state.available == 0 {
+            return false;
+        }
+        state.available -= 1;
+        true
+    }
+
+    /// Wait in the borrowed FIFO and transfer the permit into an owned job.
+    /// Cancellation while pending uses the same grant-forwarding Drop path.
+    pub async fn acquire_owned(self: Arc<Self>) -> OwnedSemaphorePermit {
+        self.wait().await;
+        OwnedSemaphorePermit { semaphore: self }
+    }
+
+    /// Return the original owner unchanged on refusal.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same Arc if capacity is exhausted.
+    pub fn try_acquire_owned(self: Arc<Self>) -> Result<OwnedSemaphorePermit, Arc<Self>> {
+        if self.try_take() {
+            Ok(OwnedSemaphorePermit { semaphore: self })
         } else {
-            None
+            Err(self)
         }
     }
 
@@ -81,6 +112,12 @@ impl Semaphore {
 
 /// Future for acquiring a semaphore permit
 pub struct SemaphoreAcquire<'a> {
+    wait: Wait<'a>,
+}
+
+// Only the two public wrappers can consume this grant. Both construct
+// the RAII guard immediately in the same poll, before any suspension.
+struct Wait<'a> {
     semaphore: &'a Semaphore,
     id: Option<u64>,
 }
@@ -88,7 +125,19 @@ pub struct SemaphoreAcquire<'a> {
 impl<'a> Future for SemaphoreAcquire<'a> {
     type Output = SemaphorePermit<'a>;
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let semaphore = this.wait.semaphore;
+        Pin::new(&mut this.wait)
+            .poll(cx)
+            .map(|()| SemaphorePermit { semaphore })
+    }
+}
+
+impl Future for Wait<'_> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let mut state = lock_unpoison(&self.semaphore.state);
 
         // 1. Check if we were already registered and have been granted a permit
@@ -96,9 +145,7 @@ impl<'a> Future for SemaphoreAcquire<'a> {
             match state.waiters.poll_waiter(id, cx.waker()) {
                 WaiterPoll::Granted(()) => {
                     self.id = None;
-                    return Poll::Ready(SemaphorePermit {
-                        semaphore: self.semaphore,
-                    });
+                    return Poll::Ready(());
                 }
                 WaiterPoll::Pending => return Poll::Pending,
                 WaiterPoll::NotRegistered => self.id = None,
@@ -111,9 +158,7 @@ impl<'a> Future for SemaphoreAcquire<'a> {
             if let Some(id) = self.id.take() {
                 let _removed_grant = state.waiters.deregister(id);
             }
-            return Poll::Ready(SemaphorePermit {
-                semaphore: self.semaphore,
-            });
+            return Poll::Ready(());
         }
 
         // 3. Register as a waiter
@@ -125,7 +170,7 @@ impl<'a> Future for SemaphoreAcquire<'a> {
     }
 }
 
-impl<'a> Drop for SemaphoreAcquire<'a> {
+impl Drop for Wait<'_> {
     fn drop(&mut self) {
         let waker = if let Some(id) = self.id {
             let mut state = lock_unpoison(&self.semaphore.state);
@@ -154,6 +199,18 @@ pub struct SemaphorePermit<'a> {
 }
 
 impl<'a> Drop for SemaphorePermit<'a> {
+    fn drop(&mut self) {
+        self.semaphore.release();
+    }
+}
+
+/// One semaphore grant that may outlive the submitting future.
+#[must_use = "dropping the permit returns its capacity"]
+pub struct OwnedSemaphorePermit {
+    semaphore: Arc<Semaphore>,
+}
+
+impl Drop for OwnedSemaphorePermit {
     fn drop(&mut self) {
         self.semaphore.release();
     }

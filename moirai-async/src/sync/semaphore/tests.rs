@@ -163,3 +163,72 @@ fn dropped_granted_acquire_restores_and_forwards_permit_after_mutex_poison() {
     assert_eq!(semaphore.available_permits(), 1);
     assert!(semaphore.try_acquire().is_some());
 }
+
+#[test]
+fn owned_cancel_forward_and_restore() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let sem = Arc::new(Semaphore::new(1));
+    let Ok(held) = Arc::clone(&sem).try_acquire_owned() else {
+        panic!("one free");
+    };
+    let Err(refused) = Arc::clone(&sem).try_acquire_owned() else {
+        panic!("full");
+    };
+    assert!(Arc::ptr_eq(&refused, &sem));
+    drop(refused);
+    let wakes = Arc::new(WakeCount::default());
+    let waker = Waker::from(Arc::clone(&wakes));
+    let mut cx = Context::from_waker(&waker);
+    let mut pending = Box::pin(Arc::clone(&sem).acquire_owned());
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    drop(pending);
+    let mut first = Box::pin(Arc::clone(&sem).acquire_owned());
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    let mut second = Box::pin(sem.acquire());
+    let next = Arc::new(WakeCount::default());
+    assert!(poll_acquire(&mut second, &next).is_pending());
+    drop(held);
+    assert_eq!(wakes.count(), 1);
+    assert!(sem.try_acquire().is_none());
+
+    let bad = crate::sync::wait_queue::panicking_clone_waker();
+    let mut poisoner = Box::pin(Arc::clone(&sem).acquire_owned());
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let _ = poisoner.as_mut().poll(&mut Context::from_waker(&bad));
+    }));
+    assert!(result.is_err());
+    assert!(sem.state.is_poisoned());
+    drop(poisoner);
+    drop(first);
+    assert_eq!(next.count(), 1);
+    let Poll::Ready(permit) = poll_acquire(&mut second, &next) else {
+        panic!("expected forwarded grant");
+    };
+    drop(permit);
+
+    let held = sem.try_acquire().expect("borrowed");
+    let mut solo = Box::pin(Arc::clone(&sem).acquire_owned());
+    assert!(solo.as_mut().poll(&mut cx).is_pending());
+    drop(held);
+    drop(solo);
+    assert_eq!(sem.available_permits(), 1);
+    assert_eq!(Arc::strong_count(&sem), 1);
+}
+
+#[test]
+fn owned_ready_moves_one_owner_into_worker() {
+    let sem = Arc::new(Semaphore::new(1));
+    let mut future = Box::pin(Arc::clone(&sem).acquire_owned());
+    let Poll::Ready(permit) = future.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+        panic!("expected immediate grant");
+    };
+    assert_eq!(Arc::strong_count(&sem), 2);
+    drop(future);
+    assert!(sem.try_acquire().is_none());
+    std::thread::spawn(move || drop(permit))
+        .join()
+        .expect("worker");
+    assert_eq!(Arc::strong_count(&sem), 1);
+    assert_eq!(sem.available_permits(), 1);
+}
