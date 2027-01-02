@@ -50,13 +50,13 @@ moirai-scheduler = { path = "moirai-scheduler", version = "0.16.0" }
 moirai-transport = { path = "moirai-transport", version = "0.16.0" }
 moirai-sync = { path = "moirai-sync", version = "0.15.0" }
 moirai-async = { path = "moirai-async", version = "0.16.0" }
-moirai-async-macros = { path = "moirai-async-macros", version = "0.13.0" }
+moirai-async-macros = { path = "moirai-async-macros", version = "0.14.0" }
 moirai-pal = { path = "moirai-pal", version = "0.16.0" }
 moirai-iter = { path = "moirai-iter", version = "0.16.0" }
 moirai-stream = { path = "moirai-stream", version = "0.12.0" }
 moirai-parallel = { path = "moirai-parallel", version = "0.16.0" }
 moirai-tls = { path = "moirai-tls", version = "0.16.0" }
-moirai-crypto = { path = "moirai-crypto", version = "0.13.0" }
+moirai-crypto = { path = "moirai-crypto", version = "0.14.0" }
 moirai-http = { path = "moirai-http", version = "0.16.0" }
 moirai-quic = { path = "moirai-quic", version = "0.14.0" }
 moirai-metrics = { path = "moirai-metrics", version = "0.14.1" }

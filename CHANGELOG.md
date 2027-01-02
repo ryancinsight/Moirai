@@ -22,8 +22,12 @@ The first breaking theme after the 0.15 provider release (see
   are the Sync 0.15.0 notes.
 - `moirai-core` 0.16.0 and `moirai-scheduler` 0.16.0 also carry the
   unpublished 0.15.2 to 0.15.4 patch notes below.
-- Unchanged and not republished: `moirai-async-macros` 0.13.0,
-  `moirai-crypto` 0.13.0, `moirai-stream` 0.12.0 and `moirai-metrics` 0.14.1.
+- `moirai-async-macros` 0.14.0 and `moirai-crypto` 0.14.0. Their only changes
+  are dependency moves to incompatible lines (`syn` 3; `aes-gcm` and
+  `chacha20poly1305` 0.11, `getrandom` 0.4), which take a minor before 1.0;
+  their APIs are unchanged.
+- Unchanged and not republished: `moirai-stream` 0.12.0 and `moirai-metrics`
+  0.14.1.
 
 ### Changed
 
@@ -118,16 +122,16 @@ now have typed writers (`record_received`/`record_sent`) and readers
 crate-private raw helpers, so deprecating the fields is left for the 0.17.0
 removal.
 
-## moirai-crypto — Unreleased
+## moirai-crypto 0.14.0 — 2027-01-02
 
 ### Changed
 
-- [patch] Move the TLS 1.3 AEAD suites to `aes-gcm` 0.11 and
+- [minor] Move the TLS 1.3 AEAD suites to `aes-gcm` 0.11 and
   `chacha20poly1305` 0.11 (RustCrypto `aead` 0.6). Records are sealed and
   opened through `AeadInOut` over the same buffer, and nonce and tag slices
   are borrowed as typed arrays without copying. The handshake test still
   round-trips all three suites.
-- [patch] Move the system randomness source to `getrandom` 0.4
+- [minor] Move the system randomness source to `getrandom` 0.4
   (`getrandom::fill`).
 
 ## Workspace — Unreleased
@@ -173,11 +177,11 @@ removal.
 - [patch] Restore hosted no-default Core tests for both allocator choices
   and check handle identity with and without result storage (#1054).
 
-## moirai-async-macros — Unreleased
+## moirai-async-macros 0.14.0 — 2027-01-02
 
 ### Changed
 
-- [patch] Parse with `syn` 3 (3.0.15) instead of `syn` 2. The macro's input
+- [minor] Parse with `syn` 3 (3.0.15) instead of `syn` 2. The macro's input
   rules and expansion are unchanged; `syn` is a private build dependency of
   the proc macro, so callers see no API change (roadmap 0.16.0, latest
   dependencies).

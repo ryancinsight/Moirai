@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async-macros"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "quote",
  "syn 3.0.15",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-crypto"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
