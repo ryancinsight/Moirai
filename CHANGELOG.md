@@ -65,6 +65,19 @@ The first breaking theme after the 0.15 provider release (see
   user, now keeps them as a private module (`moirai-executor`'s
   `hybrid::map_output`), so the collector's behaviour and tests are
   unchanged.
+- `moirai-core`: `ipc::SharedQueue` now keeps two-lap head and tail cursors in
+  shared memory instead of wrapped indices, which fixes a full-versus-empty
+  ambiguity at wraparound (#1090). A 0.15 process and a 0.16 process must not
+  attach to the same named queue; the header has no layout version yet
+  (#1111).
+
+### Fixed
+
+- `moirai-core`: Chase-Lev steal loads `top` with Acquire, and broadcast
+  reclamation tracks the slowest receiver (#1090).
+- `moirai-sync`: resource pool takes release under the bin lock,
+  `take_in_range` skips a contended bin instead of ending the scan, and
+  `BoundedConcurrentCache` caps its segment count to the capacity (#1097).
 
 ### Added
 
