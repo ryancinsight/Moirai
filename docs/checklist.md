@@ -1,14 +1,20 @@
 # Release version contract
 
-The benchmark-contract test checks that the current target below matches the
+**Target Version**: 0.16.0 for Core, PAL, Scheduler, Executor, Async,
+Transport, Parallel, Iterator, TLS, HTTP and Runtime. Sync takes 0.15.0
+and QUIC 0.14.0. GPU 0.14.1 only raises its Memory Core floor.
+These are candidate versions. The automatic publication cohort stays empty.
+
+## #1089 provider update [minor]
+
+- [x] [patch] Resolve Memory 0.17.1, Memory Core 0.9.2 and Arena 0.14.2 in both locks.
+- [x] [minor] Move every normal consumer of Core 0.16 to a compatible dependency series, including optional and platform-specific edges.
+- [ ] [minor] Verify the packaged graph and a clean crates.io consumer before closing the migration.
+
+The benchmark-contract test checks that the current target above matches the
 workspace manifest and changelog. The [backlog](../backlog.md) owns active work.
 This checklist records the evidence needed to close a release checkpoint.
 The [Atlas handoffs](atlas-v1-handoffs.md) record downstream release evidence.
-
-**Target Version**: 0.15.0 for Core, PAL, Async, Scheduler, Executor,
-Parallel, Transport and Iterator. GPU advances separately to 0.14.0 in the
-same release. Runtime, QUIC, WebView and the Python wheel remain outside
-this release.
 
 ### Core 0.15.4 [patch]
 

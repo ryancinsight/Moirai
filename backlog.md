@@ -2,6 +2,14 @@
 
 [Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
 
+## Mnemosyne identity #1089 [minor]
+
+The workspace and fuzz targets share Memory 0.17.1 and Memory Core 0.9.2.
+Core's 0.16 migration reaches 12 other publishable crates. Rehearse the
+candidate graph, publish providers before consumers under separate release
+approval, then verify a clean registry consumer. Track storage ownership
+separately in #1041.
+
 ## Core IPC fixtures [patch]
 
 - [patch] Verify the four ownership cases on hosted macOS and Linux (#1055).

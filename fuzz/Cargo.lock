@@ -687,9 +687,9 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19ebf141b92385ecdeabdbcf219c56e7ae526bd2f97bd1226addb976b2e1bcb7"
+checksum = "8975915b52b056ffe4d33a17a8d2ee2f56d43293ddedab3f9203033b8064e711"
 dependencies = [
  "libc",
  "mnemosyne-memory-core",
@@ -730,9 +730,9 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.17.0"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8e316211baa27651d11546d2996b98e86642e5079063bdede77205c70f82e25"
+checksum = "667edda2e98566dfd87d95a427417607b81a18bf26fbe6297d7c69ac292d4b4f"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "aequitas",
  "futures-io",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.15.4"
+version = "0.16.0"
 dependencies = [
  "aequitas",
  "bytemuck",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "melinoe",
  "moirai-core",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "http",
  "httparse",
@@ -857,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-pal"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "loom",
  "mnemosyne-memory",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-tls"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "futures-rustls",
  "moirai-async",

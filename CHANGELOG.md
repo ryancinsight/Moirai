@@ -10,8 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The first breaking theme after the 0.15 provider release (see
 `docs/roadmap-1.0.md`). Each crate it changes takes its own next minor.
 
+### Changed
+
+- #1089 raises the minimum to Mnemosyne Memory 0.17.1 and Memory Core
+  0.9.2. Both locks select Arena 0.14.2. GPU targets 0.14.1 for its
+  Memory Core requirement. Automatic publication remains disarmed.
+
 ### Migration from 0.15
 
+- Update direct dependencies on Core, PAL, Scheduler, Executor, Async,
+  Parallel, Iter, Transport, TLS, HTTP and Runtime to 0.16.0, Sync to
+  0.15.0 and QUIC to 0.14.0. Older consumers can resolve a second Core
+  0.15 whose types do not interchange with Core 0.16. Check the full
+  feature and platform graph with `cargo tree --target all --all-features -d`.
 - `moirai_core::memory::MapOutput` and `MapOutputChunks` are gone from
   `moirai-core`; they were hidden and deprecated since 0.14.0. Collect ordered
   parallel output with `HybridExecutor::map_collect_chunks_or_inline`, which
