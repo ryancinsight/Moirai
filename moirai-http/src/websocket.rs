@@ -58,17 +58,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocketStream<S> {
         if self.closed {
             return Err(closed_error());
         }
-        let timeout_duration = self.config.frame_timeout;
-        match timeout(timeout_duration, self.recv_message_inner()).await {
-            Ok(Ok(message)) => Ok(message),
-            Ok(Err(error)) => {
-                self.closed = true;
-                Err(error)
+        let mut guard = CloseOnDrop::new(self);
+        let timeout_duration = guard.stream.config.frame_timeout;
+        match timeout(timeout_duration, guard.stream.recv_message_inner()).await {
+            Ok(Ok(message)) => {
+                guard.complete = true;
+                Ok(message)
             }
-            Err(_) => {
-                self.closed = true;
-                Err(timed_out("WebSocket frame receive"))
-            }
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(timed_out("WebSocket frame receive")),
         }
     }
 
@@ -89,17 +87,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocketStream<S> {
                 "WebSocket message exceeds configured byte bound",
             ));
         }
-        let timeout_duration = self.config.frame_timeout;
-        match timeout(timeout_duration, self.send_frame(BINARY, payload)).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => {
-                self.closed = true;
-                Err(error)
+        let mut guard = CloseOnDrop::new(self);
+        let timeout_duration = guard.stream.config.frame_timeout;
+        match timeout(timeout_duration, guard.stream.send_frame(BINARY, payload)).await {
+            Ok(Ok(())) => {
+                guard.complete = true;
+                Ok(())
             }
-            Err(_) => {
-                self.closed = true;
-                Err(timed_out("WebSocket binary send"))
-            }
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(timed_out("WebSocket binary send")),
         }
     }
 
@@ -125,13 +121,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocketStream<S> {
         tail.split_at_mut(reason.len()).0.copy_from_slice(reason);
         let payload = payload.split_at(reason.len().saturating_add(2)).0;
         parse_close_payload(payload)?;
-        let timeout_duration = self.config.frame_timeout;
-        let result = match timeout(timeout_duration, self.send_frame(CLOSE, payload)).await {
+        // Never disarm: once close begins wire I/O, the stream is always terminal.
+        let guard = CloseOnDrop::new(self);
+        let timeout_duration = guard.stream.config.frame_timeout;
+        match timeout(timeout_duration, guard.stream.send_frame(CLOSE, payload)).await {
             Ok(result) => result,
             Err(_) => Err(timed_out("WebSocket close send")),
-        };
-        self.closed = true;
-        result
+        }
     }
 
     async fn recv_message_inner(&mut self) -> io::Result<Vec<u8>> {
@@ -334,6 +330,28 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocketStream<S> {
     }
 }
 
+struct CloseOnDrop<'a, S> {
+    stream: &'a mut WebSocketStream<S>,
+    complete: bool,
+}
+
+impl<'a, S> CloseOnDrop<'a, S> {
+    fn new(stream: &'a mut WebSocketStream<S>) -> Self {
+        Self {
+            stream,
+            complete: false,
+        }
+    }
+}
+
+impl<S> Drop for CloseOnDrop<'_, S> {
+    fn drop(&mut self) {
+        if !self.complete {
+            self.stream.closed = true;
+        }
+    }
+}
+
 fn timed_out(operation: &str) -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, operation)
 }
@@ -350,3 +368,7 @@ pub(crate) trait OutputBytes {
 #[cfg(test)]
 #[path = "websocket_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "websocket_cancel_tests.rs"]
+mod cancel_tests;
