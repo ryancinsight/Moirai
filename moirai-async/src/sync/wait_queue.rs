@@ -9,7 +9,21 @@
 //! and 32-bit slot generations packed into `u64` tokens to reject stale IDs.
 
 use core::mem;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::Waker;
+
+/// Acquire `mutex`, recovering the inner guard when a previous holder panicked
+/// (for example, a user `Waker::clone` or `Waker::drop` unwinding inside the
+/// lock).
+///
+/// Every sync primitive in `crate::sync` mutates waiter-queue state only
+/// through panic-safe transitions (or closes the channel on unwind in `Watch`),
+/// so all operations — including `Future::drop` cleanup paths — must recover
+/// rather than skipping cleanup or propagating a poison panic.
+#[inline]
+pub(crate) fn lock_unpoison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 const NONE: u32 = u32::MAX;
 
@@ -276,6 +290,24 @@ pub(super) fn counting_waker() -> (
     let wakes = Arc::new(AtomicUsize::new(0));
     let waker = std::task::Waker::from(Arc::new(Count(Arc::clone(&wakes))));
     (wakes, waker)
+}
+
+#[cfg(test)]
+pub(super) fn panicking_clone_waker() -> std::task::Waker {
+    use std::task::{RawWaker, RawWakerVTable};
+
+    fn clone(_: *const ()) -> RawWaker {
+        panic!("injected waker clone panic");
+    }
+    fn wake(_: *const ()) {}
+    fn wake_by_ref(_: *const ()) {}
+    fn drop_waker(_: *const ()) {}
+
+    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, wake, wake_by_ref, drop_waker);
+    // SAFETY: `VTABLE` is a `'static` vtable whose null data pointer is never
+    // dereferenced; `wake`, `wake_by_ref`, and `drop` are no-ops, and `clone`
+    // unwinds without leaking resources.
+    unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
 }
 
 #[cfg(test)]

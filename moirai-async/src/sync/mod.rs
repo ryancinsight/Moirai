@@ -43,7 +43,7 @@ pub use oneshot::{
     Receiver as OneshotReceiver, Sender as OneshotSender, channel as oneshot_channel,
 };
 pub use rwlock::{RwLock, RwLockReadFuture, RwLockWriteFuture};
-pub use semaphore::{Semaphore, SemaphoreAcquire, SemaphorePermit};
+pub use semaphore::{OwnedSemaphorePermit, Semaphore, SemaphoreAcquire, SemaphorePermit};
 pub use watch::{Watch, WatchChanged, WatchError, WatchReceiver, WatchSender};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

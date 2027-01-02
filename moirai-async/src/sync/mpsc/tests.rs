@@ -198,3 +198,90 @@ fn max_capacity_channel_does_not_panic() {
     tx.try_send(7).expect("send succeeds");
     assert_eq!(rx.try_recv(), Some(7));
 }
+
+#[test]
+fn dropped_granted_send_future_forwards_wakeup_after_mutex_poison() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let (tx, mut rx) = channel::<u32>(1);
+    tx.try_send(0).expect("fill buffer");
+
+    let b_wakes = Arc::new(AtomicUsize::new(0));
+    let b_waker = Waker::from(Arc::new(CountingWake(Arc::clone(&b_wakes))));
+    let mut a = tx.send(1);
+    let mut b = tx.send(2);
+    assert!(poll_future(&mut a).is_pending());
+    assert!(poll_future_with_waker(&mut b, &b_waker).is_pending());
+
+    let panic_waker = crate::sync::wait_queue::panicking_clone_waker();
+    let mut poisoner = tx.send(3);
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| {
+            let _ = poll_future_with_waker(&mut poisoner, &panic_waker);
+        }))
+        .is_err()
+    );
+    assert!(tx.shared.is_poisoned());
+    drop(poisoner);
+
+    assert_eq!(rx.try_recv(), Some(0)); // grants `a`
+    drop(a); // must forward wakeup to `b` even though mutex is poisoned
+
+    assert_eq!(
+        b_wakes.load(Ordering::Acquire),
+        1,
+        "dropped granted SendFuture on poisoned mutex must forward wakeup"
+    );
+    assert!(matches!(
+        poll_future_with_waker(&mut b, &b_waker),
+        Poll::Ready(Ok(()))
+    ));
+    assert_eq!(rx.try_recv(), Some(2));
+}
+
+#[test]
+fn dropped_recv_future_deregisters_waiter_after_mutex_poison() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let (tx, mut rx) = channel::<u32>(1);
+    let panic_waker = crate::sync::wait_queue::panicking_clone_waker();
+
+    // Register a pending receiver, then poison `shared` via a panicking
+    // `Waker::clone` during `poll_waiter` waker refresh.
+    {
+        let mut first_recv = rx.recv();
+        assert!(poll_future(&mut first_recv).is_pending());
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let _ = poll_future_with_waker(&mut first_recv, &panic_waker);
+            }))
+            .is_err()
+        );
+        assert!(tx.shared.is_poisoned());
+        // Dropping `first_recv` must deregister its slot even on poisoned mutex;
+        // otherwise `try_send` below wakes the leaked ghost slot instead of `second_recv`.
+    }
+
+    assert!(
+        crate::sync::wait_queue::lock_unpoison(&tx.shared)
+            .recv_waiters
+            .is_empty(),
+        "dropped RecvFuture on poisoned mutex must remove its waiter slot"
+    );
+
+    let second_wakes = Arc::new(AtomicUsize::new(0));
+    let second_waker = Waker::from(Arc::new(CountingWake(Arc::clone(&second_wakes))));
+    let mut second_recv = rx.recv();
+    assert!(poll_future_with_waker(&mut second_recv, &second_waker).is_pending());
+
+    tx.try_send(42).expect("send must succeed");
+    assert_eq!(
+        second_wakes.load(Ordering::Acquire),
+        1,
+        "live receiver must be woken rather than a leaked ghost slot"
+    );
+    assert!(matches!(
+        poll_future_with_waker(&mut second_recv, &second_waker),
+        Poll::Ready(Ok(42))
+    ));
+}

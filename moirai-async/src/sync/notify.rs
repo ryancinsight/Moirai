@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll};
 
-use crate::sync::wait_queue::{DeregisterOutcome, WaitQueue, WaiterPoll};
+use crate::sync::wait_queue::{DeregisterOutcome, WaitQueue, WaiterPoll, lock_unpoison};
 
 /// Grant payload distinguishing how a waiter was notified: a `notify_one`
 /// grant is a transferable single permit (restored to the next waiter or the
@@ -61,10 +61,7 @@ impl Notify {
     /// discipline as `notify_waiters` below and `hybrid::notify`.
     pub fn notify_one(&self) {
         let waker = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = lock_unpoison(&self.state);
             let waker = state.waiters.grant_oldest(NotifyGrant::One);
             if waker.is_none() {
                 state.notified = true;
@@ -83,10 +80,7 @@ impl Notify {
     /// `notify_one` (issued with no waiters present) is left intact, so a
     /// subsequent `notified()` still observes it.
     pub fn notify_waiters(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.state);
         let wakers = state.waiters.grant_all(NotifyGrant::All);
         drop(state);
 
@@ -112,11 +106,7 @@ impl<'a> Future for NotifyFuture<'a> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self
-            .notify
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.notify.state);
 
         // 1. Check our own registration first so an already-granted waiter
         // consumes its own grant (`One` or `All`) without destroying a stored
@@ -158,10 +148,7 @@ impl<'a> Drop for NotifyFuture<'a> {
         // `Waker::wake` may poll the task inline on this thread, and that poll
         // re-locks this state. Same discipline as `notify_one`.
         let waker = if let Some(id) = self.id {
-            let mut state = match self.notify.state.lock() {
-                Ok(state) => state,
-                Err(_) => return,
-            };
+            let mut state = lock_unpoison(&self.notify.state);
             // Forward an unconsumed `One` grant to the next pending waiter (or
             // store it); broadcast (`All`) grants are never restored.
             match state
@@ -211,5 +198,56 @@ mod tests {
                 "stored notify_one permit lost (broadcast={broadcast})"
             );
         }
+    }
+
+    #[test]
+    fn dropped_granted_notify_future_forwards_and_restores_permit_after_mutex_poison() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        // Case 1: forward unconsumed `NotifyGrant::One` to next pending waiter.
+        let notify = Notify::new();
+        let mut cx = Context::from_waker(Waker::noop());
+        let (b_wakes, b_waker) = crate::sync::wait_queue::counting_waker();
+        let mut b_cx = Context::from_waker(&b_waker);
+
+        let mut a = Box::pin(notify.notified());
+        let mut b = Box::pin(notify.notified());
+        assert!(a.as_mut().poll(&mut cx).is_pending());
+        assert!(b.as_mut().poll(&mut b_cx).is_pending());
+
+        let panic_waker = crate::sync::wait_queue::panicking_clone_waker();
+        let mut poisoner = Box::pin(notify.notified());
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let _ = poisoner
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&panic_waker));
+            }))
+            .is_err()
+        );
+        assert!(notify.state.is_poisoned());
+        drop(poisoner);
+
+        notify.notify_one(); // grants `a`
+        drop(a); // must forward `NotifyGrant::One` to `b`
+
+        assert_eq!(
+            b_wakes.load(std::sync::atomic::Ordering::Acquire),
+            1,
+            "dropped granted NotifyFuture on poisoned mutex must forward wakeup"
+        );
+        assert!(b.as_mut().poll(&mut b_cx).is_ready());
+
+        // Case 2: sole granted waiter dropped on poisoned mutex stores permit in `notified`.
+        let mut solo = Box::pin(notify.notified());
+        assert!(solo.as_mut().poll(&mut cx).is_pending());
+        notify.notify_one();
+        drop(solo);
+
+        let mut fresh = Box::pin(notify.notified());
+        assert!(
+            fresh.as_mut().poll(&mut cx).is_ready(),
+            "restored NotifyGrant::One must be observed by subsequent waiter"
+        );
     }
 }
