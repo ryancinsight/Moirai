@@ -540,3 +540,117 @@ fn owner_pop_and_concurrent_thieves_never_strand_jobs_in_local_planes() {
         assert!(target_owner.pop_local().is_none());
     }
 }
+
+#[test]
+fn try_push_external_full_injector_rolls_back_len() {
+    let (mut owner, queues) = WorkerQueues::new(4, local_capacity(16));
+    let cap = queues.injector_capacity();
+    for _ in 0..cap {
+        assert!(
+            queues
+                .try_push_external(Priority::Normal, ScheduledJob::new(|_| {}))
+                .is_none()
+        );
+    }
+    assert_eq!(queues.len(), cap);
+    // Repeated rejected pushes must roll back `len` cleanly without drift.
+    for _ in 0..8 {
+        assert!(
+            queues
+                .try_push_external(Priority::Normal, ScheduledJob::new(|_| {}))
+                .is_some()
+        );
+        assert_eq!(queues.len(), cap);
+    }
+    let mut drained = 0usize;
+    while let Some(job) = owner.pop_local() {
+        job.execute(0);
+        drained += 1;
+    }
+    assert_eq!(drained, cap);
+    assert_eq!(queues.len(), 0);
+}
+
+#[test]
+fn try_push_external_concurrent_never_underflows_len() {
+    const TOTAL_ITEMS: usize = 2_000;
+    let (mut owner, queues) = WorkerQueues::new(16, local_capacity(32));
+    let completed = Arc::new(AtomicUsize::new(0));
+    let done_pushing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let start = Arc::new(Barrier::new(3));
+
+    let producer = {
+        let queues = Arc::clone(&queues);
+        let completed = Arc::clone(&completed);
+        let done_pushing = Arc::clone(&done_pushing);
+        let start = Arc::clone(&start);
+        thread::spawn(move || {
+            start.wait();
+            let mut pushed = 0usize;
+            while pushed < TOTAL_ITEMS {
+                let completed = Arc::clone(&completed);
+                let job = ScheduledJob::new(move |_| {
+                    completed.fetch_add(1, Ordering::Relaxed);
+                });
+                if queues.try_push_external(Priority::Normal, job).is_none() {
+                    pushed += 1;
+                } else {
+                    thread::yield_now();
+                }
+                let observed = queues.len();
+                assert!(
+                    observed <= TOTAL_ITEMS,
+                    "len wrapped or drifted above total items: {observed}"
+                );
+            }
+            done_pushing.store(true, Ordering::Release);
+        })
+    };
+
+    let thief = {
+        let queues = Arc::clone(&queues);
+        let done_pushing = Arc::clone(&done_pushing);
+        let start = Arc::clone(&start);
+        thread::spawn(move || {
+            start.wait();
+            loop {
+                let observed = queues.len();
+                assert!(
+                    observed <= TOTAL_ITEMS,
+                    "thief observed wrapped len: {observed}"
+                );
+                if let Some(job) = queues.steal_one() {
+                    job.execute(1);
+                } else if done_pushing.load(Ordering::Acquire) && queues.is_empty() {
+                    break;
+                } else {
+                    thread::yield_now();
+                }
+            }
+        })
+    };
+
+    start.wait();
+    loop {
+        let observed = queues.len();
+        assert!(
+            observed <= TOTAL_ITEMS,
+            "owner observed wrapped len: {observed}"
+        );
+        if let Some(job) = owner.pop_local() {
+            job.execute(0);
+        } else if done_pushing.load(Ordering::Acquire) && queues.is_empty() {
+            break;
+        } else {
+            thread::yield_now();
+        }
+    }
+
+    producer.join().expect("producer finished");
+    thief.join().expect("thief finished");
+    while let Some(job) = owner.pop_local() {
+        job.execute(0);
+    }
+    assert_eq!(completed.load(Ordering::Relaxed), TOTAL_ITEMS);
+    assert_eq!(queues.len(), 0);
+}
