@@ -22,12 +22,14 @@ The first breaking theme after the 0.15 provider release (see
   are the Sync 0.15.0 notes.
 - `moirai-core` 0.16.0 and `moirai-scheduler` 0.16.0 also carry the
   unpublished 0.15.2 to 0.15.4 patch notes below.
-- `moirai-async-macros` 0.14.0 and `moirai-crypto` 0.14.0. Their only changes
-  are dependency moves to incompatible lines (`syn` 3; `aes-gcm` and
-  `chacha20poly1305` 0.11, `getrandom` 0.4), which take a minor before 1.0;
-  their APIs are unchanged.
-- Unchanged and not republished: `moirai-stream` 0.12.0 and `moirai-metrics`
-  0.14.1.
+- `moirai-async-macros` 0.14.0. Its only change moves `syn` to the 3 line,
+  which takes a minor before 1.0; its API is unchanged.
+- Not republished: `moirai-stream` 0.12.0 and `moirai-metrics` 0.14.1
+  (unchanged), and `moirai-crypto`. Published `moirai-crypto` 0.13.0 uses the
+  Dalek X25519 adapter, while main carries the Moirai-owned X25519 ladder
+  whose release qualification is still open (backlog, #744). TLS and HTTP
+  0.16.0 keep requiring `moirai-crypto` 0.13, whose public API is unchanged,
+  so they build against the published crate.
 
 ### Changed
 
@@ -122,7 +124,10 @@ now have typed writers (`record_received`/`record_sent`) and readers
 crate-private raw helpers, so deprecating the fields is left for the 0.17.0
 removal.
 
-## moirai-crypto 0.14.0 — 2027-01-02
+## moirai-crypto — Unreleased
+
+Held back from the 0.16.0 cohort until the Moirai-owned X25519 ladder is
+qualified (backlog, #744); ships as 0.14.0 then.
 
 ### Changed
 

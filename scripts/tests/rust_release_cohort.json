@@ -11,7 +11,6 @@
   "moirai-async": "0.16.0",
   "moirai-iter": "0.16.0",
   "moirai-parallel": "0.16.0",
-  "moirai-crypto": "0.14.0",
   "moirai-tls": "0.16.0",
   "moirai-http": "0.16.0",
   "moirai-quic": "0.14.0",

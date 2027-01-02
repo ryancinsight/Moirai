@@ -7,7 +7,7 @@ Earlier workspace release history remains in the [Moirai changelog](../CHANGELOG
 ### Added
 
 - `ResultCell::close` ends a cell without a value and wakes a parked waiter;
-  `ResultCell::is_closed` reports it. `is_complete` now also reports a closed
+  `ResultCell::is_closed` reports it. `is_completed` now also reports a closed
   cell (#1016).
 
 ### Fixed

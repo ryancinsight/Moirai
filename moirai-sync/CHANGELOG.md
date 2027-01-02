@@ -29,7 +29,7 @@ Earlier workspace release history remains in the [Moirai changelog](../CHANGELOG
 - Sharded resource pools search occupied bins bitmask-first (#1093) and
   retry a reservation after a concurrent drain (#1094).
 
-## 0.14.1 — Unreleased
+## 0.14.1 — 2027-01-01
 
 ### Changed
 
