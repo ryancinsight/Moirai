@@ -16,6 +16,7 @@ description = "GPU launch-shape planning for the Moirai concurrency library"
 [dependencies]
 themis = { workspace = true }
 mnemosyne-core = { workspace = true }
+moirai-utils = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

@@ -5,6 +5,7 @@
 //! cooldown, and atomic per-device in-flight permits without depending on any
 //! concrete accelerator backend crate (ADR 0041).
 
+use moirai_utils::{CacheAligned, DESTRUCTIVE_INTERFERENCE_SIZE};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -43,6 +44,19 @@ pub enum WorkloadClass {
     StencilPde = 6,
     /// Static ahead-of-time compiled graph.
     GraphExecutable = 7,
+}
+
+const fn workload_code(workload: WorkloadClass) -> u8 {
+    match workload {
+        WorkloadClass::GeneralCompute => 0,
+        WorkloadClass::DenseLinearAlgebra => 1,
+        WorkloadClass::TensorContraction => 2,
+        WorkloadClass::QuantizedInference => 3,
+        WorkloadClass::SparseLinearAlgebra => 4,
+        WorkloadClass::SpectralFft => 5,
+        WorkloadClass::StencilPde => 6,
+        WorkloadClass::GraphExecutable => 7,
+    }
 }
 
 /// Lightweight backend-neutral descriptor consumed by [`HeterogeneousRegulator`].
@@ -106,35 +120,144 @@ impl WorkSlice {
     }
 }
 
-const INLINE_DEVICE_SLOTS: usize = 16;
+/// Zero-cost policy hook customizing weight adjustments during
+/// [`HeterogeneousRegulator::plan_partition_with_policy_into`].
+pub trait DispatchPolicy {
+    /// Whether saturated devices (`in_flight >= max_in_flight`) receive the
+    /// `0.25x` backpressure multiplier.
+    fn apply_in_flight_backpressure(&self) -> bool {
+        true
+    }
 
-#[repr(align(64))]
-#[derive(Debug, Default)]
-struct PaddedPermitCounter(AtomicUsize);
+    /// Per-device weight multiplier applied after pressure, backpressure, and
+    /// low-power preference adjustments. Returning `<= 0.0` or a non-finite
+    /// value excludes the device from the current partition pass.
+    fn device_weight_multiplier(
+        &self,
+        _device_index: usize,
+        _desc: &DeviceDescriptor,
+        _prefer_low_power: bool,
+        _has_efficient: bool,
+        _min_overhead_rank: Option<u8>,
+    ) -> f64 {
+        1.0
+    }
 
-#[derive(Debug)]
-enum PermitCounter {
-    Inline {
-        table: Arc<[PaddedPermitCounter; INLINE_DEVICE_SLOTS]>,
-        index: usize,
-    },
-    Overflow(Arc<AtomicUsize>),
+    /// Floor applied to every participating device's computed integer weight.
+    fn min_participating_weight(&self) -> u64 {
+        0
+    }
 }
 
-impl PermitCounter {
-    #[inline]
-    fn get(&self) -> &AtomicUsize {
-        match self {
-            Self::Inline { table, index } => &table[*index].0,
-            Self::Overflow(counter) => counter,
+/// Default zero-sized [`DispatchPolicy`] preserving baseline regulator scoring.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DefaultDispatchPolicy;
+
+impl DispatchPolicy for DefaultDispatchPolicy {}
+
+/// Configurable [`DispatchPolicy`] supporting latency sensitivity, low-power
+/// discrete GPU penalization, and preferred-precision boosting for external
+/// routers such as `hephaestus-core`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdaptivePolicy<'a> {
+    /// Whether launch latency takes priority over peak batch throughput.
+    pub latency_sensitive: bool,
+    /// Multiplier applied to non-low-power discrete devices when
+    /// `prefer_low_power` is requested.
+    pub low_power_discrete_factor: f64,
+    /// Per-device flags marking devices whose preferred precision covers the
+    /// workload's required precision.
+    pub preferred_precision_devices: &'a [bool],
+    /// Multiplier applied to devices flagged in `preferred_precision_devices`.
+    pub precision_boost: f64,
+    /// Per-device flags marking discrete accelerators subject to
+    /// `low_power_discrete_factor`.
+    pub discrete_devices: &'a [bool],
+    /// Whether saturated in-flight queues apply `0.25x` backpressure.
+    pub apply_in_flight_backpressure: bool,
+}
+
+impl AdaptivePolicy<'_> {
+    /// Construct an [`AdaptivePolicy`] with standard Hephaestus defaults.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            latency_sensitive: false,
+            low_power_discrete_factor: 0.5,
+            preferred_precision_devices: &[],
+            precision_boost: 1.25,
+            discrete_devices: &[],
+            apply_in_flight_backpressure: true,
         }
     }
 }
 
-/// RAII permit bounding concurrent in-flight dispatches to one device.
+impl Default for AdaptivePolicy<'_> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DispatchPolicy for AdaptivePolicy<'_> {
+    fn apply_in_flight_backpressure(&self) -> bool {
+        self.apply_in_flight_backpressure
+    }
+
+    fn device_weight_multiplier(
+        &self,
+        device_index: usize,
+        desc: &DeviceDescriptor,
+        prefer_low_power: bool,
+        has_efficient: bool,
+        min_overhead_rank: Option<u8>,
+    ) -> f64 {
+        let mut mult = 1.0_f64;
+        if self.latency_sensitive
+            && let Some(best) = min_overhead_rank
+            && desc.launch_overhead_rank > best
+        {
+            if !has_efficient {
+                return 0.0;
+            }
+            let delta = desc.launch_overhead_rank.saturating_sub(best);
+            mult /= 1.0 + f64::from(delta);
+        }
+        if prefer_low_power
+            && !desc.low_power
+            && self
+                .discrete_devices
+                .get(device_index)
+                .copied()
+                .unwrap_or(false)
+        {
+            mult *= self.low_power_discrete_factor;
+        }
+        if self
+            .preferred_precision_devices
+            .get(device_index)
+            .copied()
+            .unwrap_or(false)
+        {
+            mult *= self.precision_boost;
+        }
+        mult
+    }
+
+    fn min_participating_weight(&self) -> u64 {
+        1
+    }
+}
+
+const INLINE_DEVICE_SLOTS: usize = 16;
+
+const _: () =
+    assert!(core::mem::align_of::<CacheAligned<AtomicUsize>>() == DESTRUCTIVE_INTERFERENCE_SIZE);
+const _: () = assert!(core::mem::size_of::<DefaultDispatchPolicy>() == 0);
+
+/// Owned RAII permit bounding concurrent in-flight dispatches to one device.
 #[derive(Debug)]
 pub struct InFlightPermit {
-    counter: PermitCounter,
+    counter: Arc<CacheAligned<AtomicUsize>>,
     released: bool,
 }
 
@@ -143,7 +266,7 @@ impl InFlightPermit {
     pub fn release(mut self) {
         if !self.released {
             self.released = true;
-            self.counter.get().fetch_sub(1, Ordering::AcqRel);
+            self.counter.0.fetch_sub(1, Ordering::AcqRel);
         }
     }
 }
@@ -152,7 +275,50 @@ impl Drop for InFlightPermit {
     fn drop(&mut self) {
         if !self.released {
             self.released = true;
-            self.counter.get().fetch_sub(1, Ordering::AcqRel);
+            self.counter.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+#[derive(Debug)]
+enum BorrowedPermitBacking<'a> {
+    Inline(&'a AtomicUsize),
+    Overflow(Arc<CacheAligned<AtomicUsize>>),
+}
+
+impl BorrowedPermitBacking<'_> {
+    #[inline]
+    fn counter(&self) -> &AtomicUsize {
+        match self {
+            Self::Inline(counter) => counter,
+            Self::Overflow(counter) => &counter.0,
+        }
+    }
+}
+
+/// Borrowed RAII permit bounding concurrent in-flight dispatches to one device
+/// without `Arc` reference-count traffic on inline device slots (`< 16`).
+#[derive(Debug)]
+pub struct BorrowedInFlightPermit<'a> {
+    backing: BorrowedPermitBacking<'a>,
+    released: bool,
+}
+
+impl BorrowedInFlightPermit<'_> {
+    /// Explicitly release the permit before scope exit.
+    pub fn release(mut self) {
+        if !self.released {
+            self.released = true;
+            self.backing.counter().fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+impl Drop for BorrowedInFlightPermit<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            self.released = true;
+            self.backing.counter().fetch_sub(1, Ordering::AcqRel);
         }
     }
 }
@@ -168,15 +334,15 @@ struct EwmaState {
 #[derive(Debug)]
 pub struct HeterogeneousRegulator {
     telemetry: RwLock<BTreeMap<(usize, u8), EwmaState>>,
-    inline_in_flight: Arc<[PaddedPermitCounter; INLINE_DEVICE_SLOTS]>,
-    in_flight: RwLock<BTreeMap<usize, Arc<AtomicUsize>>>,
+    inline_in_flight: [Arc<CacheAligned<AtomicUsize>>; INLINE_DEVICE_SLOTS],
+    in_flight: RwLock<BTreeMap<usize, Arc<CacheAligned<AtomicUsize>>>>,
 }
 
 impl Default for HeterogeneousRegulator {
     fn default() -> Self {
         Self {
             telemetry: RwLock::new(BTreeMap::new()),
-            inline_in_flight: Arc::new(std::array::from_fn(|_| PaddedPermitCounter::default())),
+            inline_in_flight: std::array::from_fn(|_| Arc::new(CacheAligned(AtomicUsize::new(0)))),
             in_flight: RwLock::new(BTreeMap::new()),
         }
     }
@@ -189,11 +355,33 @@ impl HeterogeneousRegulator {
         Self::default()
     }
 
-    /// Attempt to acquire an in-flight dispatch permit for `device_index`
+    fn overflow_counter(&self, device_index: usize) -> Arc<CacheAligned<AtomicUsize>> {
+        {
+            let read = self
+                .in_flight
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(counter) = read.get(&device_index) {
+                return Arc::clone(counter);
+            }
+        }
+        let mut write = self
+            .in_flight
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(
+            write
+                .entry(device_index)
+                .or_insert_with(|| Arc::new(CacheAligned(AtomicUsize::new(0)))),
+        )
+    }
+
+    /// Attempt to acquire an owned in-flight dispatch permit for `device_index`
     /// bounded by `max_in_flight`.
     ///
     /// Returns `None` when `max_in_flight == 0` or the device is already at
-    /// capacity.
+    /// capacity. For inline device slots (`< 16`), `Arc::clone` runs only after
+    /// the permit CAS succeeds.
     #[must_use]
     pub fn try_acquire_permit(
         &self,
@@ -203,40 +391,69 @@ impl HeterogeneousRegulator {
         if max_in_flight == 0 {
             return None;
         }
-        let counter = if device_index < INLINE_DEVICE_SLOTS {
-            PermitCounter::Inline {
-                table: Arc::clone(&self.inline_in_flight),
-                index: device_index,
-            }
-        } else {
-            let overflow = {
-                let read = self
-                    .in_flight
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                read.get(&device_index).cloned()
-            }
-            .unwrap_or_else(|| {
-                let mut write = self
-                    .in_flight
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                write
-                    .entry(device_index)
-                    .or_insert_with(|| Arc::new(AtomicUsize::new(0)))
-                    .clone()
+        if device_index < INLINE_DEVICE_SLOTS {
+            let slot = &self.inline_in_flight[device_index];
+            slot.0
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                    (cur < max_in_flight).then_some(cur + 1)
+                })
+                .ok()?;
+            return Some(InFlightPermit {
+                counter: Arc::clone(slot),
+                released: false,
             });
-            PermitCounter::Overflow(overflow)
-        };
+        }
 
+        let counter = self.overflow_counter(device_index);
         counter
-            .get()
+            .0
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
                 (cur < max_in_flight).then_some(cur + 1)
             })
             .ok()?;
         Some(InFlightPermit {
             counter,
+            released: false,
+        })
+    }
+
+    /// Attempt to acquire a borrowed in-flight dispatch permit for
+    /// `device_index` bounded by `max_in_flight`.
+    ///
+    /// Inline device slots (`< 16`) avoid all `Arc` reference-count traffic.
+    /// Returns `None` when `max_in_flight == 0` or the device is already at
+    /// capacity.
+    #[must_use]
+    pub fn try_acquire_permit_borrowed(
+        &self,
+        device_index: usize,
+        max_in_flight: usize,
+    ) -> Option<BorrowedInFlightPermit<'_>> {
+        if max_in_flight == 0 {
+            return None;
+        }
+        if device_index < INLINE_DEVICE_SLOTS {
+            let counter = &self.inline_in_flight[device_index].0;
+            counter
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                    (cur < max_in_flight).then_some(cur + 1)
+                })
+                .ok()?;
+            return Some(BorrowedInFlightPermit {
+                backing: BorrowedPermitBacking::Inline(counter),
+                released: false,
+            });
+        }
+
+        let counter = self.overflow_counter(device_index);
+        counter
+            .0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                (cur < max_in_flight).then_some(cur + 1)
+            })
+            .ok()?;
+        Some(BorrowedInFlightPermit {
+            backing: BorrowedPermitBacking::Overflow(counter),
             released: false,
         })
     }
@@ -253,7 +470,48 @@ impl HeterogeneousRegulator {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&device_index)
-            .map_or(0, |counter| counter.load(Ordering::Acquire))
+            .map_or(0, |counter| counter.0.load(Ordering::Acquire))
+    }
+
+    /// Return the combined EWMA throughput and failure-cooldown multiplier
+    /// for `(device_index, workload)` so external routers can share live
+    /// telemetry state without duplication.
+    ///
+    /// Returns `1.0` when no telemetry exists for the pair. Failure cooldown
+    /// halves the multiplier per consecutive failure down to `1 / 16`.
+    #[must_use]
+    pub fn effective_weight_multiplier(&self, device_index: usize, workload: WorkloadClass) -> f64 {
+        let code = workload_code(workload);
+        let guard = self
+            .telemetry
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(state) = guard.get(&(device_index, code)) else {
+            return 1.0;
+        };
+        let shift = state.consecutive_failures.min(4);
+        let penalty = 1.0 / f64::from(1_u32 << shift);
+        if state.samples == 0 || !state.items_per_sec.is_finite() || state.items_per_sec <= 0.0 {
+            return penalty;
+        }
+        let mut sum = 0.0_f64;
+        let mut count = 0_u32;
+        for (&(_, entry_code), entry) in guard.iter() {
+            if entry_code == code
+                && entry.samples > 0
+                && entry.items_per_sec.is_finite()
+                && entry.items_per_sec > 0.0
+            {
+                sum += entry.items_per_sec;
+                count = count.saturating_add(1);
+            }
+        }
+        if count == 0 || sum <= 0.0 {
+            return penalty;
+        }
+        let mean = sum / f64::from(count);
+        let ratio = (state.items_per_sec / mean).clamp(0.25, 4.0);
+        (0.5 + 0.5 * ratio) * penalty
     }
 
     /// Record a shard execution telemetry sample for adaptive re-weighting.
@@ -263,7 +521,7 @@ impl HeterogeneousRegulator {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = map
-            .entry((sample.device_index, sample.workload as u8))
+            .entry((sample.device_index, workload_code(sample.workload)))
             .or_default();
         if sample.failed {
             entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
@@ -285,21 +543,24 @@ impl HeterogeneousRegulator {
     }
 
     /// Partition `0..total_items` across `devices` into caller-owned `out`
-    /// (clearing `out` first), avoiding intermediate heap allocations when
-    /// `devices.len() <= 16`.
-    pub fn plan_partition_into(
+    /// using a monomorphized [`DispatchPolicy`], clearing `out` first and
+    /// avoiding intermediate heap allocations when `devices.len() <= 16`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_partition_with_policy_into<P: DispatchPolicy>(
         &self,
         devices: &[DeviceDescriptor],
         workload: WorkloadClass,
         total_items: usize,
         alignment: usize,
         prefer_low_power: bool,
+        policy: &P,
         out: &mut Vec<WorkSlice>,
     ) {
         out.clear();
         if total_items == 0 || devices.is_empty() {
             return;
         }
+        let code = workload_code(workload);
         let mut eligible_stack = [0usize; INLINE_DEVICE_SLOTS];
         let mut eligible_heap = Vec::new();
         let eligible: &[usize] = if devices.len() <= INLINE_DEVICE_SLOTS {
@@ -345,6 +606,10 @@ impl HeterogeneousRegulator {
             }));
             &participating_heap
         };
+        let min_overhead_rank = participating
+            .iter()
+            .map(|&i| devices[i].launch_overhead_rank)
+            .min();
 
         let telemetry = self
             .telemetry
@@ -354,7 +619,7 @@ impl HeterogeneousRegulator {
         let mut sum_base = 0.0_f64;
         let mut sum_ewma = 0.0_f64;
         for &idx in participating {
-            if let Some(state) = telemetry.get(&(idx, workload as u8))
+            if let Some(state) = telemetry.get(&(idx, code))
                 && state.samples > 0
                 && state.items_per_sec.is_finite()
                 && state.items_per_sec > 0.0
@@ -391,14 +656,27 @@ impl HeterogeneousRegulator {
                 continue;
             }
             let mut factor = pressure_factor;
-            if self.in_flight_count(idx) >= desc.max_in_flight {
+            if policy.apply_in_flight_backpressure()
+                && self.in_flight_count(idx) >= desc.max_in_flight
+            {
                 factor *= 0.25;
             }
             if prefer_low_power && desc.low_power {
                 factor *= 2.0;
             }
+            let policy_mult = policy.device_weight_multiplier(
+                idx,
+                &desc,
+                prefer_low_power,
+                has_efficient,
+                min_overhead_rank,
+            );
+            if !policy_mult.is_finite() || policy_mult <= 0.0 {
+                continue;
+            }
+            factor *= policy_mult;
 
-            let weight = if let Some(state) = telemetry.get(&(idx, workload as u8)) {
+            let weight = if let Some(state) = telemetry.get(&(idx, code)) {
                 let shift = state.consecutive_failures.min(4);
                 let penalty = 1.0 / f64::from(1_u32 << shift);
                 if state.samples > 0
@@ -417,7 +695,8 @@ impl HeterogeneousRegulator {
                 }
             } else {
                 scale_weight(desc.base_weight, factor)
-            };
+            }
+            .max(policy.min_participating_weight());
             if weight > 0 {
                 weights[idx] = weight;
                 any_nonzero = true;
@@ -426,17 +705,63 @@ impl HeterogeneousRegulator {
         drop(telemetry);
 
         if !any_nonzero
-            && let Some(idx) = eligible.iter().copied().min_by_key(|&i| {
-                (
-                    devices[i].pressure == PressureLevel::Critical,
-                    devices[i].launch_overhead_rank,
-                )
-            })
+            && let Some(idx) = eligible
+                .iter()
+                .copied()
+                .min_by_key(|&i| (devices[i].pressure, devices[i].launch_overhead_rank))
         {
             weights[idx] = 1;
         }
 
         partition_range_into(total_items, weights, alignment.max(1), out);
+    }
+
+    /// Partition `0..total_items` across `devices` using a monomorphized
+    /// [`DispatchPolicy`].
+    #[must_use]
+    pub fn plan_partition_with_policy<P: DispatchPolicy>(
+        &self,
+        devices: &[DeviceDescriptor],
+        workload: WorkloadClass,
+        total_items: usize,
+        alignment: usize,
+        prefer_low_power: bool,
+        policy: &P,
+    ) -> Vec<WorkSlice> {
+        let mut out = Vec::new();
+        self.plan_partition_with_policy_into(
+            devices,
+            workload,
+            total_items,
+            alignment,
+            prefer_low_power,
+            policy,
+            &mut out,
+        );
+        out
+    }
+
+    /// Partition `0..total_items` across `devices` into caller-owned `out`
+    /// (clearing `out` first), avoiding intermediate heap allocations when
+    /// `devices.len() <= 16`.
+    pub fn plan_partition_into(
+        &self,
+        devices: &[DeviceDescriptor],
+        workload: WorkloadClass,
+        total_items: usize,
+        alignment: usize,
+        prefer_low_power: bool,
+        out: &mut Vec<WorkSlice>,
+    ) {
+        self.plan_partition_with_policy_into(
+            devices,
+            workload,
+            total_items,
+            alignment,
+            prefer_low_power,
+            &DefaultDispatchPolicy,
+            out,
+        );
     }
 
     /// Partition `0..total_items` across `devices` accounting for eligibility,
@@ -589,236 +914,4 @@ fn partition_range_into(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn device(weight: u64, overhead: u8, min_items: usize, low_power: bool) -> DeviceDescriptor {
-        DeviceDescriptor {
-            base_weight: weight,
-            launch_overhead_rank: overhead,
-            min_efficient_items: min_items,
-            max_in_flight: 2,
-            low_power,
-            eligible: true,
-            pressure: PressureLevel::Normal,
-        }
-    }
-
-    #[test]
-    fn permits_bound_concurrency_and_release_on_drop() {
-        let reg = HeterogeneousRegulator::new();
-        let p1 = reg.try_acquire_permit(0, 2).expect("first permit");
-        let p2 = reg.try_acquire_permit(0, 2).expect("second permit");
-        assert!(reg.try_acquire_permit(0, 2).is_none());
-        p1.release();
-        let p3 = reg.try_acquire_permit(0, 2).expect("reacquired permit");
-        drop(p2);
-        drop(p3);
-        assert!(reg.try_acquire_permit(0, 2).is_some());
-    }
-
-    #[test]
-    fn regulator_sheds_critical_devices_and_gates_tiny_work() {
-        let reg = HeterogeneousRegulator::new();
-        let mut devices = vec![
-            device(200, 0, 1, true),
-            device(1000, 2, 4096, false),
-            device(450, 1, 1024, true),
-        ];
-
-        // Tiny job routes solely to CPU.
-        let tiny = reg.plan_partition(&devices, WorkloadClass::GeneralCompute, 64, 16, false);
-        assert_eq!(tiny.len(), 1);
-        assert_eq!(tiny[0].device_index, 0);
-
-        // Critical pressure sheds discrete GPU.
-        devices[1].pressure = PressureLevel::Critical;
-        let shed = reg.plan_partition(&devices, WorkloadClass::TensorContraction, 8192, 64, true);
-        assert!(shed.iter().all(|s| s.device_index != 1));
-        assert_eq!(shed.iter().map(|s| s.len()).sum::<usize>(), 8192);
-
-        // Telemetry failure and recovery update without panicking.
-        reg.record_telemetry(TelemetrySample {
-            device_index: 2,
-            workload: WorkloadClass::TensorContraction,
-            items_processed: 0,
-            elapsed_nanos: 0,
-            failed: true,
-        });
-        reg.record_telemetry(TelemetrySample {
-            device_index: 2,
-            workload: WorkloadClass::TensorContraction,
-            items_processed: 4096,
-            elapsed_nanos: 1_000_000,
-            failed: false,
-        });
-    }
-
-    #[test]
-    fn permits_reject_zero_cap_and_apply_backpressure() {
-        let reg = HeterogeneousRegulator::new();
-        assert!(reg.try_acquire_permit(0, 0).is_none());
-        assert_eq!(reg.in_flight_count(0), 0);
-
-        let devices = vec![device(1000, 1, 1, false), device(1000, 1, 1, false)];
-        let baseline = reg.plan_partition(&devices, WorkloadClass::GeneralCompute, 1000, 1, false);
-        assert_eq!(baseline[0].len(), 500);
-        assert_eq!(baseline[1].len(), 500);
-
-        let p1 = reg.try_acquire_permit(0, 2).expect("permit 1");
-        let p2 = reg.try_acquire_permit(0, 2).expect("permit 2");
-        assert_eq!(reg.in_flight_count(0), 2);
-        let throttled = reg.plan_partition(&devices, WorkloadClass::GeneralCompute, 1000, 1, false);
-        assert!(
-            throttled[0].len() < throttled[1].len(),
-            "saturated device should receive reduced share ({} vs {})",
-            throttled[0].len(),
-            throttled[1].len()
-        );
-        drop(p1);
-        drop(p2);
-        assert_eq!(reg.in_flight_count(0), 0);
-    }
-
-    #[test]
-    fn high_throughput_ewma_preserves_normalized_ratios() {
-        let reg = HeterogeneousRegulator::new();
-        let devices = vec![device(1000, 1, 1, false), device(1000, 1, 1, false)];
-        // 200M vs 50M items/sec (both far above the old 1M clamp).
-        reg.record_telemetry(TelemetrySample {
-            device_index: 0,
-            workload: WorkloadClass::GeneralCompute,
-            items_processed: 200_000,
-            elapsed_nanos: 1_000_000,
-            failed: false,
-        });
-        reg.record_telemetry(TelemetrySample {
-            device_index: 1,
-            workload: WorkloadClass::GeneralCompute,
-            items_processed: 50_000,
-            elapsed_nanos: 1_000_000,
-            failed: false,
-        });
-        let slices = reg.plan_partition(&devices, WorkloadClass::GeneralCompute, 10_000, 1, false);
-        assert_eq!(slices.len(), 2);
-        // 50/50 blend of 1:1 base ([1000, 1000]) and 4:1 normalized EWMA
-        // ([1600, 400]) yields [1300, 700] -> 6500 vs 3500.
-        assert_eq!(slices[0].len(), 6500);
-        assert_eq!(slices[1].len(), 3500);
-    }
-
-    #[test]
-    fn huge_weights_do_not_overflow_partition_range() {
-        let slices = partition_range(usize::MAX, &[u64::MAX, u64::MAX, u64::MAX], 1);
-        assert_eq!(slices.len(), 3);
-        assert_eq!(slices[0].start, 0);
-        assert_eq!(slices[2].end, usize::MAX);
-    }
-
-    #[test]
-    fn critical_pressure_low_threshold_sheds_to_healthy_device() {
-        let reg = HeterogeneousRegulator::new();
-        let mut cpu = device(100, 0, 1, false);
-        cpu.pressure = PressureLevel::Critical;
-        let gpu = device(1000, 2, 4096, false);
-        let slices = reg.plan_partition(&[cpu, gpu], WorkloadClass::GeneralCompute, 512, 1, false);
-        assert_eq!(slices.len(), 1);
-        assert_eq!(slices[0].device_index, 1);
-        assert_eq!(slices[0].len(), 512);
-    }
-
-    #[test]
-    fn zero_max_in_flight_is_excluded_from_partition() {
-        let reg = HeterogeneousRegulator::new();
-        let mut capped = device(1000, 0, 1, false);
-        capped.max_in_flight = 0;
-        let healthy = device(1000, 1, 1, false);
-        let slices = reg.plan_partition(
-            &[capped, healthy],
-            WorkloadClass::GeneralCompute,
-            1000,
-            1,
-            false,
-        );
-        assert_eq!(slices.len(), 1);
-        assert_eq!(slices[0].device_index, 1);
-        assert_eq!(slices[0].len(), 1000);
-    }
-
-    #[test]
-    fn equal_to_alignment_routes_to_highest_weight_device() {
-        let slices = partition_range(64, &[1000, 10], 64);
-        assert_eq!(slices.len(), 1);
-        assert_eq!(slices[0].device_index, 0);
-        assert_eq!(slices[0].len(), 64);
-    }
-
-    #[test]
-    fn ewma_normalization_excludes_shed_devices() {
-        let reg = HeterogeneousRegulator::new();
-        let cpu = device(200, 0, 1, false);
-        let mut shed_dgpu = device(1000, 1, 1, false);
-        shed_dgpu.pressure = PressureLevel::Critical;
-        let igpu = device(400, 2, 1, false);
-        reg.record_telemetry(TelemetrySample {
-            device_index: 0,
-            workload: WorkloadClass::GeneralCompute,
-            items_processed: 10_000,
-            elapsed_nanos: 1_000_000_000,
-            failed: false,
-        });
-        reg.record_telemetry(TelemetrySample {
-            device_index: 1,
-            workload: WorkloadClass::GeneralCompute,
-            items_processed: 10_000_000,
-            elapsed_nanos: 1_000_000_000,
-            failed: false,
-        });
-        reg.record_telemetry(TelemetrySample {
-            device_index: 2,
-            workload: WorkloadClass::GeneralCompute,
-            items_processed: 100_000,
-            elapsed_nanos: 1_000_000_000,
-            failed: false,
-        });
-        let slices = reg.plan_partition(
-            &[cpu, shed_dgpu, igpu],
-            WorkloadClass::GeneralCompute,
-            600,
-            1,
-            false,
-        );
-        assert_eq!(slices.len(), 2);
-        // Participating norm_rate = 600 / 110_000 -> cpu ~127, igpu ~473.
-        assert_eq!(slices[0].device_index, 0);
-        assert_eq!(slices[0].len(), 127);
-        assert_eq!(slices[1].device_index, 2);
-        assert_eq!(slices[1].len(), 473);
-    }
-
-    #[test]
-    fn overflow_device_permits_and_plan_partition_into_reuse() {
-        let reg = HeterogeneousRegulator::new();
-        // Exercise overflow permit map (device index >= 16).
-        let p = reg.try_acquire_permit(20, 1).expect("overflow permit");
-        assert_eq!(reg.in_flight_count(20), 1);
-        assert!(reg.try_acquire_permit(20, 1).is_none());
-        drop(p);
-        assert_eq!(reg.in_flight_count(20), 0);
-
-        let devices = vec![device(300, 0, 1, false), device(700, 1, 1, false)];
-        let mut out = Vec::with_capacity(4);
-        reg.plan_partition_into(
-            &devices,
-            WorkloadClass::GeneralCompute,
-            1000,
-            1,
-            false,
-            &mut out,
-        );
-        assert_eq!(
-            out,
-            reg.plan_partition(&devices, WorkloadClass::GeneralCompute, 1000, 1, false)
-        );
-    }
-}
+mod tests;

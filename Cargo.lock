@@ -1345,6 +1345,7 @@ version = "0.14.1"
 dependencies = [
  "criterion",
  "mnemosyne-memory-core",
+ "moirai-utils",
  "themis-topology",
 ]
 
