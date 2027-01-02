@@ -89,13 +89,55 @@ pub(crate) fn layout_total(
     elem_align: usize,
     elem_count: usize,
 ) -> Result<usize, IpcError> {
-    if elem_count == 0 || elem_align > HEADER_ALIGN || meta_size == 0 || elem_size == 0 {
+    if elem_count == 0
+        || elem_align > HEADER_ALIGN
+        || meta_size == 0
+        || elem_size == 0
+        || elem_count.checked_mul(2).is_none()
+    {
         return Err(IpcError::InvalidArgument);
     }
     elem_count
         .checked_mul(elem_size)
         .and_then(|data| data.checked_add(meta_size))
         .ok_or(IpcError::InvalidArgument)
+}
+
+/// Number of buffered elements between two-lap cursors in `0..2*capacity`.
+#[inline]
+pub(crate) fn cursor_len(head: usize, tail: usize, double_cap: usize) -> usize {
+    if head >= tail {
+        head.wrapping_sub(tail)
+    } else {
+        double_cap.wrapping_sub(tail).wrapping_add(head)
+    }
+}
+
+/// Map a cursor to its buffer slot in `0..capacity`.
+///
+/// Valid two-lap cursors in `0..2*capacity` take the division-free branch;
+/// out-of-range values from a corrupted or incompatible shared-memory header
+/// fall back to `checked_rem` so pointer arithmetic on `self.buffer` can never
+/// go out of bounds.
+#[inline]
+pub(crate) fn slot_index(cursor: usize, capacity: usize) -> usize {
+    if cursor < capacity {
+        cursor
+    } else {
+        let wrapped = cursor.wrapping_sub(capacity);
+        if wrapped < capacity {
+            wrapped
+        } else {
+            cursor.checked_rem(capacity).unwrap_or(0)
+        }
+    }
+}
+
+/// Advance a two-lap cursor modulo `2*capacity` without division or discontinuity.
+#[inline]
+pub(crate) fn advance_cursor(cursor: usize, double_cap: usize) -> usize {
+    let next = cursor.wrapping_add(1);
+    if next >= double_cap { 0 } else { next }
 }
 
 /// Compute the total mapping size for `capacity` elements of `T`, rejecting a
@@ -247,22 +289,16 @@ impl<T: bytemuck::Pod> SharedQueue<T> {
 
             let head = (*self.meta).head.load(Ordering::Relaxed);
             let tail = (*self.meta).tail.load(Ordering::Acquire);
+            let double_cap = self.capacity.wrapping_mul(2);
 
-            if head.wrapping_sub(tail) >= self.capacity {
+            if cursor_len(head, tail, double_cap) >= self.capacity {
                 return Err(SendError::Full(value));
             }
 
-            // SAFETY-adjacent lint note: `capacity` is >= 1 by construction
-            // (`layout_for` rejects zero at create/open), so the modulo
-            // cannot panic.
-            #[expect(
-                clippy::arithmetic_side_effects,
-                reason = "capacity >= 1 is validated at create/open via layout_for"
-            )]
-            core::ptr::write(self.buffer.add(head % self.capacity), value);
+            core::ptr::write(self.buffer.add(slot_index(head, self.capacity)), value);
             (*self.meta)
                 .head
-                .store(head.wrapping_add(1), Ordering::Release);
+                .store(advance_cursor(head, double_cap), Ordering::Release);
 
             Ok(())
         }
@@ -296,14 +332,11 @@ impl<T: bytemuck::Pod> SharedQueue<T> {
                 return Ok(None);
             }
 
-            #[expect(
-                clippy::arithmetic_side_effects,
-                reason = "capacity >= 1 is validated at create/open via layout_for"
-            )]
-            let value = core::ptr::read(self.buffer.add(tail % self.capacity));
+            let double_cap = self.capacity.wrapping_mul(2);
+            let value = core::ptr::read(self.buffer.add(slot_index(tail, self.capacity)));
             (*self.meta)
                 .tail
-                .store(tail.wrapping_add(1), Ordering::Release);
+                .store(advance_cursor(tail, double_cap), Ordering::Release);
 
             Ok(Some(value))
         }

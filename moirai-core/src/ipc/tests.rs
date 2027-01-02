@@ -538,4 +538,71 @@ fn layout_total_rejects_every_invalid_input() {
         invalid,
         "data fits but adding the header overflows"
     );
+    assert_eq!(
+        layout_total(QUEUE_META_SIZE, 1, 1, usize::MAX / 2 + 1),
+        invalid,
+        "double capacity overflows two-lap cursor range"
+    );
+}
+
+#[test]
+fn non_power_of_two_shared_queue_wraps_without_slot_discontinuity() {
+    use super::queue::{advance_cursor, cursor_len, slot_index};
+
+    for capacity in [1usize, 3, 10, 17] {
+        let double_cap = capacity * 2;
+        let mut head = 0usize;
+        let mut tail = 0usize;
+        for step in 0..(capacity * 5) {
+            assert_eq!(cursor_len(head, tail, double_cap), 0);
+            assert_eq!(slot_index(head, capacity), step % capacity);
+            head = advance_cursor(head, double_cap);
+            assert_eq!(cursor_len(head, tail, double_cap), 1);
+            tail = advance_cursor(tail, double_cap);
+        }
+
+        // Corrupted or out-of-range shared-memory cursors (`>= 2*capacity`)
+        // must still map strictly inside `0..capacity` so buffer indexing
+        // never goes out of bounds.
+        for corrupt in [
+            double_cap,
+            double_cap + 1,
+            capacity.saturating_mul(3).saturating_add(1),
+            usize::MAX,
+        ] {
+            assert_eq!(
+                slot_index(corrupt, capacity),
+                corrupt % capacity,
+                "out-of-range cursor {corrupt} must stay within 0..{capacity}"
+            );
+        }
+
+        // Exercise real SharedQueue FIFO across several full two-lap wrap cycles
+        // with staggered send/recv bursts so head and tail straddle the wrap boundary.
+        let name = segment_name();
+        let mut queue = SharedQueue::<u32>::create(&name, capacity).expect("create queue");
+        let mut next_send = 0u32;
+        let mut next_recv = 0u32;
+        for _ in 0..8 {
+            // Fill to full capacity.
+            while queue.send(next_send).is_ok() {
+                next_send += 1;
+            }
+            assert!(matches!(
+                queue.send(u32::MAX),
+                Err(SendError::Full(u32::MAX))
+            ));
+            // Drain half (at least 1) to shift phase across the wrap point.
+            let drain = (capacity / 2).max(1);
+            for _ in 0..drain {
+                assert_eq!(queue.recv(), Ok(Some(next_recv)));
+                next_recv += 1;
+            }
+        }
+        while next_recv < next_send {
+            assert_eq!(queue.recv(), Ok(Some(next_recv)));
+            next_recv += 1;
+        }
+        assert_eq!(queue.recv(), Ok(None));
+    }
 }
