@@ -76,9 +76,9 @@ struct IpcFrame {
 // IPC_FRAME_DATA` (a multiple of its 4-byte alignment) with no padding, and every
 // bit pattern is a valid value — exactly the `Zeroable`/`Pod` contract. This is
 // required because `SharedQueue<T>` writes/reads `T` across the process boundary.
-unsafe impl bytemuck::Zeroable for IpcFrame {}
+unsafe impl eunomia::Zeroable for IpcFrame {}
 // SAFETY: see above; `#[repr(C)]` with no padding and every bit pattern valid satisfies `Pod`.
-unsafe impl bytemuck::Pod for IpcFrame {}
+unsafe impl eunomia::Pod for IpcFrame {}
 
 /// Shared-memory IPC transport. Holds one `SharedQueue` handle per segment name,
 /// created lazily on first use.

@@ -660,9 +660,9 @@ dependencies = [
 
 [[package]]
 name = "eunomia"
-version = "0.14.3"
+version = "0.14.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4450ce466b9c619c3fed31a250e873599da48ab9f2f5b6cafa700afd42a2dc4f"
+checksum = "38b4d9bbc4b48e76018cae48b6b71a6f3f1dd0703fd28b8e45c9f6fa871fed8c"
 dependencies = [
  "bytemuck",
  "eunomia-derive",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "aequitas",
  "criterion",
@@ -1284,11 +1284,11 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "aequitas",
- "bytemuck",
  "criterion",
+ "eunomia",
  "libc",
  "loom",
  "mnemosyne-memory",
@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "criterion",
  "loom",
@@ -1351,7 +1351,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "http",
  "httparse",
@@ -1366,7 +1366,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-iter"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "criterion",
  "futures",
@@ -1396,7 +1396,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-pal"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-parallel"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "criterion",
  "melinoe",
@@ -1447,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-quic"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "futures",
  "moirai-async",
@@ -1465,7 +1465,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-runtime"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "criterion",
  "fastrand",
@@ -1493,7 +1493,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "criterion",
  "loom",
@@ -1518,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-sync"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "criterion",
  "libc",
@@ -1556,10 +1556,10 @@ dependencies = [
 
 [[package]]
 name = "moirai-transport"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
- "bytemuck",
  "criterion",
+ "eunomia",
  "libc",
  "moirai-core",
  "moirai-executor",
