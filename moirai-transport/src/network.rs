@@ -220,6 +220,9 @@ fn wait_listener_readable(listener: &TcpListener, timeout: Duration) -> Transpor
     // referencing the live `listener` file descriptor for the duration of this
     // call.
     let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+    if rc > 0 && (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
+        return Err(TransportError::Closed);
+    }
     if rc >= 0 || std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
         Ok(())
     } else {
