@@ -27,7 +27,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 authors = ["Moirai Team"]
 license = "MIT OR Apache-2.0"
@@ -43,22 +43,22 @@ rust-version = "1.95"
 aequitas = { version = "0.14.4", default-features = false }
 
 # Internal dependencies
-moirai = { package = "moirai-runtime", path = "moirai", version = "0.16.0", default-features = false }
-moirai-core = { path = "moirai-core", version = "0.16.0" }
-moirai-executor = { path = "moirai-executor", version = "0.16.0" }
-moirai-scheduler = { path = "moirai-scheduler", version = "0.16.0" }
-moirai-transport = { path = "moirai-transport", version = "0.16.0" }
-moirai-sync = { path = "moirai-sync", version = "0.15.0" }
-moirai-async = { path = "moirai-async", version = "0.16.0" }
+moirai = { package = "moirai-runtime", path = "moirai", version = "0.17.0", default-features = false }
+moirai-core = { path = "moirai-core", version = "0.17.0" }
+moirai-executor = { path = "moirai-executor", version = "0.17.0" }
+moirai-scheduler = { path = "moirai-scheduler", version = "0.17.0" }
+moirai-transport = { path = "moirai-transport", version = "0.17.0" }
+moirai-sync = { path = "moirai-sync", version = "0.16.0" }
+moirai-async = { path = "moirai-async", version = "0.17.0" }
 moirai-async-macros = { path = "moirai-async-macros", version = "0.14.0" }
-moirai-pal = { path = "moirai-pal", version = "0.16.0" }
-moirai-iter = { path = "moirai-iter", version = "0.16.0" }
+moirai-pal = { path = "moirai-pal", version = "0.17.0" }
+moirai-iter = { path = "moirai-iter", version = "0.17.0" }
 moirai-stream = { path = "moirai-stream", version = "0.12.0" }
-moirai-parallel = { path = "moirai-parallel", version = "0.16.0" }
-moirai-tls = { path = "moirai-tls", version = "0.16.0" }
+moirai-parallel = { path = "moirai-parallel", version = "0.17.0" }
+moirai-tls = { path = "moirai-tls", version = "0.17.0" }
 moirai-crypto = { path = "moirai-crypto", version = "0.13.0" }
-moirai-http = { path = "moirai-http", version = "0.16.0" }
-moirai-quic = { path = "moirai-quic", version = "0.14.0" }
+moirai-http = { path = "moirai-http", version = "0.17.0" }
+moirai-quic = { path = "moirai-quic", version = "0.15.0" }
 moirai-metrics = { path = "moirai-metrics", version = "0.14.1" }
 moirai-utils = { path = "moirai-utils", version = "0.14.1", default-features = false }
 moirai-gpu = { path = "moirai-gpu", version = "0.14.1" }
@@ -87,7 +87,7 @@ socket2 = "0.6"
 
 # Plain-old-data marker traits (zero-cost bit-pattern validity for shared-memory
 # IPC and GPU buffers). SSOT version for every workspace member.
-bytemuck = "1.14"
+eunomia = { version = "0.14.11", default-features = false }
 
 # Development and testing dependencies only (not used in runtime)
 criterion = "0.8"

@@ -156,13 +156,13 @@ fn layout_for<T>(capacity: usize) -> Result<usize, IpcError> {
     )
 }
 
-impl<T: bytemuck::Pod> SharedQueue<T> {
+impl<T: eunomia::Pod> SharedQueue<T> {
     /// Create a new shared queue under a name no live segment holds.
     ///
     /// Fails with [`IpcError::AlreadyExists`] when the name is taken, so a
     /// second creator can never reinitialise the header under live handles.
     ///
-    /// `T` is bounded by [`bytemuck::Pod`]: shared-memory contents are written by
+    /// `T` is bounded by [`eunomia::Pod`]: shared-memory contents are written by
     /// one process and read as `T` by another, so the element type must be valid
     /// for every bit pattern (no `bool`/`char`/enum/reference discriminants a
     /// peer could corrupt into an invalid value).

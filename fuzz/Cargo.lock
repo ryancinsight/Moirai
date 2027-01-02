@@ -160,12 +160,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
-name = "bytemuck"
-version = "1.25.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
-
-[[package]]
 name = "bytes"
 version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -369,9 +363,9 @@ dependencies = [
 
 [[package]]
 name = "eunomia"
-version = "0.14.7"
+version = "0.14.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a56b98027f5f989424ab80552281062843861204697a1624931558ced6db8b6"
+checksum = "38b4d9bbc4b48e76018cae48b6b71a6f3f1dd0703fd28b8e45c9f6fa871fed8c"
 dependencies = [
  "libm",
 ]
@@ -767,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "aequitas",
  "futures-io",
@@ -789,10 +783,10 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "aequitas",
- "bytemuck",
+ "eunomia",
  "libc",
  "mnemosyne-memory",
  "mnemosyne-memory-core",
@@ -822,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "melinoe",
  "moirai-core",
@@ -845,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "http",
  "httparse",
@@ -857,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-pal"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -876,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "loom",
  "mnemosyne-memory",
@@ -885,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-tls"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "futures-rustls",
  "moirai-async",
