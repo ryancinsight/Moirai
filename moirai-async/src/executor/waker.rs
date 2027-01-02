@@ -1,82 +1,113 @@
-//! Wake protocol of [`AsyncTask`]: re-enqueue a pending task exactly once.
+//! Wake protocol of [`TaskRef`]: zero-allocation intrusive `RawWaker` and
+//! 3-bit lock-free re-enqueue deduplication.
 
-use crate::executor::task::AsyncTask;
+use crate::executor::task::{STATE_COMPLETED, STATE_QUEUED, STATE_RUNNING, TaskHeader, TaskRef};
 use std::mem::ManuallyDrop;
-use std::sync::Arc;
+use std::ptr::NonNull;
 use std::sync::atomic::Ordering;
-use std::task::{RawWaker, RawWakerVTable, Wake, Waker};
+use std::task::{RawWaker, RawWakerVTable, Waker};
 
-const TASK_WAKER_VTABLE: RawWakerVTable =
-    RawWakerVTable::new(task_clone, task_wake, task_wake_by_ref, task_drop);
+static TASK_WAKER_VTABLE: RawWakerVTable =
+    RawWakerVTable::new(waker_clone, waker_wake, waker_wake_by_ref, waker_drop);
 
-/// Returns a borrowed [`Waker`] referencing `task` without incrementing or
-/// decrementing the `Arc` reference count on the hot poll path.
+/// Create a borrowed `Waker` pointing to `ptr` without incrementing the
+/// intrusive reference count.
 ///
-/// Uses the same unified [`TASK_WAKER_VTABLE`] as cloned wakers, so
-/// `stashed_waker.will_wake(context.waker())` is always `true`.
+/// # Safety
+/// The caller must guarantee `ptr` remains valid for the entire lifetime of
+/// the returned `ManuallyDrop<Waker>`.
 #[inline]
-pub(super) fn borrowed_waker(task: &Arc<AsyncTask>) -> ManuallyDrop<Waker> {
-    let data = Arc::as_ptr(task).cast::<()>();
-    // SAFETY: `task` outlives the returned `ManuallyDrop<Waker>` (so
-    // `task_drop` never runs for the borrow), and `task_clone` increments the
-    // strong count before returning an owning `RawWaker` with the same vtable.
-    ManuallyDrop::new(unsafe { Waker::from_raw(RawWaker::new(data, &TASK_WAKER_VTABLE)) })
+pub(super) unsafe fn waker_ref_from_raw(ptr: NonNull<TaskHeader>) -> ManuallyDrop<Waker> {
+    let raw = RawWaker::new(ptr.as_ptr().cast::<()>(), &TASK_WAKER_VTABLE);
+    // SAFETY: `TASK_WAKER_VTABLE` obeys every `RawWakerVTable` contract, and
+    // `ManuallyDrop` ensures the borrowed reference is never dropped.
+    ManuallyDrop::new(unsafe { Waker::from_raw(raw) })
 }
 
-unsafe fn task_clone(data: *const ()) -> RawWaker {
-    // SAFETY: `data` was created from `Arc::as_ptr(&task)` for a live `AsyncTask`.
-    unsafe { Arc::increment_strong_count(data.cast::<AsyncTask>()) };
+/// Transition a task's atomic state on wake, re-enqueuing at most once.
+///
+/// - If `COMPLETED` or `QUEUED` is already set, the wake is a no-op.
+/// - If `RUNNING` is set, only `QUEUED` is set so the active poller re-enqueues
+///   the task itself on `Poll::Pending` without a duplicate run-queue entry.
+/// - If idle (`0`), transitions `0 -> QUEUED` and enqueues a cloned `TaskRef`.
+///
+/// # Safety
+/// `ptr` must point to a live `TaskStorage` allocation.
+pub(super) unsafe fn wake_by_raw(ptr: NonNull<TaskHeader>) {
+    // SAFETY: caller guarantees `ptr` is live.
+    let header = unsafe { &*ptr.as_ptr() };
+    // Unconditional `AcqRel` `fetch_or(STATE_QUEUED)` puts every wake into
+    // `state`'s atomic modification order, preventing a store-buffer lost
+    // wakeup between external readiness writes (`Release`) and a plain
+    // `Acquire` load observing `STATE_QUEUED`.
+    let prev = header.state.fetch_or(STATE_QUEUED, Ordering::AcqRel);
+    if (prev & (STATE_COMPLETED | STATE_QUEUED | STATE_RUNNING)) == 0
+        && let Some(shared) = header.shared.upgrade()
+    {
+        // SAFETY: `ptr` is live while this wake executes.
+        let task_ref = unsafe { TaskRef::clone_from_raw(ptr) };
+        shared.enqueue(task_ref);
+    }
+}
+
+/// Transition a task's atomic state on an owned `Waker::wake`, transferring
+/// the caller's live reference directly into `run_queue` with zero atomic
+/// refcount RMWs when transitioning `0 -> STATE_QUEUED`.
+///
+/// # Safety
+/// Caller must transfer ownership of exactly one live `task_refs` + `total_refs` pair.
+unsafe fn wake_owned_raw(ptr: NonNull<TaskHeader>) {
+    // Scope `&TaskHeader` so no reference survives across `enqueue` (which can
+    // immediately free `TaskStorage` on another worker) or `decrement_ref`.
+    let enqueue_target = {
+        // SAFETY: caller owns one live reference to `TaskStorage`.
+        let header = unsafe { &*ptr.as_ptr() };
+        let prev = header.state.fetch_or(STATE_QUEUED, Ordering::AcqRel);
+        if (prev & (STATE_COMPLETED | STATE_QUEUED | STATE_RUNNING)) == 0 {
+            header.shared.upgrade()
+        } else {
+            None
+        }
+    };
+
+    if let Some(shared) = enqueue_target {
+        // SAFETY: transferring caller's live `(task_refs, total_refs)` pair
+        // directly into `run_queue` with zero refcount updates.
+        shared.enqueue(unsafe { TaskRef::from_raw(ptr) });
+    } else {
+        // SAFETY: task was already queued/running/completed or executor dropped;
+        // release the caller's reference.
+        unsafe { TaskRef::decrement_ref(ptr) };
+    }
+}
+
+unsafe fn waker_clone(data: *const ()) -> RawWaker {
+    let ptr = NonNull::new(data.cast_mut().cast::<TaskHeader>())
+        .expect("invariant: task waker pointer is non-null");
+    // SAFETY: `data` came from a live `Waker` or `waker_ref_from_raw`.
+    unsafe { TaskRef::increment_ref(ptr) };
     RawWaker::new(data, &TASK_WAKER_VTABLE)
 }
 
-unsafe fn task_wake(data: *const ()) {
-    // SAFETY: `wake` takes ownership of one strong reference created by
-    // `task_clone`.
-    let task = unsafe { Arc::from_raw(data.cast::<AsyncTask>()) };
-    task.wake_by_ref();
+unsafe fn waker_wake(data: *const ()) {
+    let ptr = NonNull::new(data.cast_mut().cast::<TaskHeader>())
+        .expect("invariant: task waker pointer is non-null");
+    // SAFETY: `data` owns one live reference count unit, consumed by `wake_owned_raw`.
+    unsafe { wake_owned_raw(ptr) };
 }
 
-unsafe fn task_wake_by_ref(data: *const ()) {
-    // SAFETY: `data` points to a live `AsyncTask` for the duration of the call;
-    // wrapping in `ManuallyDrop` preserves the caller's ownership.
-    let task = ManuallyDrop::new(unsafe { Arc::from_raw(data.cast::<AsyncTask>()) });
-    task.wake_by_ref();
+unsafe fn waker_wake_by_ref(data: *const ()) {
+    let ptr = NonNull::new(data.cast_mut().cast::<TaskHeader>())
+        .expect("invariant: task waker pointer is non-null");
+    // SAFETY: `data` is live for the duration of `wake_by_ref`.
+    unsafe { wake_by_raw(ptr) };
 }
 
-unsafe fn task_drop(data: *const ()) {
-    // SAFETY: `drop` releases one strong reference created by `task_clone`.
-    unsafe { drop(Arc::from_raw(data.cast::<AsyncTask>())) };
-}
-
-impl Wake for AsyncTask {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        // A completed task's waker may still be held live by the reactor (a
-        // read-waker registered against a socket fd, say) and fire after the
-        // task finished via another path. Re-enqueuing it would poll a future
-        // that already returned `Ready` and panic, so drop the wake for a
-        // completed task. `process_pending_tasks` re-checks `completed` to
-        // close the wake-races-completion window authoritatively.
-        if self.completed.load(Ordering::Acquire) {
-            return;
-        }
-        // SeqCst fence forms the waker half of the Dekker handshake with
-        // `process_pending_tasks`: the producer's `ready.store(Release)` cannot
-        // reorder after this `swap(AcqRel)`.
-        std::sync::atomic::fence(Ordering::SeqCst);
-        if !self.is_queued.swap(true, Ordering::AcqRel) {
-            // The executor may be gone (a reactor or timer thread woke a task
-            // after its executor dropped); nothing will poll it then.
-            if let Some(shared) = self.shared.upgrade() {
-                shared.run_queue.enqueue(Arc::clone(self));
-                std::sync::atomic::fence(Ordering::SeqCst);
-                shared.wake_reactor_if_parked();
-            }
-        }
-    }
+unsafe fn waker_drop(data: *const ()) {
+    let ptr = NonNull::new(data.cast_mut().cast::<TaskHeader>())
+        .expect("invariant: task waker pointer is non-null");
+    // SAFETY: `data` owns one live reference count unit.
+    unsafe { TaskRef::decrement_ref(ptr) };
 }
 
 #[cfg(test)]
