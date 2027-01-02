@@ -125,7 +125,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             "    with:",
             body[7],
             "      semver-baseline-source: locked-registry",
-            "      cohort-json: '{"moirai-scheduler":"0.15.3"}'",
+            '      cohort-json: \'{"moirai-scheduler":"0.15.3"}\'',
         ])
         self.assertEqual(lines[lines.index("  publish-pending:"):], body)
 
@@ -137,13 +137,13 @@ class RustReleaseWorkflowTests(unittest.TestCase):
     def test_pending_publisher_receives_only_the_scheduler_maintenance_cohort(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assert_empty_cohort(text)
-        expected = "cohort-json: '{"moirai-scheduler":"0.15.3"}'"
+        expected = 'cohort-json: \'{"moirai-scheduler":"0.15.3"}\''
         self.assertEqual(text.count(expected), 1)
         for damaged in (
             text.replace(expected, "cohort-json: '{}'"),
             text.replace(expected, "cohort-json: '{\"moirai-scheduler\":\"0.15.2\"}'"),
             text.replace(expected, "cohort-json: '{\"moirai-runtime\":\"0.15.0\"}'"),
-            re.sub(r"(?m)^ +cohort-json: .*\\n", "", text),
+            re.sub(r"(?m)^ +cohort-json: .*\n", "", text),
             text + "\n      " + expected + "\n",
         ):
             with self.subTest(damaged=damaged[-120:]), self.assertRaises(AssertionError):
