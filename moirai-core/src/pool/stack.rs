@@ -57,12 +57,6 @@ unsafe impl<T: Send> Send for StackNode<T> {}
 // ownership transfers across threads under the exclusive freelist protocol.
 unsafe impl<T: Send> Sync for StackNode<T> {}
 
-#[repr(align(64))]
-struct AlignedAtomicU64(AtomicU64);
-
-#[repr(align(64))]
-struct AlignedAtomicUsize(AtomicUsize);
-
 /// Lock-free stack for object pooling.
 ///
 /// # Safety
@@ -81,10 +75,31 @@ struct AlignedAtomicUsize(AtomicUsize);
 /// - Thread-safe: All operations are lock-free
 pub struct LockFreeStack<T> {
     nodes: Nodes<T>,
-    occupied_head: AlignedAtomicU64,
-    free_head: AlignedAtomicU64,
-    len: AlignedAtomicUsize,
+    occupied_head: CacheAligned<AtomicU64>,
+    free_head: CacheAligned<AtomicU64>,
+    len: CacheAligned<AtomicUsize>,
 }
+
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+    use moirai_utils::DESTRUCTIVE_INTERFERENCE_SIZE;
+
+    let sector = DESTRUCTIVE_INTERFERENCE_SIZE;
+    assert!(align_of::<LockFreeStack<u64>>() == sector);
+    assert!(size_of::<LockFreeStack<u64>>() == 4 * sector);
+    let nodes = offset_of!(LockFreeStack<u64>, nodes) / sector;
+    let occupied_head = offset_of!(LockFreeStack<u64>, occupied_head) / sector;
+    let free_head = offset_of!(LockFreeStack<u64>, free_head) / sector;
+    let len = offset_of!(LockFreeStack<u64>, len) / sector;
+    assert!(
+        nodes != occupied_head
+            && nodes != free_head
+            && nodes != len
+            && occupied_head != free_head
+            && occupied_head != len
+            && free_head != len
+    );
+};
 
 /// Default slot count for [`LockFreeStack::new`].
 ///
@@ -111,21 +126,21 @@ impl<T> LockFreeStack<T> {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             nodes: Nodes::new(capacity),
-            occupied_head: AlignedAtomicU64(AtomicU64::new(
+            occupied_head: CacheAligned::new(AtomicU64::new(
                 PackedState {
                     index: SENTINEL,
                     generation: 0,
                 }
                 .to_u64(),
             )),
-            free_head: AlignedAtomicU64(AtomicU64::new(
+            free_head: CacheAligned::new(AtomicU64::new(
                 PackedState {
                     index: if capacity > 0 { 0 } else { SENTINEL },
                     generation: 0,
                 }
                 .to_u64(),
             )),
-            len: AlignedAtomicUsize(AtomicUsize::new(0)),
+            len: CacheAligned::new(AtomicUsize::new(0)),
         }
     }
 
