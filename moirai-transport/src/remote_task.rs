@@ -14,8 +14,9 @@ pub use capability::{
     RemoteTaskOperationKind, SumU64Capability, build_remote_operation,
 };
 pub use server::{
-    BoundedRemoteTaskServer, RemoteTaskQueueCapacity, RemoteTaskRequestLimit, RemoteTaskServer,
-    RemoteTaskServerStats, RemoteTaskWorkerCount,
+    BoundBoundedRemoteTaskServer, BoundRemoteTaskServer, BoundedRemoteTaskServer,
+    RemoteTaskQueueCapacity, RemoteTaskRequestLimit, RemoteTaskServer, RemoteTaskServerStats,
+    RemoteTaskWorkerCount,
 };
 
 const OP_ECHO_BYTES: u8 = 1;

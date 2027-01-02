@@ -129,6 +129,8 @@ fn process_server_routed_execution_benchmark_uses_real_routes() {
         "execute_routed_server_task::<AsyncTask, ServerRoutePolicy, _, _>",
         "execute_routed_process_task::<AsyncTask, HybridRoutePolicy, _, _>",
         "RemoteTaskServer::new(server_address.clone())",
+        // #1127: bind before spawning, then publish the OS-assigned port.
+        "let server_address = server.local_address().clone();",
         "std::thread::spawn(move || server.serve_one().unwrap())",
         "ProcessSpec::new(std::env::current_exe().unwrap())",
         ".env(CHILD_MODE, \"1\")",

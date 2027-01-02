@@ -43,14 +43,24 @@ fn address_book_for_port(port: u16) -> RouteAddressBook {
     )
 }
 
-fn loopback_remote_address() -> RemoteAddress {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+fn ephemeral_remote_address() -> RemoteAddress {
     RemoteAddress {
         host: "127.0.0.1".to_string(),
-        port,
+        port: 0,
         service: "moirai-route".to_string(),
+    }
+}
+
+/// A free loopback port for a child process's task server.
+///
+/// The child binds its own listener, so the parent can only name a port: it
+/// probes one and releases it for the child. In-process servers bind port `0`
+/// with `RemoteTaskServer::bind` instead.
+fn child_server_address() -> RemoteAddress {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    RemoteAddress {
+        port: probe.local_addr().unwrap().port(),
+        ..ephemeral_remote_address()
     }
 }
 
@@ -199,8 +209,11 @@ fn server_route_resolves_to_remote_endpoint_without_sending() {
 
 #[test]
 fn routed_remote_task_client_executes_selected_server_route() {
-    let server_address = loopback_remote_address();
-    let reply_address = loopback_remote_address();
+    let server = RemoteTaskServer::new(ephemeral_remote_address())
+        .bind()
+        .unwrap();
+    let server_address = server.local_address().clone();
+    let reply_address = ephemeral_remote_address();
     let address_book = address_book_for_port(server_address.port);
     let router = HybridRouter::<ServerRoutePolicy>::new(topology(1));
     let sequence = (0..64)
@@ -211,7 +224,6 @@ fn routed_remote_task_client_executes_selected_server_route() {
             )
         })
         .expect("test topology must produce a server route");
-    let server = RemoteTaskServer::new(server_address);
     let server_thread = std::thread::spawn(move || server.serve_one().unwrap());
     let client = RoutedRemoteTaskClient::<ServerRoutePolicy>::new(address_book, reply_address);
     let task_id = RemoteTaskId::new(41);
@@ -233,12 +245,8 @@ fn routed_remote_task_client_executes_selected_server_route() {
 
 #[test]
 fn routed_process_task_client_executes_selected_process_route() {
-    let server_address = loopback_remote_address();
-    let reply_address = RemoteAddress {
-        host: "127.0.0.1".to_string(),
-        port: 0,
-        service: "moirai-route".to_string(),
-    };
+    let server_address = child_server_address();
+    let reply_address = ephemeral_remote_address();
     let router = HybridRouter::<HybridRoutePolicy>::new(topology(0));
     let (sequence, process) = process_route_sequence(&router);
     let task_id = RemoteTaskId::new(53);

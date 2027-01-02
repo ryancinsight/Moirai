@@ -137,6 +137,27 @@ now have typed writers (`record_received`/`record_sent`) and readers
 crate-private raw helpers, so deprecating the fields is left for the 0.17.0
 removal.
 
+## moirai-transport — Unreleased
+
+- [patch] Let remote task servers bind before they serve (#1127).
+  `RemoteTaskServer::bind(&self)` returns a `BoundRemoteTaskServer` that
+  owns the listener; `local_address()` reports the bound address, with port
+  `0` read back as the OS-assigned port, and `serve_one(self)` serves one
+  request on that listener, so a client started before the serving call
+  waits in the backlog instead of racing the bind and failing with `Closed`.
+  `RemoteTaskServer::serve_listener` serves one request from a
+  `NetworkListener` already bound with `NetworkTransport::listen`.
+  `BoundedRemoteTaskServer::bind(&self)` returns a
+  `BoundBoundedRemoteTaskServer` with `local_address()` and
+  `serve(self, limit)`, and `BoundedRemoteTaskServer::serve_listener` runs the
+  bounded queue and workers on a `TcpListener` the caller bound.
+  `RemoteTaskServer::serve_one(&self)` and `BoundedRemoteTaskServer::serve`
+  keep their signatures and bind when called, now through `bind()`. The
+  additions are additive and the wire format is unchanged. The crate's tests
+  and the `process_server_routed_execution` benchmark bind in-process servers
+  on port `0` first and publish `local_address()`; reply endpoints use port
+  `0`, and only child-process servers still take a probed port.
+
 ## moirai-crypto — Unreleased
 
 Held back from the 0.16.0 cohort until the Moirai-owned X25519 ladder is
