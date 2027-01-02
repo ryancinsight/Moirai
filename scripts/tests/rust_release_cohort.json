@@ -1,18 +1,1 @@
-{
-  "moirai-utils": "0.14.1",
-  "moirai-gpu": "0.14.1",
-  "moirai-core": "0.16.0",
-  "moirai-pal": "0.16.0",
-  "moirai-scheduler": "0.16.0",
-  "moirai-sync": "0.15.0",
-  "moirai-executor": "0.16.0",
-  "moirai-transport": "0.16.0",
-  "moirai-async-macros": "0.14.0",
-  "moirai-async": "0.16.0",
-  "moirai-iter": "0.16.0",
-  "moirai-parallel": "0.16.0",
-  "moirai-tls": "0.16.0",
-  "moirai-http": "0.16.0",
-  "moirai-quic": "0.14.0",
-  "moirai-runtime": "0.16.0"
-}
+{}

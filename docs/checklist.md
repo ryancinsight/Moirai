@@ -12,7 +12,8 @@ after the registry receipts.
 - [x] [patch] Require Memory 0.17.1 and Memory Core 0.9.2; both locks resolve Memory 0.17.2, Memory Core 0.9.3 and Arena 0.14.3.
 - [x] [minor] Move every normal consumer of Core 0.16 to a compatible dependency series, including optional and platform-specific edges.
 - [ ] [minor] Verify the packaged graph and a clean crates.io consumer before closing the migration.
-- [ ] [minor] Publish the armed 0.16.0 cohort, verify each registry archive and tag, then disarm the selector.
+- [x] [minor] Publish the armed 0.16.0 cohort and disarm the selector (all 16 on crates.io 2027-01-02).
+- [ ] [patch] Create the GitHub releases the tag step missed after an API error: moirai-parallel-v0.16.0 (tag exists), moirai-tls-v0.16.0, moirai-http-v0.16.0, moirai-runtime-v0.16.0, moirai-quic-v0.14.0 and moirai-gpu-v0.14.1, by re-running the failed Publish pending versions job of the release run for 8c2aa570.
 
 The benchmark-contract test checks that the current target above matches the
 workspace manifest and changelog. The [backlog](../backlog.md) owns active work.
