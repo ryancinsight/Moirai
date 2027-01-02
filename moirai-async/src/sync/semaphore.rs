@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll};
 
-use crate::sync::wait_queue::{DeregisterOutcome, WaitQueue, WaiterPoll};
+use crate::sync::wait_queue::{DeregisterOutcome, WaitQueue, WaiterPoll, lock_unpoison};
 
 /// Async-aware semaphore for resource limiting
 pub struct Semaphore {
@@ -46,10 +46,7 @@ impl Semaphore {
 
     /// Try to acquire a permit immediately
     pub fn try_acquire(&self) -> Option<SemaphorePermit<'_>> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.state);
         if state.available > 0 {
             state.available -= 1;
             Some(SemaphorePermit { semaphore: self })
@@ -60,10 +57,7 @@ impl Semaphore {
 
     /// Get the number of available permits
     pub fn available_permits(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .available
+        lock_unpoison(&self.state).available
     }
 
     fn release(&self) {
@@ -72,10 +66,7 @@ impl Semaphore {
         // state — waking under the lock would self-deadlock. Same discipline as
         // `rwlock`'s release paths and `hybrid::notify`.
         let waker = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = lock_unpoison(&self.state);
             let waker = state.waiters.grant_oldest(());
             if waker.is_none() {
                 state.available += 1;
@@ -98,11 +89,7 @@ impl<'a> Future for SemaphoreAcquire<'a> {
     type Output = SemaphorePermit<'a>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = self
-            .semaphore
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.semaphore.state);
 
         // 1. Check if we were already registered and have been granted a permit
         if let Some(id) = self.id {
@@ -140,9 +127,8 @@ impl<'a> Future for SemaphoreAcquire<'a> {
 
 impl<'a> Drop for SemaphoreAcquire<'a> {
     fn drop(&mut self) {
-        let waker = if let Some(id) = self.id
-            && let Ok(mut state) = self.semaphore.state.lock()
-        {
+        let waker = if let Some(id) = self.id {
+            let mut state = lock_unpoison(&self.semaphore.state);
             // Forward an unconsumed permit directly under one lock acquisition,
             // waking outside the lock; restore to `available` if nobody waits.
             match state.waiters.deregister_and_forward(id) {

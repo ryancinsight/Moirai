@@ -15,7 +15,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-use super::wait_queue::{DeregisterOutcome, WaitQueue, WaiterPoll};
+use super::wait_queue::{DeregisterOutcome, WaitQueue, WaiterPoll, lock_unpoison};
 
 struct SharedState<T> {
     buffer: VecDeque<T>,
@@ -33,10 +33,7 @@ pub struct Sender<T> {
 
 impl<T> Clone for Sender<T> {
     fn clone(&self) -> Self {
-        let mut shared = self
-            .shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut shared = lock_unpoison(&self.shared);
         shared.sender_count += 1;
         Sender {
             shared: self.shared.clone(),
@@ -64,10 +61,7 @@ impl<T> Sender<T> {
     /// Returns `Err(value)` when the buffer is at capacity or the channel
     /// is closed.
     pub fn try_send(&self, value: T) -> Result<(), T> {
-        let mut shared = self
-            .shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut shared = lock_unpoison(&self.shared);
         if shared.closed {
             return Err(value);
         }
@@ -88,27 +82,18 @@ impl<T> Sender<T> {
 
     /// Return whether the channel is closed.
     pub fn is_closed(&self) -> bool {
-        self.shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .closed
+        lock_unpoison(&self.shared).closed
     }
 
     /// Count of live sender handles.
     pub fn sender_strong_count(&self) -> usize {
-        self.shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .sender_count
+        lock_unpoison(&self.shared).sender_count
     }
 }
 
 impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
-        let mut shared = self
-            .shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut shared = lock_unpoison(&self.shared);
         shared.sender_count -= 1;
         if shared.sender_count != 0 {
             return;
@@ -134,11 +119,7 @@ impl<'a, T: Unpin> Future for SendFuture<'a, T> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let mut shared = this
-            .sender
-            .shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut shared = lock_unpoison(&this.sender.shared);
 
         if shared.closed {
             if let Some(id) = this.id.take() {
@@ -186,12 +167,12 @@ impl<'a, T: Unpin> Future for SendFuture<'a, T> {
 
 impl<'a, T> Drop for SendFuture<'a, T> {
     fn drop(&mut self) {
-        let waker = if let Some(id) = self.id
-            && let Ok(mut shared) = self.sender.shared.lock()
-            && let DeregisterOutcome::Forwarded(waker) =
-                shared.send_waiters.deregister_and_forward(id)
-        {
-            Some(waker)
+        let waker = if let Some(id) = self.id {
+            let mut shared = lock_unpoison(&self.sender.shared);
+            match shared.send_waiters.deregister_and_forward(id) {
+                DeregisterOutcome::Forwarded(waker) => Some(waker),
+                DeregisterOutcome::Unforwarded(()) | DeregisterOutcome::NoGrant => None,
+            }
         } else {
             None
         };
@@ -220,10 +201,7 @@ impl<T> Receiver<T> {
 
     /// Receive without waiting; `None` when the buffer is empty.
     pub fn try_recv(&mut self) -> Option<T> {
-        let mut shared = self
-            .shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut shared = lock_unpoison(&self.shared);
         let value = shared.buffer.pop_front();
         let waker = if value.is_some() {
             shared.send_waiters.grant_oldest(())
@@ -239,10 +217,7 @@ impl<T> Receiver<T> {
 
     /// Close the channel, waking every parked sender and receiver.
     pub fn close(&mut self) {
-        let mut shared = self
-            .shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut shared = lock_unpoison(&self.shared);
         shared.closed = true;
         let mut wakers = shared.send_waiters.grant_all(());
         wakers.extend(shared.recv_waiters.grant_all(()));
@@ -255,10 +230,7 @@ impl<T> Receiver<T> {
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
-        let mut shared = self
-            .shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut shared = lock_unpoison(&self.shared);
         shared.closed = true;
         let wakers = shared.send_waiters.grant_all(());
         drop(shared);
@@ -279,11 +251,7 @@ impl<'a, T> Future for RecvFuture<'a, T> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let mut shared = this
-            .receiver
-            .shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut shared = lock_unpoison(&this.receiver.shared);
         if let Some(value) = shared.buffer.pop_front() {
             if let Some(id) = this.id.take() {
                 shared.recv_waiters.deregister(id);
@@ -317,9 +285,8 @@ impl<'a, T> Future for RecvFuture<'a, T> {
 
 impl<'a, T> Drop for RecvFuture<'a, T> {
     fn drop(&mut self) {
-        if let Some(id) = self.id
-            && let Ok(mut shared) = self.receiver.shared.lock()
-        {
+        if let Some(id) = self.id {
+            let mut shared = lock_unpoison(&self.receiver.shared);
             shared.recv_waiters.deregister(id);
         }
     }

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use super::subscribers::{SubscriberRegistry, wake_drained};
+use super::wait_queue::lock_unpoison;
 
 /// Broadcast channel for one-to-many communication
 pub struct Broadcast<T> {
@@ -125,10 +126,7 @@ impl<T: Clone> BroadcastSender<T> {
         // Declared outside the lock so `state` unlocks before evicted values
         // drop even on unwind.
         let (receiver_count, wakers, evicted) = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = lock_unpoison(&self.state);
             if state.closed {
                 return Err(BroadcastError::Closed);
             }
@@ -160,21 +158,14 @@ impl<T: Clone> BroadcastSender<T> {
 
     /// Get the number of active receivers
     pub fn receiver_count(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .subscribers
-            .len()
+        lock_unpoison(&self.state).subscribers.len()
     }
 }
 
 impl<T> Drop for BroadcastSender<T> {
     fn drop(&mut self) {
         let wakers = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = lock_unpoison(&self.state);
             state.closed = true;
             state.subscribers.drain_wakers()
         };
@@ -197,10 +188,7 @@ impl<T: Clone> BroadcastReceiver<T> {
 
     /// Try to receive a message immediately
     pub fn try_recv(&mut self) -> Result<T, BroadcastError> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.state);
 
         let Some(&(oldest_seq, _)) = state.messages.front() else {
             if state.closed {
@@ -251,10 +239,7 @@ impl<T: Clone> BroadcastReceiver<T> {
 
     /// Clone this receiver to create a new independent receiver
     pub fn resubscribe(&self) -> BroadcastReceiver<T> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.state);
         let current_sequence = state.sequence;
         let id = state.subscribers.register(current_sequence);
 
@@ -267,10 +252,7 @@ impl<T: Clone> BroadcastReceiver<T> {
 
     /// Poll to receive a message, registering waker if empty.
     pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Result<T, BroadcastError>> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.state);
 
         let Some(&(oldest_seq, _)) = state.messages.front() else {
             if state.closed {
@@ -330,10 +312,7 @@ impl<T: Clone> Clone for BroadcastReceiver<T> {
 impl<T> Drop for BroadcastReceiver<T> {
     fn drop(&mut self) {
         let evicted = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = lock_unpoison(&self.state);
             state.subscribers.remove(self.id);
             let min_position = state.subscribers.min_cursor().unwrap_or(state.sequence);
             state.reclaim_messages(min_position, false)
@@ -362,11 +341,7 @@ impl<'a, T> Drop for BroadcastRecv<'a, T> {
         // (and retain until overwritten). This mirrors `WatchChanged::drop`. The
         // future holds `&mut BroadcastReceiver`, so it is the unique registrant
         // for this receiver id — clearing here cannot drop another future's waker.
-        let mut state = self
-            .receiver
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_unpoison(&self.receiver.state);
         let id = self.receiver.id;
         if let Some(subscriber) = state.subscribers.get_mut(id) {
             subscriber.waker = None;
