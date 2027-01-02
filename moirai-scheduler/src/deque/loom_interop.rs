@@ -9,17 +9,9 @@
 //! index and gate protocol through the atomic aliases and observes values
 //! only through the endpoint return channel.
 
+// Select the synchronization provider once. Each consumer imports only
+// its own atomic operations, including the standalone resize-gate model.
 #[cfg(loom)]
-pub(crate) use loom::sync::Arc;
+pub(crate) use loom::sync::{Arc, atomic};
 #[cfg(not(loom))]
-pub(crate) use std::sync::Arc;
-
-#[cfg(loom)]
-pub(crate) mod atomic {
-    pub(crate) use loom::sync::atomic::{AtomicIsize, AtomicPtr, AtomicUsize, Ordering, fence};
-}
-
-#[cfg(not(loom))]
-pub(crate) mod atomic {
-    pub(crate) use std::sync::atomic::{AtomicIsize, AtomicPtr, AtomicUsize, Ordering, fence};
-}
+pub(crate) use std::sync::{Arc, atomic};

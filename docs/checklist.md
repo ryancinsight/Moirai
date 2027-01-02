@@ -10,6 +10,16 @@ Parallel, Transport and Iterator. GPU advances separately to 0.14.0 in the
 same release. Runtime, QUIC, WebView and the Python wheel remain outside
 this release.
 
+### Scheduler 0.15.4 [patch]
+
+- [x] [patch] Compile the resize model with warnings denied and run all four scheduler Loom targets without changing the model bounds (#1047).
+- [ ] [patch] Verify hosted checks and the published scheduler archive.
+
+### Scheduler 0.15.3 [patch]
+
+- [x] [patch] Observe zero owner-thread host allocations across growth and shrink and eleven matched Mnemosyne allocations and frees. Verify recovery after a claim unwinds and preserve endpoint unwind traits.
+- [ ] [patch] Qualify hosted checks and the registry archive after approval. Audit the shared endpoint separately.
+
 ### Core 0.15.4 [patch]
 
 - [x] [patch] Verify exact modes, public admission and cleanup under four inherited masks (#1055).

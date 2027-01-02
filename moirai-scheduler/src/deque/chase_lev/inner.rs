@@ -1,14 +1,16 @@
 //! Shared state of a Chase-Lev deque: indices, storage pointer, and lifecycle.
 
+mod resize;
+
 use super::super::reclaim::{DeferredReclaim, DequeReclaimPolicy, DequeReclaimState};
 use super::capacity::DequeCapacity;
 use super::{
     gate::{ResizeGate, StealAccessGuard},
-    storage::Array,
+    storage::{Array, Generation},
 };
 use crate::deque::loom_interop::atomic::{AtomicIsize, AtomicPtr, Ordering};
 use moirai_core::CacheAligned;
-use std::{marker::PhantomData, sync::Mutex};
+use std::{cell::RefCell, marker::PhantomData, panic::AssertUnwindSafe};
 
 // Compile-time guarantee of the false-sharing fix: wrapping `bottom`/`top` in
 // `CacheAligned` forces the whole deque to ≥64-byte alignment, so two deques in
@@ -29,8 +31,13 @@ where
     pub(crate) bottom: CacheAligned<AtomicIsize>,
     pub(crate) top: CacheAligned<AtomicIsize>,
     pub(super) array: AtomicPtr<Array<T>>,
-    pub(super) retired_arrays: Mutex<Vec<*mut Array<T>>>,
-    pub(super) resize_gate: ResizeGate,
+    // Only this cell needs an unwind-safety proof. Allocation and copying
+    // precede the handoff. Between linking the old head and publishing the
+    // new pointer there is no user code, allocation or fallible operation.
+    // Reclamation detaches before dropping. Unwinding releases the borrow
+    // before opening the gate and leaves a complete published generation.
+    generations: AssertUnwindSafe<RefCell<Generation<T>>>,
+    resize_gate: ResizeGate,
     pub(crate) reclaim: P::State,
     policy: PhantomData<P>,
 }
@@ -39,19 +46,28 @@ impl<T, P> ChaseLevInner<T, P>
 where
     P: DequeReclaimPolicy,
 {
+    /// Only the non-cloneable, non-Sync owner changes generations. Thieves
+    /// never touch the cell. The gate drains readers before the borrow, and
+    /// the borrow ends before the gate reopens, including during unwinding.
+    fn with_generation<R>(&self, operation: impl FnOnce(&mut Generation<T>) -> R) -> R {
+        let _claim = self.resize_gate.claim(|| {});
+        let mut head = self.generations.borrow_mut();
+        operation(&mut head)
+    }
+
     pub(super) fn enter_steal_access(&self) -> StealAccessGuard<'_> {
         self.resize_gate.enter(|| {}, || {})
     }
 
     pub(super) fn new(capacity: DequeCapacity<T>) -> Self {
         let capacity = capacity.get();
-        let array = Box::new(Array::new(capacity, 0));
+        let generation = Generation::new(capacity, 0);
 
         Self {
             bottom: CacheAligned::new(AtomicIsize::new(0)),
             top: CacheAligned::new(AtomicIsize::new(0)),
-            array: AtomicPtr::new(Box::into_raw(array)),
-            retired_arrays: Mutex::new(Vec::new()),
+            array: AtomicPtr::new(std::ptr::from_ref(generation.array()).cast_mut()),
+            generations: AssertUnwindSafe(RefCell::new(generation)),
             resize_gate: ResizeGate::new(),
             reclaim: P::State::default(),
             policy: PhantomData,
@@ -93,34 +109,12 @@ where
         // atomic backends (loom's atomics expose no `get_mut`).
         let top = self.top.0.load(Ordering::Relaxed);
         let bottom = self.bottom.0.load(Ordering::Relaxed);
-        let array_ptr = self.array.load(Ordering::Relaxed);
-
-        if !array_ptr.is_null() {
-            // SAFETY: exclusive &mut self in drop; array_ptr originated from
-            // Box::into_raw and no concurrent access can exist during drop.
-            let array = unsafe { Box::from_raw(array_ptr) };
-            let len = bottom.wrapping_sub(top);
-            for i in 0..len {
-                let index = top.wrapping_add(i);
-                // SAFETY: indices span exactly the live window top..bottom;
-                // read() moves each stored value out for its one true drop.
-                unsafe {
-                    drop(array.read(index));
-                }
-            }
-        }
-
-        let retired_arrays = self
-            .retired_arrays
-            .get_mut()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for array_ptr in retired_arrays.drain(..) {
-            // SAFETY: exclusive &mut self in drop outranks any quiescent
-            // stealer references; retired pointers are Box::into_raw origins
-            // freed exactly once here.
-            unsafe {
-                drop(Box::from_raw(array_ptr));
-            }
+        let head = self.generations.get_mut();
+        let len = bottom.wrapping_sub(top);
+        for i in 0..len {
+            // SAFETY: exclusive access to the current ring and exactly the
+            // live indices. The generation chain only releases backing storage.
+            unsafe { drop(head.array().read(top.wrapping_add(i))) };
         }
     }
 }
@@ -135,7 +129,10 @@ where
 {
 }
 
-// SAFETY: all shared access is arbitrated by the top/bottom index protocol
+// SAFETY: the generations RefCell is private and accessed only under the
+// exclusive resize claim by the single owner, or during exclusive Drop.
+// Thieves read only the atomic pointer and never the cell or its borrow flag.
+// All shared access is arbitrated by the top/bottom index protocol
 // and the reclamation policy's epoch accounting; slot contents are touched
 // only by the thread that won the claiming CAS.
 unsafe impl<T, P> Sync for ChaseLevInner<T, P>
@@ -144,4 +141,68 @@ where
     P: DequeReclaimPolicy,
     P::State: Sync,
 {
+}
+
+#[cfg(test)]
+impl<T, P: DequeReclaimPolicy> super::endpoints::ChaseLevDeque<T, P> {
+    pub(crate) fn retired_array_count(&self) -> usize {
+        self.inner.with_generation(|head| head.retired_count())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{ChaseLevDeque, DequeCapacity};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    #[test]
+    fn chase_lev_deque_recovers_after_generation_claim_unwinds() {
+        let _trace = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_test_writer()
+                .with_span_events(tracing_subscriber::fmt::format::FmtSpan::FULL)
+                .finish(),
+        );
+        let mut deque = tracing::info_span!("arrange").in_scope(|| {
+            let mut deque = ChaseLevDeque::<usize>::new(DequeCapacity::minimum());
+            for item in 0..40 {
+                deque.push(item);
+            }
+            deque
+        });
+        tracing::info_span!("act").in_scope(|| {
+            let unwind = catch_unwind(AssertUnwindSafe(|| {
+                deque
+                    .inner
+                    .with_generation(|_| panic!("generation update interrupted"));
+            }));
+            assert_eq!(
+                unwind
+                    .expect_err("claimed operation must unwind")
+                    .downcast_ref::<&str>(),
+                Some(&"generation update interrupted")
+            );
+
+            // A rejected nested claim must never drop the outer guard.
+            deque.inner.with_generation(|_| {
+                let claimed = deque.inner.resize_gate.state();
+                assert_ne!(claimed, 0);
+                let nested = catch_unwind(AssertUnwindSafe(|| deque.inner.with_generation(|_| ())));
+                assert!(nested.is_err());
+                assert_eq!(deque.inner.resize_gate.state(), claimed);
+            });
+            for item in 40..80 {
+                deque.push(item);
+            }
+        });
+        tracing::info_span!("assert").in_scope(|| {
+            assert_eq!(deque.inner.resize_gate.state(), 0);
+            assert_eq!(deque.retired_array_count(), 3);
+            for item in (0..80).rev() {
+                assert_eq!(deque.pop(), Some(item));
+            }
+            assert_eq!(deque.pop(), None);
+        });
+    }
 }

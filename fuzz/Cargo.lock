@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.15.2"
+version = "0.15.4"
 dependencies = [
  "loom",
  "mnemosyne-memory",
