@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/rust-release.yml'
       - 'scripts/tests/test_rust_release_workflow.py'
+      - 'scripts/tests/test_rust_release_cohort.py'
+      - 'scripts/tests/rust_release_cohort.json'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '**/Cargo.toml'
@@ -42,10 +44,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      # The contract tests read this workflow and run the pinned Atlas
-      # planner, so they run whenever either changes.
+      # The contract tests read this workflow, the cohort selector and the
+      # manifests, and run the pinned Atlas planner, so they run whenever any
+      # of them changes.
       - name: Release workflow contract tests
-        run: python3 -m unittest scripts/tests/test_rust_release_workflow.py
+        run: python3 -m unittest scripts/tests/test_rust_release_workflow.py scripts/tests/test_rust_release_cohort.py
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.97.0
@@ -130,4 +133,4 @@ jobs:
     with:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
-      cohort-json: '{}'
+      cohort-json: '{"moirai-utils":"0.14.1","moirai-gpu":"0.14.1","moirai-core":"0.16.0","moirai-pal":"0.16.0","moirai-scheduler":"0.16.0","moirai-sync":"0.15.0","moirai-executor":"0.16.0","moirai-transport":"0.16.0","moirai-async-macros":"0.14.0","moirai-async":"0.16.0","moirai-iter":"0.16.0","moirai-parallel":"0.16.0","moirai-tls":"0.16.0","moirai-http":"0.16.0","moirai-quic":"0.14.0","moirai-runtime":"0.16.0"}'

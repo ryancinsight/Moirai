@@ -655,7 +655,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1148,9 +1148,9 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-backend"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19ebf141b92385ecdeabdbcf219c56e7ae526bd2f97bd1226addb976b2e1bcb7"
+checksum = "8975915b52b056ffe4d33a17a8d2ee2f56d43293ddedab3f9203033b8064e711"
 dependencies = [
  "libc",
  "mnemosyne-memory-core",
@@ -1191,9 +1191,9 @@ dependencies = [
 
 [[package]]
 name = "mnemosyne-memory"
-version = "0.17.0"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8e316211baa27651d11546d2996b98e86642e5079063bdede77205c70f82e25"
+checksum = "667edda2e98566dfd87d95a427417607b81a18bf26fbe6297d7c69ac292d4b4f"
 dependencies = [
  "mnemosyne-arena",
  "mnemosyne-backend",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "aequitas",
  "criterion",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async-macros"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "quote",
  "syn 3.0.15",
@@ -1284,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.15.4"
+version = "0.16.0"
 dependencies = [
  "aequitas",
  "bytemuck",
@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-executor"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "criterion",
  "loom",
@@ -1350,7 +1350,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "http",
  "httparse",
@@ -1365,7 +1365,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-iter"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "criterion",
  "futures",
@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-pal"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -1426,7 +1426,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-parallel"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "criterion",
  "melinoe",
@@ -1446,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-quic"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "futures",
  "moirai-async",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-runtime"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "criterion",
  "fastrand",
@@ -1492,7 +1492,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-scheduler"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "criterion",
  "loom",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-sync"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "criterion",
  "libc",
@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-tls"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "futures-rustls",
  "moirai-async",
@@ -1555,7 +1555,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-transport"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -2183,7 +2183,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2352,7 +2352,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2615,7 +2615,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3042,7 +3042,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
