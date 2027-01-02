@@ -46,41 +46,122 @@ impl fmt::Display for IdleHookRegistrationError {
 
 impl std::error::Error for IdleHookRegistrationError {}
 
+/// Slot storage guarded by one mutex so generation counters update atomically
+/// with slot occupancy.
+struct RegistrySlots {
+    hooks: [Option<IdleHook>; MAX_IDLE_HOOKS],
+    generations: [u64; MAX_IDLE_HOOKS],
+}
+
+impl fmt::Debug for RegistrySlots {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RegistrySlots")
+            .field("active", &self.hooks.iter().flatten().count())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Fixed-capacity registry used by the process-wide API and isolated tests.
+#[derive(Debug)]
 struct HookRegistry {
-    hooks: Mutex<[Option<IdleHook>; MAX_IDLE_HOOKS]>,
+    hooks: Mutex<RegistrySlots>,
 }
 
 impl HookRegistry {
     const fn new() -> Self {
         Self {
-            hooks: Mutex::new([None; MAX_IDLE_HOOKS]),
+            hooks: Mutex::new(RegistrySlots {
+                hooks: [None; MAX_IDLE_HOOKS],
+                generations: [0; MAX_IDLE_HOOKS],
+            }),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, [Option<IdleHook>; MAX_IDLE_HOOKS]> {
+    fn lock(&self) -> MutexGuard<'_, RegistrySlots> {
         self.hooks
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn insert_in_first_empty(
+        slots: &mut RegistrySlots,
+        hook: IdleHook,
+    ) -> Result<(usize, u64), IdleHookRegistrationError> {
+        let Some(index) = slots.hooks.iter().position(Option::is_none) else {
+            return Err(IdleHookRegistrationError::CapacityExhausted);
+        };
+        let generation = slots.generations[index].wrapping_add(1);
+        slots.generations[index] = generation;
+        slots.hooks[index] = Some(hook);
+        Ok((index, generation))
     }
 
     fn register(&self, hook: IdleHook) -> Result<(), IdleHookRegistrationError> {
-        let mut hooks = self.lock();
-        let Some(slot) = hooks.iter_mut().find(|entry| entry.is_none()) else {
-            return Err(IdleHookRegistrationError::CapacityExhausted);
-        };
-        *slot = Some(hook);
-        Ok(())
+        let mut slots = self.lock();
+        Self::insert_in_first_empty(&mut slots, hook).map(|_| ())
+    }
+
+    fn register_once(&self, hook: IdleHook) -> Result<bool, IdleHookRegistrationError> {
+        let mut slots = self.lock();
+        if slots
+            .hooks
+            .iter()
+            .flatten()
+            .any(|&existing| core::ptr::fn_addr_eq(existing, hook))
+        {
+            return Ok(false);
+        }
+        Self::insert_in_first_empty(&mut slots, hook).map(|_| true)
+    }
+
+    fn register_scoped_slot(
+        &self,
+        hook: IdleHook,
+    ) -> Result<(usize, u64), IdleHookRegistrationError> {
+        let mut slots = self.lock();
+        Self::insert_in_first_empty(&mut slots, hook)
+    }
+
+    fn unregister_slot(&self, slot: usize, generation: u64) {
+        let mut slots = self.lock();
+        if slots.generations.get(slot).copied() == Some(generation) {
+            slots.hooks[slot] = None;
+            slots.generations[slot] = generation.wrapping_add(1);
+        }
     }
 
     fn run(&self) {
         let snapshot = {
-            let hooks = self.lock();
-            *hooks
+            let slots = self.lock();
+            slots.hooks
         };
         for hook in snapshot.into_iter().flatten() {
             hook();
         }
+    }
+}
+
+/// RAII handle that releases its worker idle-hook slot on drop.
+///
+/// The slot is cleared only if its generation still matches this handle, so a
+/// stale handle cannot remove a hook registered after the slot was reused.
+#[derive(Debug)]
+pub struct IdleHookGuard {
+    slot: usize,
+    generation: u64,
+    #[cfg(test)]
+    target: Option<std::sync::Arc<HookRegistry>>,
+}
+
+impl Drop for IdleHookGuard {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        if let Some(target) = &self.target {
+            target.unregister_slot(self.slot, self.generation);
+            return;
+        }
+        registry().unregister_slot(self.slot, self.generation);
     }
 }
 
@@ -110,6 +191,37 @@ fn registry() -> &'static HookRegistry {
 /// drains the jobs already queued, and then resumes the panic.
 pub fn register_idle_hook(hook: IdleHook) -> Result<(), IdleHookRegistrationError> {
     registry().register(hook)
+}
+
+/// Registers `hook` only if an identical function pointer is not already
+/// present in the process-wide idle-hook registry.
+///
+/// Returns `Ok(true)` when a new slot was allocated and `Ok(false)` when `hook`
+/// was already registered (even if the registry is full).
+///
+/// # Errors
+/// Returns [`IdleHookRegistrationError::CapacityExhausted`] when `hook` is not
+/// yet registered and all [`MAX_IDLE_HOOKS`] slots are occupied.
+pub fn register_idle_hook_once(hook: IdleHook) -> Result<bool, IdleHookRegistrationError> {
+    registry().register_once(hook)
+}
+
+/// Registers `hook` and returns an [`IdleHookGuard`] that frees its slot when
+/// dropped.
+///
+/// # Errors
+/// Returns [`IdleHookRegistrationError::CapacityExhausted`] when all
+/// [`MAX_IDLE_HOOKS`] slots are occupied.
+pub fn register_idle_hook_scoped(
+    hook: IdleHook,
+) -> Result<IdleHookGuard, IdleHookRegistrationError> {
+    let (slot, generation) = registry().register_scoped_slot(hook)?;
+    Ok(IdleHookGuard {
+        slot,
+        generation,
+        #[cfg(test)]
+        target: None,
+    })
 }
 
 /// Runs the hooks registered for the calling worker.

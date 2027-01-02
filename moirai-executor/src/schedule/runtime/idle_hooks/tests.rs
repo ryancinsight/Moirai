@@ -91,9 +91,71 @@ fn panic_stops_snapshot_without_poisoning_registration() {
             .hooks
             .lock()
             .expect("callback held no registry lock")
+            .hooks
             .iter()
             .flatten()
             .count(),
         3
     );
+}
+
+#[test]
+fn register_once_deduplicates_and_consumes_one_slot() {
+    let registry = HookRegistry::new();
+    assert_eq!(registry.register_once(first), Ok(true));
+    assert_eq!(registry.register_once(first), Ok(false));
+    assert_eq!(registry.register_once(second), Ok(true));
+    assert_eq!(registry.register_once(second), Ok(false));
+    assert_eq!(
+        registry.lock().hooks.iter().flatten().count(),
+        2,
+        "re-registering the same hook must consume only one slot"
+    );
+    registry.run();
+    assert_eq!(take_calls(), [1, 2]);
+}
+
+#[test]
+fn register_once_returns_false_even_when_registry_is_full_if_already_present() {
+    let registry = HookRegistry::new();
+    assert_eq!(registry.register_once(first), Ok(true));
+    for _ in 1..MAX_IDLE_HOOKS {
+        assert_eq!(registry.register(second), Ok(()));
+    }
+    assert_eq!(registry.register_once(first), Ok(false));
+    fn third() {}
+    assert_eq!(
+        registry.register_once(third),
+        Err(IdleHookRegistrationError::CapacityExhausted)
+    );
+}
+
+#[test]
+fn scoped_guard_releases_slot_for_reuse_and_ignores_reoccupied_slot() {
+    let registry = Arc::new(HookRegistry::new());
+    let (slot, generation) = registry
+        .register_scoped_slot(first)
+        .expect("slot available");
+    let guard = super::IdleHookGuard {
+        slot,
+        generation,
+        target: Some(Arc::clone(&registry)),
+    };
+    registry.run();
+    assert_eq!(take_calls(), [1]);
+
+    drop(guard);
+    assert_eq!(registry.lock().hooks.iter().flatten().count(), 0);
+    registry.run();
+    assert!(take_calls().is_empty());
+
+    // Reoccupy the freed slot and confirm a stale generation cannot clear it.
+    let (reused_slot, reused_gen) = registry
+        .register_scoped_slot(second)
+        .expect("freed slot is reusable");
+    assert_eq!(reused_slot, slot);
+    assert_ne!(reused_gen, generation);
+    registry.unregister_slot(slot, generation);
+    registry.run();
+    assert_eq!(take_calls(), [2]);
 }

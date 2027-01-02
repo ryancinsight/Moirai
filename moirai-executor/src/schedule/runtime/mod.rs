@@ -12,7 +12,8 @@ pub mod worker;
 mod tests;
 
 pub use idle_hooks::{
-    IdleHook, IdleHookRegistrationError, MAX_IDLE_HOOKS, register_idle_hook, run_idle_hooks,
+    IdleHook, IdleHookGuard, IdleHookRegistrationError, MAX_IDLE_HOOKS, register_idle_hook,
+    register_idle_hook_once, register_idle_hook_scoped, run_idle_hooks,
 };
 pub use types::{ScheduleMetrics, SchedulerScope, ThreadScheduler};
 

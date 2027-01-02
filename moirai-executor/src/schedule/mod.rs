@@ -30,8 +30,10 @@ pub use runtime::{
     ContendedWakeDecision, DiagnosticWakeDecision, EmptyWakeDecision, SaturatedWakeDecision,
 };
 pub use runtime::{
-    IdleHook, IdleHookRegistrationError, MAX_IDLE_HOOKS, ScheduleMetrics, SchedulerScope,
-    ThreadScheduler,
+    IdleHook, IdleHookGuard, IdleHookRegistrationError, MAX_IDLE_HOOKS, ScheduleMetrics,
+    SchedulerScope, ThreadScheduler,
 };
-pub use runtime::{register_idle_hook, run_idle_hooks};
+pub use runtime::{
+    register_idle_hook, register_idle_hook_once, register_idle_hook_scoped, run_idle_hooks,
+};
 pub use seam::{DataParallel, SchedulerControl, WorkScheduler, WorkSubmit};
