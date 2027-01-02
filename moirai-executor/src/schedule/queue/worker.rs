@@ -117,7 +117,10 @@ impl WorkerQueues {
     ) -> Option<ScheduledJob> {
         // Pre-credit `len` before publishing into the injector so a concurrent
         // consumer/thief that dequeues the job can never decrement `len` past 0.
-        self.len.fetch_add(1, Ordering::Release);
+        // `LockFreeQueue::try_enqueue` publishes with `Release` (and
+        // `try_dequeue` loads with `Acquire`), ordering this relaxed increment
+        // before the item becomes visible.
+        self.len.fetch_add(1, Ordering::Relaxed);
         match self.injector.try_enqueue((priority, job)) {
             Ok(()) => None,
             Err((_priority, job)) => {
