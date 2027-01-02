@@ -8,7 +8,7 @@ use moirai_core::{
 };
 
 use super::super::super::{class::WorkClass, job::ScheduledJob};
-use super::super::types::{ThreadScheduler, get_current_worker_id};
+use super::super::types::ThreadScheduler;
 use super::super::worker::{
     JOIN_FAST_SPIN_ATTEMPTS, is_quiescent, lock_mutex, notify_quiescent, wake_worker,
 };
@@ -59,7 +59,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
     /// past the last worker. It is a lane identity, never an index into the
     /// worker set.
     pub(crate) fn caller_lane_id(&self) -> usize {
-        get_current_worker_id().unwrap_or_else(|| self.worker_count())
+        self.own_worker_id().unwrap_or_else(|| self.worker_count())
     }
 
     /// Schedule a job, dropping it if admission refuses it.
@@ -187,7 +187,7 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
         let admitting = job
             .take()
             .expect("invariant: job is present before admission");
-        let rejected = if get_current_worker_id() == Some(worker_index) {
+        let rejected = if self.own_worker_id() == Some(worker_index) {
             self.inner.workers[worker_index]
                 .lifo_slot
                 .try_push(admitting)

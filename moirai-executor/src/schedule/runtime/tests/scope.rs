@@ -596,3 +596,102 @@ fn blocking_scope_runs_jobs_refused_by_a_shutdown_during_the_body() {
         "a shutdown refusal is not counted as backpressure"
     );
 }
+
+#[test]
+fn cross_scheduler_refused_scope_job_reports_target_caller_lane_id() {
+    let outer = ThreadScheduler::new(4, "test-cross-outer").unwrap();
+    let observed_lanes = std::sync::Mutex::new(Vec::new());
+
+    // Run on every worker of the 4-worker outer scheduler and trigger a
+    // caller-run scoped job on a distinct 2-worker inner scheduler. Because the
+    // outer worker does not belong to `inner`, `inner` must report its calling
+    // lane (`inner.worker_count() == 2`), never the outer worker's id (which
+    // would collide with `inner`'s own workers 0/1 or exceed `0..=2` for 3).
+    for hint in 0..4 {
+        let observed_lanes = &observed_lanes;
+        outer
+            .scope::<SyncTask, _>(Priority::Normal, Some(hint), |outer_scope| {
+                outer_scope.spawn(move |_| {
+                    let inner = ThreadScheduler::new(2, "test-cross-inner").unwrap();
+                    assert_eq!(inner.caller_lane_id(), 2);
+                    let mut lane = None;
+                    inner
+                        .scope::<SyncTask, _>(Priority::Normal, None, |inner_scope| {
+                            inner_scope.spawn(|lane_id| {
+                                lane = Some(lane_id);
+                            })?;
+                            inner.shutdown();
+                            Ok(())
+                        })
+                        .expect("refused inner job runs on calling lane");
+                    observed_lanes
+                        .lock()
+                        .unwrap()
+                        .push(lane.expect("inner job ran"));
+                })?;
+                Ok(())
+            })
+            .expect("outer scope completes");
+    }
+
+    let lanes = observed_lanes.into_inner().unwrap();
+    assert_eq!(lanes, vec![2, 2, 2, 2]);
+    outer.shutdown();
+}
+
+#[test]
+fn cross_scheduler_submit_does_not_claim_target_lifo_slot() {
+    let outer = ThreadScheduler::new(1, "test-cross-lifo-outer").unwrap();
+    let inner = Arc::new(ThreadScheduler::new(1, "test-cross-lifo-inner").unwrap());
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(0);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
+
+    // Park `inner`'s sole worker 0 inside a job so any subsequent submission
+    // stays queued until we inspect `lifo_slot`.
+    inner
+        .schedule::<SyncTask, _>(Priority::Normal, Some(0), move |_| {
+            entered_tx.send(()).expect("signal inner worker busy");
+            release_rx.recv().expect("release inner worker");
+        })
+        .expect("schedule blocker on inner");
+    entered_rx.recv().expect("inner worker entered blocker");
+
+    let inner_clone = Arc::clone(&inner);
+    let (ran_tx, ran_rx) = std::sync::mpsc::sync_channel(1);
+    let lifo_state = Arc::new(AtomicUsize::new(usize::MAX));
+    let lifo_state_clone = Arc::clone(&lifo_state);
+    outer
+        .scope::<SyncTask, _>(Priority::Normal, Some(0), |scope| {
+            scope.spawn(move |outer_worker_id| {
+                assert_eq!(outer_worker_id, 0);
+                // Even though TLS `current_worker_id` is `Some(0)` from `outer`,
+                // submitting to `inner` worker 0 is an external submission and
+                // must NOT push into `inner`'s worker-local `lifo_slot`.
+                inner_clone
+                    .schedule::<SyncTask, _>(Priority::Normal, Some(0), move |_| {
+                        ran_tx.send(()).expect("inner job executed");
+                    })
+                    .expect("external submit to inner succeeds");
+                lifo_state_clone.store(
+                    inner_clone.inner.workers[0]
+                        .lifo_slot
+                        .state
+                        .load(Ordering::Acquire) as usize,
+                    Ordering::Release,
+                );
+            })?;
+            Ok(())
+        })
+        .expect("outer scope completes");
+
+    assert_eq!(
+        lifo_state.load(Ordering::Acquire),
+        0,
+        "foreign scheduler worker 0 must not populate target scheduler's lifo_slot"
+    );
+
+    release_tx.send(()).expect("unblock inner worker");
+    ran_rx.recv().expect("queued inner job runs");
+    inner.shutdown();
+    outer.shutdown();
+}
