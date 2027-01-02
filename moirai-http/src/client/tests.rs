@@ -20,7 +20,13 @@ fn seed_stale_pooled_connection(client: &HttpClient, origin: &Origin, listener: 
         .accept()
         .expect("server must accept pooled connection");
     drop(stale);
-    client.pool.put(origin.clone(), connection, 1);
+    client.pool.put(
+        origin.clone(),
+        connection,
+        1,
+        client.max_idle_total,
+        client.idle_timeout,
+    );
 }
 
 #[test]
@@ -119,4 +125,12 @@ fn redirect_target_rejects_https_downgrade() {
     let upgraded = resolve_redirect_target(&http, "https://example.com/secure")
         .expect("http -> https upgrade allowed");
     assert!(upgraded.is_secure());
+}
+
+#[test]
+fn set_max_idle_total_updates_client_cap() {
+    let mut client = HttpClient::new();
+    assert_eq!(client.max_idle_total, DEFAULT_MAX_IDLE_TOTAL);
+    client.set_max_idle_total(2);
+    assert_eq!(client.max_idle_total, 2);
 }
