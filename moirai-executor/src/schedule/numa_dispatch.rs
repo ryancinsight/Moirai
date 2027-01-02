@@ -17,6 +17,13 @@ use themis::{AffinityChange, CpuTopology, NumaNodeId, ThreadAffinity, bind_curre
 use super::class::SyncTask;
 use super::runtime::ThreadScheduler;
 
+static CACHED_TOPOLOGY: std::sync::OnceLock<Option<CpuTopology>> = std::sync::OnceLock::new();
+
+#[inline]
+fn cached_topology() -> Option<&'static CpuTopology> {
+    CACHED_TOPOLOGY.get_or_init(CpuTopology::detect).as_ref()
+}
+
 /// RAII guard restoring the calling thread's prior CPU affinity on drop.
 #[derive(Debug)]
 pub struct ScopedAffinityGuard {
@@ -49,8 +56,8 @@ impl ScopedAffinityGuard {
     /// detection fails, or `node` has no reported processors.
     #[must_use]
     pub fn bind_to_numa_node(node: NumaNodeId) -> Self {
-        match CpuTopology::detect() {
-            Some(topology) => Self::bind_to_numa_node_in(&topology, node),
+        match cached_topology() {
+            Some(topology) => Self::bind_to_numa_node_in(topology, node),
             None => Self {
                 change: None,
                 _not_send: PhantomData,
@@ -81,6 +88,63 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
     ThreadScheduler<BLOCKING_QUEUE_CAPACITY, SPIN_LIMIT>
 {
     /// Execute a batch of `(optional_numa_node, task)` items across this
+    /// scheduler's worker pool without per-task `Box` allocation, binding each
+    /// task to its preferred NUMA node for the duration of its execution when
+    /// supported.
+    ///
+    /// Zero items return immediately; a single item runs inline with zero
+    /// scheduler overhead.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the underlying scoped dispatch is refused (for
+    /// example, while shutting down) or if an inline single-item task panics.
+    pub fn execute_affinity_items<'scope, I, F>(&self, items: I) -> ExecutorResult<()>
+    where
+        I: IntoIterator<Item = (Option<NumaNodeId>, F)>,
+        I::IntoIter: ExactSizeIterator,
+        F: FnOnce() + Send + 'scope,
+    {
+        if self.is_shutting_down() {
+            return Err(ExecutorError::ShuttingDown);
+        }
+        let mut iter = items.into_iter();
+        match iter.len() {
+            0 => Ok(()),
+            1 => {
+                if let Some((node, task)) = iter.next() {
+                    let _guard = node.map(ScopedAffinityGuard::bind_to_numa_node);
+                    return std::panic::catch_unwind(std::panic::AssertUnwindSafe(task))
+                        .map_err(|_| ExecutorError::SpawnFailed(moirai_core::TaskError::Panicked));
+                }
+                Ok(())
+            }
+            _ => {
+                let mut topology: Option<Option<&'static CpuTopology>> = None;
+                self.scope::<SyncTask, _>(Priority::Normal, None, |scope| {
+                    for (node, task) in iter {
+                        let topo = if node.is_some() {
+                            *topology.get_or_insert_with(cached_topology)
+                        } else {
+                            None
+                        };
+                        scope.spawn(move |_lane| {
+                            let _guard = match (topo, node) {
+                                (Some(t), Some(n)) => {
+                                    Some(ScopedAffinityGuard::bind_to_numa_node_in(t, n))
+                                }
+                                _ => None,
+                            };
+                            task();
+                        })?;
+                    }
+                    Ok(())
+                })
+            }
+        }
+    }
+
+    /// Execute a batch of `(optional_numa_node, task)` items across this
     /// scheduler's worker pool, binding each task to its preferred NUMA node
     /// for the duration of its execution when supported.
     ///
@@ -93,44 +157,9 @@ impl<const BLOCKING_QUEUE_CAPACITY: usize, const SPIN_LIMIT: usize>
     /// example, while shutting down).
     pub fn execute_affinity_batch<'scope>(
         &self,
-        mut tasks: Vec<AffinityTask<'scope>>,
+        tasks: Vec<AffinityTask<'scope>>,
     ) -> ExecutorResult<()> {
-        if self.is_shutting_down() {
-            return Err(ExecutorError::ShuttingDown);
-        }
-        match tasks.len() {
-            0 => Ok(()),
-            1 => {
-                if let Some((node, task)) = tasks.pop() {
-                    let _guard = node.map(ScopedAffinityGuard::bind_to_numa_node);
-                    return std::panic::catch_unwind(std::panic::AssertUnwindSafe(task))
-                        .map_err(|_| ExecutorError::SpawnFailed(moirai_core::TaskError::Panicked));
-                }
-                Ok(())
-            }
-            _ => {
-                let topology = tasks
-                    .iter()
-                    .any(|(node, _)| node.is_some())
-                    .then(CpuTopology::detect)
-                    .flatten();
-                let topology_ref = topology.as_ref();
-                self.scope::<SyncTask, _>(Priority::Normal, None, |scope| {
-                    for (node, task) in tasks {
-                        scope.spawn(move |_lane| {
-                            let _guard = match (topology_ref, node) {
-                                (Some(topo), Some(n)) => {
-                                    Some(ScopedAffinityGuard::bind_to_numa_node_in(topo, n))
-                                }
-                                _ => None,
-                            };
-                            task();
-                        })?;
-                    }
-                    Ok(())
-                })
-            }
-        }
+        self.execute_affinity_items(tasks)
     }
 }
 
@@ -194,6 +223,56 @@ mod tests {
                 }),
             )])
             .expect_err("single-task panic must return Err");
+        assert!(matches!(
+            err,
+            ExecutorError::SpawnFailed(moirai_core::TaskError::Panicked)
+        ));
+    }
+
+    #[test]
+    fn cached_topology_returns_consistent_pointer() {
+        let first = cached_topology().map(core::ptr::from_ref);
+        let second = cached_topology().map(core::ptr::from_ref);
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn execute_affinity_items_runs_inline_and_concurrently_without_boxing() {
+        let scheduler: ThreadScheduler =
+            ThreadScheduler::new(2, "numa-items-test").expect("scheduler");
+        let total = AtomicUsize::new(0);
+        let empty: [(Option<NumaNodeId>, fn()); 0] = [];
+        scheduler.execute_affinity_items(empty).expect("empty");
+        assert_eq!(total.load(Ordering::Relaxed), 0);
+
+        scheduler
+            .execute_affinity_items([(Some(NumaNodeId::ZERO), || {
+                total.fetch_add(3, Ordering::Relaxed);
+            })])
+            .expect("single");
+        assert_eq!(total.load(Ordering::Relaxed), 3);
+
+        let batch = [
+            (Some(NumaNodeId::ZERO), 10usize),
+            (None, 20usize),
+            (Some(NumaNodeId::ZERO), 30usize),
+        ]
+        .into_iter()
+        .map(|(node, delta)| {
+            let total_ref = &total;
+            (node, move || {
+                total_ref.fetch_add(delta, Ordering::Relaxed);
+            })
+        })
+        .collect::<Vec<_>>();
+        scheduler.execute_affinity_items(batch).expect("batch");
+        assert_eq!(total.load(Ordering::Relaxed), 63);
+
+        let err = scheduler
+            .execute_affinity_items([(None, || {
+                panic!("item boom");
+            })])
+            .expect_err("single-item panic must return Err");
         assert!(matches!(
             err,
             ExecutorError::SpawnFailed(moirai_core::TaskError::Panicked)

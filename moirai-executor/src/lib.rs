@@ -35,11 +35,11 @@ pub use registry::{RetentionPolicy, TaskRegistry};
 pub use schedule::{
     AcceleratorCounts, AcceleratorId, AcceleratorKind, AcceleratorRoute, AcceleratorRoutePolicy,
     AsyncLaneId, AsyncLanesPerProcess, AsyncTask, BlockingTask, HybridRoutePolicy, HybridRouter,
-    IdleHook, IdleHookRegistrationError, MAX_IDLE_HOOKS, ProcessCount, ProcessId, ProcessRoute,
-    RoutePolicy, RouteSummary, RouteTopology, ScheduleMetrics, SchedulerRoute, SchedulerScope,
-    ScopedAffinityGuard, ServerCount, ServerId, ServerRoute, ServerRoutePolicy, SyncTask, ThreadId,
-    ThreadRoute, ThreadRoutePolicy, ThreadScheduler, WorkClass, WorkerCount, register_idle_hook,
-    run_idle_hooks,
+    IdleHook, IdleHookGuard, IdleHookRegistrationError, MAX_IDLE_HOOKS, ProcessCount, ProcessId,
+    ProcessRoute, RoutePolicy, RouteSummary, RouteTopology, ScheduleMetrics, SchedulerRoute,
+    SchedulerScope, ScopedAffinityGuard, ServerCount, ServerId, ServerRoute, ServerRoutePolicy,
+    SyncTask, ThreadId, ThreadRoute, ThreadRoutePolicy, ThreadScheduler, WorkClass, WorkerCount,
+    register_idle_hook, register_idle_hook_once, register_idle_hook_scoped, run_idle_hooks,
 };
 #[cfg(feature = "scheduler-diagnostics")]
 pub use schedule::{
