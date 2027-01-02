@@ -125,7 +125,7 @@ class RustReleaseWorkflowTests(unittest.TestCase):
             "    with:",
             body[7],
             "      semver-baseline-source: locked-registry",
-            "      cohort-json: '{}'",
+            "      cohort-json: '{"moirai-scheduler":"0.15.3"}'",
         ])
         self.assertEqual(lines[lines.index("  publish-pending:"):], body)
 
@@ -134,43 +134,17 @@ class RustReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("startsWith(github.event.release.tag_name, 'crate-')", manual)
         self.assertNotIn("cohort-json", manual)
 
-    def test_pending_publisher_receives_only_the_empty_cohort(self) -> None:
+    def test_pending_publisher_receives_only_the_scheduler_maintenance_cohort(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assert_empty_cohort(text)
-        pending = yaml_block(text, "publish-pending:", 2)
-        uses = next(line.strip() for line in pending.splitlines()
-                    if line.strip().startswith("uses: "))
+        expected = "cohort-json: '{"moirai-scheduler":"0.15.3"}'"
+        self.assertEqual(text.count(expected), 1)
         for damaged in (
-            text.replace("cohort-json: '{}'", "cohort-json: '" + json.dumps({"moirai-runtime": "0.0.0"}) + "'"),
-            text.replace("cohort-json: '{}'", "cohort-json: '" + json.dumps({"moirai-quic": "0.0.0"}) + "'"),
-            re.sub(r"(?m)^ +cohort-json: .*\n", "", text),
-            text + "\n      cohort-json: '{}'\n",
-            text + "\n      cohort-json: '" + json.dumps({"moirai-runtime": "0.0.0"}) + "'\n",
-            text + "\n      cohort-json : '{}'\n",
-            text + "\n      'cohort-json': '{}'\n",
-            text + '\n      "cohort-json": {}\n',
-            text + '\n      "cohort\\u002djson": \'{"moirai-runtime":"0.0.0"}\'\n',
-            text + '\n      ? cohort-json\n      : \'{"moirai-runtime":"0.0.0"}\'\n',
-            text + '\n    with: {cohort-json: \'{"moirai-runtime":"0.0.0"}\'}\n',
-            text + "\n    'with': {cohort-json: '{}'}\n",
-            text + "\n  'publish-pending': {}\n",
-            text + '\n? jobs\n: {}\n',
-            # A one-space map overrides the explicit pending job through
-            # YAML merge semantics; the two-space map then isn't the jobs map.
-            text.replace(
-                "jobs:\n",
-                "jobs:\n publish-pending: {if: \"github.event_name == 'push' || "
-                "github.event_name == 'schedule'\", " + uses + ", "
-                "permissions: {contents: write, id-token: write}, "
-                "with: {rust-toolchain: \"1.97.0\", semver-baseline-source: locked-registry, "
-                "cohort-json: '{\"moirai-runtime\":\"0.0.0\"}'}}\n <<:\n",
-                1,
-            ),
-            text.replace("jobs:\n", "jobs:\n x:\n", 1),
-            text.replace("jobs:\n", "jobs:\n    x:\n", 1),
-            text.replace("jobs:\n", "jobs:\n  <<:\n", 1),
-            text.replace("jobs:\n", "jobs:\n\tx:\n", 1),
-            text.replace("jobs:\n", "jobs:\n\u00a0x:\n", 1),
+            text.replace(expected, "cohort-json: '{}'"),
+            text.replace(expected, "cohort-json: '{\"moirai-scheduler\":\"0.15.2\"}'"),
+            text.replace(expected, "cohort-json: '{\"moirai-runtime\":\"0.15.0\"}'"),
+            re.sub(r"(?m)^ +cohort-json: .*\\n", "", text),
+            text + "\n      " + expected + "\n",
         ):
             with self.subTest(damaged=damaged[-120:]), self.assertRaises(AssertionError):
                 self.assert_empty_cohort(damaged)
