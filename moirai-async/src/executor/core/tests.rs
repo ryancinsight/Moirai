@@ -359,7 +359,7 @@ fn block_on_restores_running_flag_on_panic_and_activates_own_reactor() {
         observed_ptr, expected_ptr,
         "block_on must install the executor's own reactor as the active thread-local reactor"
     );
-    assert!(!executor.running.load(Ordering::Acquire));
+    assert_eq!(executor.active_drivers.load(Ordering::Acquire), 0);
 
     let panicked = catch_unwind(AssertUnwindSafe(|| {
         executor.block_on(async {
@@ -368,7 +368,7 @@ fn block_on_restores_running_flag_on_panic_and_activates_own_reactor() {
     }));
     assert!(panicked.is_err());
     assert!(
-        !executor.running.load(Ordering::Acquire),
+        executor.active_drivers.load(Ordering::Acquire) == 0,
         "block_on must restore running = false even when the future panics"
     );
 }
@@ -401,7 +401,7 @@ fn dropping_last_external_waker_unblocks_parked_block_on() {
     let budget = Duration::from_secs(5);
     let last = rx.recv_timeout(budget).unwrap();
     let start = Instant::now();
-    while !executor.shared.reactor_parked.load(Ordering::Acquire) {
+    while executor.shared.park.parked_waiters.load(Ordering::Acquire) == 0 {
         assert!(start.elapsed() < budget, "executor never parked");
         std::thread::yield_now();
     }

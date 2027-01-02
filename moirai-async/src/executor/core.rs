@@ -2,16 +2,26 @@
 
 use moirai_core::{Priority, TaskId};
 use moirai_pal::reactor::IoReactor;
-use moirai_utils::CacheAligned;
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Instant;
+
+mod park;
+use park::ParkCoordinator;
 
 use crate::executor::handle::AsyncHandle;
 use crate::executor::stats::{AsyncExecutorStats, ExecutorStats};
 use crate::executor::task::{STATE_COMPLETED, STATE_QUEUED, STATE_RUNNING, TaskRef};
+
+struct DriverGuard<'a>(&'a AtomicUsize);
+
+impl Drop for DriverGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
 
 /// Unwind guard active while a worker holds `STATE_RUNNING` on a task.
 ///
@@ -55,11 +65,8 @@ pub(super) struct ExecutorShared {
     pub(super) reactor: IoReactor,
     /// Run queue for ready tasks.
     pub(super) run_queue: moirai_utils::queue::LockFreeQueue<TaskRef>,
-    /// True only while the executor thread is about to enter or inside a
-    /// blocking `reactor.run_iteration(None)`. Paired with `enqueue` via a
-    /// `SeqCst` Dekker handshake so wakes arriving while the executor is awake
-    /// skip the `eventfd`/`kevent` syscall completely.
-    pub(super) reactor_parked: CacheAligned<AtomicBool>,
+    /// Coordinates blocking reactor waits across concurrent drivers.
+    pub(super) park: ParkCoordinator,
 }
 
 // A root result may be published by another driver or closed by the last
@@ -73,28 +80,28 @@ impl std::task::Wake for ExecutorShared {
 }
 
 impl ExecutorShared {
-    /// Publish before checking the paired reactor park flag.
+    /// Publish before checking the paired reactor park count.
     pub(super) fn enqueue(&self, task: TaskRef) {
         self.run_queue.enqueue(task);
         std::sync::atomic::fence(Ordering::SeqCst);
         self.wake_reactor_if_parked();
     }
 
-    /// Wake the reactor only if it is (or may be) parked in a blocking wait.
+    /// Wake the reactor only if at least one driver is (or may be) parked.
     #[inline]
     pub(super) fn wake_reactor_if_parked(&self) {
-        if self.reactor_parked.load(Ordering::Acquire) {
-            let _ = self.reactor.wake();
-        }
+        self.park.notify_wake(&self.reactor);
     }
 }
 
 /// Native async executor with access to the PAL I/O reactor.
 pub struct AsyncExecutor {
-    /// Consolidated shared state (reactor + run queue + park flag).
+    /// Consolidated shared state (reactor + run queue + park coordinator).
     pub(super) shared: Arc<ExecutorShared>,
-    /// Executor running state
-    running: Arc<AtomicBool>,
+    /// Shutdown flag written only by [`Self::stop`].
+    stop_requested: AtomicBool,
+    /// Count of threads currently inside [`Self::run`] or [`Self::block_on`].
+    active_drivers: AtomicUsize,
     /// Monotonic task identifier source.
     next_task_id: AtomicU64,
 }
@@ -107,12 +114,13 @@ impl AsyncExecutor {
             stats: AsyncExecutorStats::default(),
             reactor,
             run_queue: moirai_utils::queue::LockFreeQueue::new(),
-            reactor_parked: CacheAligned::new(AtomicBool::new(false)),
+            park: ParkCoordinator::new(),
         });
 
         Ok(Self {
             shared,
-            running: Arc::new(AtomicBool::new(false)),
+            stop_requested: AtomicBool::new(false),
+            active_drivers: AtomicUsize::new(0),
             next_task_id: AtomicU64::new(0),
         })
     }
@@ -153,22 +161,13 @@ impl AsyncExecutor {
 
     /// Run the native async executor and poll the PAL reactor between task passes.
     pub fn run(&self) -> std::io::Result<()> {
-        // Relaxed: publishes nothing. This store carries no data — the thread
-        // that writes it is the same thread that then reads it in the loop
-        // below, and a concurrent `stop()` racing it is lost under any
-        // ordering (SeqCst included), because the race is on which store lands
-        // last, not on visibility. Single-location writes are coherent at
-        // Relaxed, so every other thread still converges on the final value.
-        self.running.store(true, Ordering::Relaxed);
+        self.active_drivers.fetch_add(1, Ordering::Relaxed);
+        let _driver_guard = DriverGuard(&self.active_drivers);
 
         self.shared.reactor.with_active(|| {
-            // Acquire: pairs with the Release store in `stop()`. This is the
-            // load that decides to exit, so it must also make everything the
-            // stopping thread wrote before requesting shutdown visible to the
-            // code that runs after this loop. On x86-64 an Acquire load is a
-            // plain `mov` — the SeqCst it replaces cost a full barrier on
-            // every iteration of a hot poll loop for an edge Acquire supplies.
-            while self.running.load(Ordering::Acquire) {
+            // Acquire pairs with the Release store in `stop()` so writes before
+            // shutdown are visible after this loop exits.
+            while !self.stop_requested.load(Ordering::Acquire) {
                 self.process_pending_tasks();
 
                 let has_tasks = self.shared.stats.tasks_pending.load(Ordering::Acquire) > 0;
@@ -177,53 +176,39 @@ impl AsyncExecutor {
                     // Acquire: also an exit decision, so it needs the same
                     // edge as the loop condition — this `break` skips the
                     // Acquire at the top of the next iteration.
-                    if !self.running.load(Ordering::Acquire) {
+                    if self.stop_requested.load(Ordering::Acquire) {
                         break;
                     }
                     self.park_reactor_until_wake(|| false)?;
+                } else if self.shared.run_queue.is_empty() {
+                    self.park_reactor_until_wake(|| false)?;
                 } else {
-                    let run_queue_empty = self.shared.run_queue.is_empty();
-                    if run_queue_empty {
-                        self.park_reactor_until_wake(|| false)?;
-                    } else {
-                        self.shared
-                            .reactor
-                            .run_iteration(Some(std::time::Duration::from_millis(0)))?;
-                    }
+                    self.shared.park.poll_nonblocking(&self.shared.reactor)?;
                 }
             }
             Ok(())
         })
     }
 
-    /// Publish the park flag and fence before rechecking every wake source.
-    /// If a root result arrived before its waker saw the flag, this recheck
-    /// observes it even when the run queue is empty.
+    /// Publish the park count and fence before rechecking every wake source.
     fn park_reactor_until_wake(&self, root_done: impl FnOnce() -> bool) -> std::io::Result<()> {
-        self.shared.reactor_parked.store(true, Ordering::Release);
-        std::sync::atomic::fence(Ordering::SeqCst);
-        let outcome = if root_done()
-            || !self.shared.run_queue.is_empty()
-            || !self.running.load(Ordering::Acquire)
-        {
-            Ok(())
-        } else {
-            self.shared.reactor.run_iteration(None)
-        };
-        self.shared.reactor_parked.store(false, Ordering::Release);
-        outcome
+        self.shared.park.park_until_wake(&self.shared.reactor, || {
+            root_done()
+                || !self.shared.run_queue.is_empty()
+                || self.stop_requested.load(Ordering::Acquire)
+        })
     }
 
     /// Stop the async executor.
     pub fn stop(&self) -> std::io::Result<()> {
         // Release: the one edge in this flag's protocol. Everything this
         // thread wrote before deciding to shut down must be visible to the
-        // executor thread once it observes `false` through the Acquire loads
+        // executor thread once it observes `true` through the Acquire loads
         // in `run`. Release is exactly that and no more; SeqCst would
         // additionally place this store in a global total order with unrelated
         // atomics, which no reader of this flag consults.
-        self.running.store(false, Ordering::SeqCst);
-        self.shared.reactor.stop()
+        self.stop_requested.store(true, Ordering::Release);
+        self.shared.park.notify_stop(&self.shared.reactor)
     }
 
     /// Process all pending tasks.
@@ -362,18 +347,8 @@ impl AsyncExecutor {
         let mut cx = Context::from_waker(&wake);
         let mut pin_handle = std::pin::pin!(handle);
 
-        struct RunningGuard<'a>(&'a std::sync::atomic::AtomicBool);
-        impl Drop for RunningGuard<'_> {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::Relaxed);
-            }
-        }
-
-        // Relaxed on both stores: `block_on` drives the loop on this thread and
-        // never reads the flag, so neither store carries a happens-before
-        // obligation. The guard ensures `running` resets even if `poll` panics.
-        self.running.store(true, Ordering::Relaxed);
-        let _running_guard = RunningGuard(&self.running);
+        self.active_drivers.fetch_add(1, Ordering::Relaxed);
+        let _driver_guard = DriverGuard(&self.active_drivers);
 
         self.shared.reactor.with_active(|| {
             loop {
@@ -384,15 +359,10 @@ impl AsyncExecutor {
                     Poll::Pending => {}
                 }
 
-                let timeout = if self.shared.run_queue.is_empty() {
-                    None
-                } else {
-                    Some(std::time::Duration::from_millis(0))
-                };
-                let result = if timeout.is_none() {
+                let result = if self.shared.run_queue.is_empty() {
                     self.park_reactor_until_wake(|| pin_handle.task.result_slot().is_completed())
                 } else {
-                    self.shared.reactor.run_iteration(timeout)
+                    self.shared.park.poll_nonblocking(&self.shared.reactor)
                 };
                 if let Err(error) = result {
                     match error.kind() {
@@ -418,5 +388,7 @@ impl Default for AsyncExecutor {
     }
 }
 
+#[cfg(test)]
+mod concurrent_tests;
 #[cfg(test)]
 mod tests;
