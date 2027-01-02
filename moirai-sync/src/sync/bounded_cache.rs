@@ -43,11 +43,11 @@ impl<K: Hash + Eq + Clone, V, S: BuildHasher> SegmentInner<K, V, S> {
         if self.capacity == 0 {
             return (None, 0);
         }
-        if let Some(prev) = self.map.insert(key.clone(), value) {
-            return (Some(prev), 0);
+        if let Some(existing) = self.map.get_mut(&key) {
+            return (Some(std::mem::replace(existing, value)), 0);
         }
         let mut evicted = 0u64;
-        while self.map.len() > self.capacity {
+        while self.map.len() >= self.capacity {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
@@ -55,6 +55,7 @@ impl<K: Hash + Eq + Clone, V, S: BuildHasher> SegmentInner<K, V, S> {
                 evicted += 1;
             }
         }
+        self.map.insert(key.clone(), value);
         self.order.push_back(key);
         (None, evicted)
     }
@@ -199,6 +200,10 @@ impl<K: Hash + Eq + Clone, V, S: BuildHasher> BoundedConcurrentCache<K, V, S> {
 
     /// Returns the cached value for `key`, or computes and inserts it using `build`.
     ///
+    /// `build` runs with no segment lock held so slow initializers do not block
+    /// unrelated keys on the same shard and panics inside `build` do not poison
+    /// the segment.
+    ///
     /// # Errors
     ///
     /// Returns [`SegmentPoisoned`] if the target segment lock is poisoned.
@@ -207,29 +212,33 @@ impl<K: Hash + Eq + Clone, V, S: BuildHasher> BoundedConcurrentCache<K, V, S> {
         F: FnOnce() -> V,
         V: Clone,
     {
-        let idx = self.segment_index(&key);
+        Ok(self.get_or_insert_with_status(key, build)?.0)
+    }
+
+    /// Returns `(value, is_hit)` for `key`, computing and inserting via `build`
+    /// on a miss.
+    ///
+    /// `build` runs with no segment lock held; if another thread inserts `key`
+    /// while `build` is running, the cached entry wins and `is_hit` is `true`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SegmentPoisoned`] if the target segment lock is poisoned.
+    pub fn get_or_insert_with_status<F>(
+        &self,
+        key: K,
+        build: F,
+    ) -> Result<(V, bool), SegmentPoisoned>
+    where
+        F: FnOnce() -> V,
+        V: Clone,
+    {
+        match self
+            .try_get_or_insert_with_status::<core::convert::Infallible, _>(key, || Ok(build()))?
         {
-            let guard = self.segments[idx]
-                .read()
-                .map_err(|_| SegmentPoisoned { segment: idx })?;
-            if let Some(value) = guard.map.get(&key) {
-                self.hits.fetch_add(1, Ordering::Relaxed);
-                return Ok(value.clone());
-            }
+            Ok(pair) => Ok(pair),
+            Err(never) => match never {},
         }
-        self.misses.fetch_add(1, Ordering::Relaxed);
-        let mut guard = self.segments[idx]
-            .write()
-            .map_err(|_| SegmentPoisoned { segment: idx })?;
-        if let Some(value) = guard.map.get(&key) {
-            return Ok(value.clone());
-        }
-        let value = build();
-        let (_, evicted) = guard.insert_fifo(key, value.clone());
-        if evicted > 0 {
-            self.evictions.fetch_add(evicted, Ordering::Relaxed);
-        }
-        Ok(value)
     }
 
     /// Fallible counterpart to [`get_or_insert_with`](Self::get_or_insert_with).
@@ -238,13 +247,36 @@ impl<K: Hash + Eq + Clone, V, S: BuildHasher> BoundedConcurrentCache<K, V, S> {
     ///
     /// # Errors
     ///
-    /// Returns [`SegmentPoisoned`] if the target segment lock is poisoned, or
-    /// the error `E` returned by `build`.
+    /// Returns [`SegmentPoisoned`] if the target segment lock is poisoned.
     pub fn try_get_or_insert_with<E, F>(
         &self,
         key: K,
         build: F,
     ) -> Result<Result<V, E>, SegmentPoisoned>
+    where
+        F: FnOnce() -> Result<V, E>,
+        V: Clone,
+    {
+        Ok(self
+            .try_get_or_insert_with_status(key, build)?
+            .map(|(value, _is_hit)| value))
+    }
+
+    /// Fallible counterpart to [`get_or_insert_with_status`](Self::get_or_insert_with_status).
+    ///
+    /// Returns `(value, is_hit)` where `is_hit` is `true` when served from the
+    /// cache (including when a concurrent racer populated `key` while `build`
+    /// ran). Does not cache errors returned by `build`, and invokes `build`
+    /// with no segment lock held.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SegmentPoisoned`] if the target segment lock is poisoned.
+    pub fn try_get_or_insert_with_status<E, F>(
+        &self,
+        key: K,
+        build: F,
+    ) -> Result<Result<(V, bool), E>, SegmentPoisoned>
     where
         F: FnOnce() -> Result<V, E>,
         V: Clone,
@@ -255,26 +287,39 @@ impl<K: Hash + Eq + Clone, V, S: BuildHasher> BoundedConcurrentCache<K, V, S> {
                 .read()
                 .map_err(|_| SegmentPoisoned { segment: idx })?;
             if let Some(value) = guard.map.get(&key) {
+                let cloned = value.clone();
+                drop(guard);
                 self.hits.fetch_add(1, Ordering::Relaxed);
-                return Ok(Ok(value.clone()));
+                return Ok(Ok((cloned, true)));
             }
         }
-        self.misses.fetch_add(1, Ordering::Relaxed);
+
+        // Run `build` without holding any segment lock to avoid blocking
+        // sibling keys, re-entrant deadlocks, and poisoning on build panics.
+        let built = match build() {
+            Ok(v) => v,
+            Err(err) => {
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                return Ok(Err(err));
+            }
+        };
+
         let mut guard = self.segments[idx]
             .write()
             .map_err(|_| SegmentPoisoned { segment: idx })?;
-        if let Some(value) = guard.map.get(&key) {
-            return Ok(Ok(value.clone()));
+        if let Some(existing) = guard.map.get(&key) {
+            let cloned = existing.clone();
+            drop(guard);
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(Ok((cloned, true)));
         }
-        let value = match build() {
-            Ok(v) => v,
-            Err(err) => return Ok(Err(err)),
-        };
-        let (_, evicted) = guard.insert_fifo(key, value.clone());
+        let (_, evicted) = guard.insert_fifo(key, built.clone());
+        drop(guard);
+        self.misses.fetch_add(1, Ordering::Relaxed);
         if evicted > 0 {
             self.evictions.fetch_add(evicted, Ordering::Relaxed);
         }
-        Ok(Ok(value))
+        Ok(Ok((built, false)))
     }
 
     /// Removes all cached entries across every segment.
@@ -432,5 +477,141 @@ mod tests {
             small_extreme.insert(key, key).expect("insert");
             assert_eq!(small_extreme.get(&key).expect("get"), Some(key));
         }
+    }
+
+    #[test]
+    fn reentrant_build_on_single_segment_does_not_deadlock() {
+        let cache = BoundedConcurrentCache::with_capacity_and_segments(4, 1);
+        let (val, is_hit) = cache
+            .get_or_insert_with_status(1usize, || {
+                assert_eq!(cache.get(&1).expect("reentrant get"), None);
+                assert_eq!(cache.insert(2, 20).expect("reentrant insert"), None);
+                10usize
+            })
+            .expect("unlocked");
+        assert_eq!((val, is_hit), (10, false));
+        assert_eq!(cache.get(&1).expect("get 1"), Some(10));
+        assert_eq!(cache.get(&2).expect("get 2"), Some(20));
+    }
+
+    #[test]
+    fn panicking_build_does_not_poison_segment() {
+        let cache = BoundedConcurrentCache::with_capacity_and_segments(4, 1);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = cache.get_or_insert_with(7usize, || -> usize {
+                panic!("intentional build failure");
+            });
+        }));
+        assert!(result.is_err());
+        assert_eq!(cache.get(&7).expect("not poisoned"), None);
+        assert_eq!(cache.insert(7, 42).expect("insert after panic"), None);
+        assert_eq!(cache.get(&7).expect("get 7"), Some(42));
+    }
+
+    #[test]
+    fn overwrite_does_not_clone_key() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct CountingKey {
+            id: usize,
+            clones: Arc<AtomicUsize>,
+        }
+
+        impl Eq for CountingKey {}
+
+        impl PartialEq for CountingKey {
+            fn eq(&self, other: &Self) -> bool {
+                self.id == other.id
+            }
+        }
+
+        impl std::hash::Hash for CountingKey {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.id.hash(state);
+            }
+        }
+
+        impl Clone for CountingKey {
+            fn clone(&self) -> Self {
+                self.clones.fetch_add(1, Ordering::Relaxed);
+                Self {
+                    id: self.id,
+                    clones: Arc::clone(&self.clones),
+                }
+            }
+        }
+
+        let clones = Arc::new(AtomicUsize::new(0));
+        let key = CountingKey {
+            id: 1,
+            clones: Arc::clone(&clones),
+        };
+        let cache = BoundedConcurrentCache::with_capacity_and_segments(2, 1);
+        assert_eq!(cache.insert(key.clone(), "v1").expect("insert 1"), None);
+        let clones_after_insert = clones.load(Ordering::Relaxed);
+        assert_eq!(cache.insert(key, "v2").expect("overwrite 1"), Some("v1"));
+        assert_eq!(
+            clones.load(Ordering::Relaxed),
+            clones_after_insert,
+            "overwrite must not clone the key"
+        );
+        assert_eq!(cache.len().expect("len 1"), 1);
+    }
+
+    #[test]
+    fn status_and_contended_stats_match_total_calls() {
+        let cache = Arc::new(BoundedConcurrentCache::with_capacity_and_segments(8, 1));
+        let (first, first_hit) = cache
+            .get_or_insert_with_status(1usize, || 100usize)
+            .expect("unlocked");
+        assert_eq!((first, first_hit), (100, false));
+        let (second, second_hit) = cache
+            .get_or_insert_with_status(1usize, || 999usize)
+            .expect("unlocked");
+        assert_eq!((second, second_hit), (100, true));
+        let (third, third_hit) = cache
+            .try_get_or_insert_with_status::<&str, _>(2usize, || Ok(200usize))
+            .expect("unlocked")
+            .expect("ok");
+        assert_eq!((third, third_hit), (200, false));
+        let (fourth, fourth_hit) = cache
+            .try_get_or_insert_with_status::<&str, _>(2usize, || Ok(999usize))
+            .expect("unlocked")
+            .expect("ok");
+        assert_eq!((fourth, fourth_hit), (200, true));
+
+        // Contended same-key race: `hits + misses` must equal total calls.
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for tid in 0..8usize {
+            let cache = Arc::clone(&cache);
+            let barrier = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                barrier.wait();
+                cache
+                    .get_or_insert_with_status(42usize, || {
+                        thread::yield_now();
+                        tid
+                    })
+                    .expect("unlocked")
+            }));
+        }
+        let mut race_misses = 0usize;
+        let mut first_winner = None;
+        for h in handles {
+            let (val, is_hit) = h.join().expect("thread finished");
+            if let Some(winner) = first_winner {
+                assert_eq!(val, winner, "all racers observe the winning cached value");
+            } else {
+                first_winner = Some(val);
+            }
+            if !is_hit {
+                race_misses += 1;
+            }
+        }
+        assert_eq!(race_misses, 1, "exactly one racer populates the key");
+        let stats = cache.stats();
+        assert_eq!(stats.hits + stats.misses, 4 + 8);
+        assert_eq!(stats.misses, 3);
     }
 }
