@@ -104,3 +104,62 @@ fn dropped_last_waiter_returns_an_unconsumed_grant_to_the_pool() {
     assert_eq!(semaphore.available_permits(), 1);
     assert!(semaphore.try_acquire().is_some());
 }
+
+#[test]
+fn dropped_granted_acquire_restores_and_forwards_permit_after_mutex_poison() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    // Case 1: forward unconsumed grant to next waiter on poisoned mutex.
+    let semaphore = Semaphore::new(1);
+    let held = semaphore.try_acquire().expect("one permit is free");
+
+    let first_wakes = Arc::new(WakeCount::default());
+    let mut first = Box::pin(semaphore.acquire());
+    assert!(poll_acquire(&mut first, &first_wakes).is_pending());
+
+    let second_wakes = Arc::new(WakeCount::default());
+    let mut second = Box::pin(semaphore.acquire());
+    assert!(poll_acquire(&mut second, &second_wakes).is_pending());
+
+    // Poison `semaphore.state` via a panicking `Waker::clone` while registering.
+    let panic_waker = crate::sync::wait_queue::panicking_clone_waker();
+    let mut poisoner = Box::pin(semaphore.acquire());
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let _ = poisoner
+            .as_mut()
+            .poll(&mut Context::from_waker(&panic_waker));
+    }));
+    assert!(
+        result.is_err(),
+        "panicking waker must poison semaphore mutex"
+    );
+    assert!(semaphore.state.is_poisoned());
+    drop(poisoner);
+
+    // Release grants `first`; dropping `first` must forward the permit to `second`.
+    drop(held);
+    assert_eq!(first_wakes.count(), 1);
+    drop(first);
+
+    assert_eq!(
+        second_wakes.count(),
+        1,
+        "granted waiter dropped on poisoned mutex must forward wakeup"
+    );
+    let Poll::Ready(permit) = poll_acquire(&mut second, &second_wakes) else {
+        panic!("second waiter must receive forwarded permit after poison");
+    };
+    drop(permit);
+    assert_eq!(semaphore.available_permits(), 1);
+
+    // Case 2: dropping sole granted waiter on poisoned mutex restores permit to `available`.
+    let held2 = semaphore.try_acquire().expect("one permit is free");
+    let solo_wakes = Arc::new(WakeCount::default());
+    let mut solo = Box::pin(semaphore.acquire());
+    assert!(poll_acquire(&mut solo, &solo_wakes).is_pending());
+    drop(held2);
+    assert_eq!(solo_wakes.count(), 1);
+    drop(solo);
+    assert_eq!(semaphore.available_permits(), 1);
+    assert!(semaphore.try_acquire().is_some());
+}
