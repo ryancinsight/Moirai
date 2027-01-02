@@ -12,7 +12,7 @@ on:
   release:
     types: [published]
   push:
-    branches: [main]
+    branches: [main, maint/moirai-0.15]
   schedule:
     - cron: "4 6 * * *"
   workflow_dispatch:
@@ -130,4 +130,4 @@ jobs:
     with:
       rust-toolchain: "1.97.0"
       semver-baseline-source: locked-registry
-      cohort-json: '{}'
+      cohort-json: '{"moirai-scheduler":"0.15.3"}'
