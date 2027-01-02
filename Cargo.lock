@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-async"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "aequitas",
  "criterion",
@@ -1284,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-core"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "aequitas",
  "bytemuck",
@@ -1350,7 +1350,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-http"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "http",
  "httparse",
@@ -1555,7 +1555,7 @@ dependencies = [
 
 [[package]]
 name = "moirai-transport"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "bytemuck",
  "criterion",

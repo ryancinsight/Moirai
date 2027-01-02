@@ -23,11 +23,15 @@
 //!   directly when shared-memory IPC is wanted.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use moirai_core::ipc::{IpcError, SendError, SharedQueue};
+use moirai_core::ipc::{SendError, SharedQueue};
 
-use crate::{Address, Transport, TransportError, TransportResult};
+use crate::{Address, Transport, TransportError, TransportResult, lock_mutex};
+
+mod attach;
+use attach::{AttachFlight, AttachGuard, attach};
 
 /// Per-message payload capacity. The backing frame is `4 + IPC_FRAME_DATA`
 /// bytes; keeping the total a 4 KiB multiple (and a multiple of the frame
@@ -41,6 +45,22 @@ const IPC_QUEUE_CAPACITY: usize = 64;
 /// Yields an attach spends waiting for a concurrent creator to finish
 /// initialising a segment before reporting it unreachable.
 const ATTACH_ATTEMPTS: u32 = 1024;
+
+type QueueHandle = Arc<Mutex<SharedQueue<IpcFrame>>>;
+
+struct SegmentEntry {
+    handle: QueueHandle,
+    last_used: AtomicU64,
+}
+
+impl SegmentEntry {
+    fn new(handle: QueueHandle, access_stamp: u64) -> Self {
+        Self {
+            handle,
+            last_used: AtomicU64::new(access_stamp),
+        }
+    }
+}
 
 /// A fixed-size shared-memory frame: a length-prefixed byte payload.
 #[repr(C)]
@@ -64,63 +84,186 @@ unsafe impl bytemuck::Pod for IpcFrame {}
 /// created lazily on first use.
 pub struct IpcTransport {
     // Per-segment `Mutex<SharedQueue<IpcFrame>>` behind a `RwLock<HashMap<..>>`
-    // allows concurrent send/recv across distinct segments while keeping segment
-    // creation serialized.
-    segments: RwLock<HashMap<String, Arc<Mutex<SharedQueue<IpcFrame>>>>>,
+    // allows concurrent send/recv across distinct segments while keeping map
+    // updates short and never holding the lock across OS attach syscalls.
+    segments: RwLock<HashMap<String, SegmentEntry>>,
+    // Coordinates concurrent first-touch attaches for the same name so only one
+    // thread creates/opens inside this transport and no `owner: true` handle is
+    // spuriously dropped and unlinked.
+    attaching: Mutex<HashMap<String, Arc<AttachFlight>>>,
+    access_clock: AtomicU64,
+    max_segments: usize,
 }
 
 impl IpcTransport {
-    /// Create an IPC transport with no open segments.
+    /// Default maximum number of cached shared-memory segment handles.
+    pub const DEFAULT_MAX_SEGMENTS: usize = 256;
+
+    /// Create an IPC transport with no open segments and
+    /// [`Self::DEFAULT_MAX_SEGMENTS`] cached-handle retention.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_max_segments(Self::DEFAULT_MAX_SEGMENTS)
+    }
+
+    /// Create an IPC transport retaining at most `max_segments` cached handles.
+    ///
+    /// When the cache reaches `max_segments`, the least-recently-used handle
+    /// (preferring entries with no in-flight operation) is evicted and dropped
+    /// outside the segment-map lock. A limit of `0` disables caching.
+    #[must_use]
+    pub fn with_max_segments(max_segments: usize) -> Self {
         Self {
             segments: RwLock::new(HashMap::new()),
+            attaching: Mutex::new(HashMap::new()),
+            access_clock: AtomicU64::new(0),
+            max_segments,
         }
     }
 
-    /// Attach to the segment `name`, creating it when no live segment holds the
-    /// name.
+    /// Close and remove the cached handle for `name`, returning `true` if present.
     ///
-    /// `create` is exclusive, so two parties first-touching one name cannot both
-    /// create it: the loser reports `AlreadyExists` and retries `open`, which
-    /// succeeds once the winner finishes initialising the header. That window
-    /// spans the winner's `ftruncate` and header stores, so the retry is bounded
-    /// by `ATTACH_ATTEMPTS` yields rather than a wait.
-    fn attach(name: &str) -> TransportResult<SharedQueue<IpcFrame>> {
-        for _ in 0..ATTACH_ATTEMPTS {
-            if let Ok(queue) = SharedQueue::open(name, IPC_QUEUE_CAPACITY) {
-                return Ok(queue);
-            }
-            match SharedQueue::create(name, IPC_QUEUE_CAPACITY) {
-                Ok(queue) => return Ok(queue),
-                Err(IpcError::AlreadyExists) => std::thread::yield_now(),
-                Err(_) => return Err(TransportError::Closed),
-            }
+    /// The underlying mapping is released outside the segment-map lock once any
+    /// in-flight `send`/`recv` holding a clone finishes.
+    pub fn close_segment(&self, name: &str) -> bool {
+        let removed = {
+            let mut segments = self
+                .segments
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            segments.remove(name)
+        };
+        removed.is_some()
+    }
+
+    /// Remove all cached segment handles, dropping their mappings outside the lock.
+    pub fn clear_segments(&self) {
+        let drained = {
+            let mut segments = self
+                .segments
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *segments)
+        };
+        drop(drained);
+    }
+
+    /// Return the number of currently cached segment handles.
+    #[must_use]
+    pub fn segment_count(&self) -> usize {
+        self.segments
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    fn next_access(&self) -> u64 {
+        self.access_clock.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn get_cached(&self, name: &str) -> Option<QueueHandle> {
+        let segments = self.segments.read().unwrap_or_else(PoisonError::into_inner);
+        segments.get(name).map(|entry| {
+            entry.last_used.store(self.next_access(), Ordering::Relaxed);
+            Arc::clone(&entry.handle)
+        })
+    }
+
+    fn evict_one_locked(segments: &mut HashMap<String, SegmentEntry>) -> Option<SegmentEntry> {
+        let idle_key = segments
+            .iter()
+            .filter(|(_, entry)| Arc::strong_count(&entry.handle) == 1)
+            .min_by_key(|(_, entry)| entry.last_used.load(Ordering::Relaxed))
+            .map(|(key, _)| key.clone());
+        let target = idle_key.or_else(|| {
+            segments
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used.load(Ordering::Relaxed))
+                .map(|(key, _)| key.clone())
+        })?;
+        segments.remove(&target)
+    }
+
+    fn insert_cached(&self, name: &str, handle: QueueHandle) -> QueueHandle {
+        if self.max_segments == 0 {
+            return handle;
         }
-        Err(TransportError::Closed)
+        let stamp = self.next_access();
+        let (result, evicted) = {
+            let mut segments = self
+                .segments
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = segments.get(name) {
+                entry.last_used.store(stamp, Ordering::Relaxed);
+                return Arc::clone(&entry.handle);
+            }
+            // Drop any evicted handle outside the write lock.
+            let evicted = (segments.len() >= self.max_segments)
+                .then(|| Self::evict_one_locked(&mut segments))
+                .flatten();
+            let entry = segments
+                .entry(name.to_string())
+                .or_insert_with(|| SegmentEntry::new(handle, stamp));
+            (Arc::clone(&entry.handle), evicted)
+        };
+        drop(evicted);
+        result
     }
 
     /// Look up (attaching or creating on first use) the segment handle for `name`.
-    fn segment_handle(&self, name: &str) -> TransportResult<Arc<Mutex<SharedQueue<IpcFrame>>>> {
-        {
-            let segments = self
-                .segments
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(handle) = segments.get(name) {
-                return Ok(Arc::clone(handle));
+    fn segment_handle_with(
+        &self,
+        name: &str,
+        attach_fn: impl FnOnce(&str) -> TransportResult<SharedQueue<IpcFrame>>,
+    ) -> TransportResult<QueueHandle> {
+        if let Some(handle) = self.get_cached(name) {
+            return Ok(handle);
+        }
+
+        let (flight, is_owner) = {
+            let mut attaching = lock_mutex(&self.attaching);
+            if let Some(existing) = attaching.get(name) {
+                (Arc::clone(existing), false)
+            } else {
+                let flight = Arc::new(AttachFlight::new());
+                attaching.insert(name.to_string(), Arc::clone(&flight));
+                (flight, true)
             }
+        };
+
+        if !is_owner {
+            return flight.wait().ok_or(TransportError::Closed);
         }
-        let mut segments = self
-            .segments
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(handle) = segments.get(name) {
-            return Ok(Arc::clone(handle));
+
+        let mut guard = AttachGuard {
+            attaching: &self.attaching,
+            name,
+            flight: &flight,
+            completed: false,
+        };
+
+        // Re-check after claiming the per-name attach slot in case a prior owner
+        // inserted the handle and removed its slot right before we entered.
+        let handle = if let Some(cached) = self.get_cached(name) {
+            Some(cached)
+        } else if let Ok(queue) = attach_fn(name) {
+            Some(self.insert_cached(name, Arc::new(Mutex::new(queue))))
+        } else {
+            None
+        };
+
+        {
+            let mut attaching = lock_mutex(&self.attaching);
+            attaching.remove(name);
         }
-        let queue = Arc::new(Mutex::new(Self::attach(name)?));
-        segments.insert(name.to_string(), Arc::clone(&queue));
-        Ok(queue)
+        guard.completed = true;
+        flight.complete(handle.clone());
+        handle.ok_or(TransportError::Closed)
+    }
+
+    fn segment_handle(&self, name: &str) -> TransportResult<QueueHandle> {
+        self.segment_handle_with(name, attach)
     }
 }
 
@@ -149,7 +292,7 @@ impl Transport for IpcTransport {
         frame.data[..data.len()].copy_from_slice(&data);
 
         let handle = self.segment_handle(name)?;
-        let mut queue = crate::lock_mutex(&handle);
+        let mut queue = lock_mutex(&handle);
         // SharedQueue::send returns the value back on a full ring.
         queue.send(frame).map_err(|error| match error {
             SendError::Full(_) => TransportError::Full,
@@ -162,7 +305,7 @@ impl Transport for IpcTransport {
             return Err(TransportError::Closed);
         };
         let handle = self.segment_handle(name)?;
-        let mut queue = crate::lock_mutex(&handle);
+        let mut queue = lock_mutex(&handle);
         match queue.recv().map_err(|_| TransportError::Closed)? {
             Some(frame) => {
                 let len = frame.len as usize;
@@ -182,50 +325,4 @@ impl Transport for IpcTransport {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ipc_transport_round_trips_through_shared_memory() {
-        let ipc = IpcTransport::new();
-        let addr = Address::Local("/moirai_ipc_transport_roundtrip".to_string());
-
-        ipc.send(&addr, b"hello ipc".to_vec()).expect("send");
-        ipc.send(&addr, b"second".to_vec()).expect("send");
-
-        // FIFO delivery across the shared-memory ring.
-        assert_eq!(ipc.recv(&addr).expect("recv"), b"hello ipc");
-        assert_eq!(ipc.recv(&addr).expect("recv"), b"second");
-        assert_eq!(ipc.recv(&addr), Err(TransportError::Empty));
-    }
-
-    #[test]
-    fn ipc_transport_attaches_across_separate_handles() {
-        // Two independent transports (as two processes would) sharing one segment:
-        // the first creates it, the second attaches.
-        let sender = IpcTransport::new();
-        let receiver = IpcTransport::new();
-        let addr = Address::Local("/moirai_ipc_transport_attach".to_string());
-
-        sender.send(&addr, b"cross-handle".to_vec()).expect("send");
-        assert_eq!(receiver.recv(&addr).expect("recv"), b"cross-handle");
-    }
-
-    #[test]
-    fn ipc_transport_rejects_oversized_and_non_local() {
-        let ipc = IpcTransport::new();
-        let addr = Address::Local("/moirai_ipc_transport_oversized".to_string());
-
-        let too_big = vec![0u8; IPC_FRAME_DATA + 1];
-        assert_eq!(ipc.send(&addr, too_big), Err(TransportError::Full));
-
-        let remote = Address::Remote(crate::RemoteAddress {
-            host: "127.0.0.1".to_string(),
-            port: 1,
-            service: "x".to_string(),
-        });
-        assert_eq!(ipc.send(&remote, vec![1]), Err(TransportError::Closed));
-        assert!(!ipc.supports(&remote));
-        assert!(ipc.supports(&addr));
-    }
-}
+mod tests;

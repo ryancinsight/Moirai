@@ -14,6 +14,7 @@ use crate::redirect::{RedirectHeaders, RequestUrl, is_redirect, redirects_to_get
 use crate::{Origin, Response};
 
 const DEFAULT_MAX_IDLE_PER_ORIGIN: usize = 8;
+const DEFAULT_MAX_IDLE_TOTAL: usize = 64;
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_MAX_REDIRECTS: usize = 10;
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -23,6 +24,7 @@ pub struct HttpClient {
     tls: TlsConnector,
     pool: IdlePool<Origin, Conn>,
     max_idle_per_host: usize,
+    max_idle_total: usize,
     idle_timeout: Duration,
     max_redirects: usize,
     request_timeout: Duration,
@@ -38,9 +40,10 @@ impl Default for HttpClient {
 impl HttpClient {
     /// Create a client using Mozilla roots and bounded default policies.
     ///
-    /// Defaults are eight idle connections per origin, a five-minute idle
-    /// lifetime, ten followed redirects, a 30-second logical-request deadline,
-    /// and the response limit documented by [`DEFAULT_MAX_RESPONSE_BYTES`].
+    /// Defaults are eight idle connections per origin, 64 total idle
+    /// connections across all origins, a five-minute idle lifetime, ten
+    /// followed redirects, a 30-second logical-request deadline, and the
+    /// response limit documented by [`DEFAULT_MAX_RESPONSE_BYTES`].
     #[must_use]
     pub fn new() -> Self {
         Self::with_tls(TlsConnector::with_webpki_roots())
@@ -53,6 +56,7 @@ impl HttpClient {
             tls,
             pool: IdlePool::default(),
             max_idle_per_host: DEFAULT_MAX_IDLE_PER_ORIGIN,
+            max_idle_total: DEFAULT_MAX_IDLE_TOTAL,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             max_redirects: DEFAULT_MAX_REDIRECTS,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
@@ -107,6 +111,13 @@ impl HttpClient {
     /// Zero disables retention without creating empty origin buckets.
     pub fn set_max_idle_per_host(&mut self, connections: usize) {
         self.max_idle_per_host = connections;
+    }
+
+    /// Set the maximum idle connections retained across all origins.
+    ///
+    /// Zero disables retention without creating empty origin buckets.
+    pub fn set_max_idle_total(&mut self, connections: usize) {
+        self.max_idle_total = connections;
     }
 
     /// Set how long a pooled connection remains eligible for reuse.
@@ -259,7 +270,13 @@ impl HttpClient {
         }?;
         drop(host);
         if response.keep_alive {
-            self.pool.put(origin, connection, self.max_idle_per_host);
+            self.pool.put(
+                origin,
+                connection,
+                self.max_idle_per_host,
+                self.max_idle_total,
+                self.idle_timeout,
+            );
         }
         Ok(response)
     }
