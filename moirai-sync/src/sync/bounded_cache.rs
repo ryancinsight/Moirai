@@ -93,10 +93,20 @@ impl<K: Hash + Eq + Clone, V> BoundedConcurrentCache<K, V> {
     }
 
     /// Creates a cache bounded to `capacity` entries across `num_segments`
-    /// (rounded up to a power of two, at least 1).
+    /// (rounded up to a power of two, at least 1, and capped so every segment
+    /// holds at least one entry when `capacity > 0`).
     #[must_use]
     pub fn with_capacity_and_segments(capacity: usize, num_segments: usize) -> Self {
-        let num_segments = num_segments.max(1).next_power_of_two();
+        let max_pow2_segments = if capacity == 0 {
+            1
+        } else {
+            1usize << capacity.ilog2()
+        };
+        let requested_pow2 = num_segments
+            .max(1)
+            .checked_next_power_of_two()
+            .unwrap_or(1usize << (usize::BITS - 1));
+        let num_segments = requested_pow2.min(max_pow2_segments);
         let hasher = RandomState::new();
         let base = capacity / num_segments;
         let rem = capacity % num_segments;
@@ -366,5 +376,61 @@ mod tests {
         }
         assert!(cache.len().expect("len") <= 64);
         assert!(cache.stats().evictions > 0);
+    }
+
+    #[test]
+    fn small_capacity_caches_never_create_zero_capacity_segments() {
+        for cap in 1..=DEFAULT_CACHE_SEGMENTS {
+            let cache = BoundedConcurrentCache::with_capacity(cap);
+            assert_eq!(cache.capacity(), cap);
+            assert!(cache.segments.len().is_power_of_two());
+            assert!(cache.segments.len() <= cap);
+            for key in 0..64usize {
+                cache.clear().expect("clear");
+                assert_eq!(cache.insert(key, key + 1).expect("insert"), None);
+                assert_eq!(
+                    cache.get(&key).expect("get"),
+                    Some(key + 1),
+                    "key {key} must be retained in empty cache of capacity {cap}"
+                );
+            }
+            cache.clear().expect("clear before get_or_insert_with");
+            for key in 0..32usize {
+                cache.clear().expect("clear");
+                let built = cache
+                    .get_or_insert_with(key, || key * 3)
+                    .expect("get_or_insert_with");
+                assert_eq!(built, key * 3);
+                assert_eq!(
+                    cache.get(&key).expect("cached after get_or_insert_with"),
+                    Some(key * 3)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zero_capacity_and_extreme_segment_counts_do_not_panic() {
+        let zero = BoundedConcurrentCache::<usize, usize>::with_capacity(0);
+        assert_eq!(zero.capacity(), 0);
+        assert_eq!(zero.insert(1, 10).expect("insert into zero-cap"), None);
+        assert_eq!(zero.get(&1).expect("get from zero-cap"), None);
+        assert!(zero.is_empty().expect("zero-cap stays empty"));
+
+        let zero_extreme =
+            BoundedConcurrentCache::<usize, usize>::with_capacity_and_segments(0, usize::MAX);
+        assert_eq!(zero_extreme.capacity(), 0);
+        assert!(zero_extreme.is_empty().expect("zero extreme empty"));
+
+        let small_extreme =
+            BoundedConcurrentCache::<usize, usize>::with_capacity_and_segments(4, usize::MAX);
+        assert_eq!(small_extreme.capacity(), 4);
+        assert!(small_extreme.segments.len().is_power_of_two());
+        assert!(small_extreme.segments.len() <= 4);
+        for key in 0..32usize {
+            small_extreme.clear().expect("clear");
+            small_extreme.insert(key, key).expect("insert");
+            assert_eq!(small_extreme.get(&key).expect("get"), Some(key));
+        }
     }
 }
