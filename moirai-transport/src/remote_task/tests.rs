@@ -190,6 +190,159 @@ fn remote_task_archives_reject_malformed_bytes() {
     assert!(RemoteTaskResult::view_archive(&bytes).is_err());
 }
 
+#[test]
+fn execute_times_out_when_server_accepts_without_replying() {
+    use std::time::{Duration, Instant};
+
+    let silent_server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server_port = silent_server.local_addr().unwrap().port();
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let server_thread = std::thread::spawn(move || {
+        let (_stream, _) = silent_server.accept().unwrap();
+        let _ = done_rx.recv();
+    });
+
+    let server_address = RemoteAddress {
+        host: "127.0.0.1".to_string(),
+        port: server_port,
+        service: "silent-server".to_string(),
+    };
+    let reply_address = RemoteAddress {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        service: "silent-reply".to_string(),
+    };
+
+    let default_client = RemoteTaskClient::new(server_address.clone(), reply_address.clone());
+    assert_eq!(
+        default_client.reply_timeout(),
+        RemoteTaskClient::DEFAULT_REPLY_TIMEOUT
+    );
+
+    let timeout = Duration::from_millis(75);
+    let client = default_client.with_reply_timeout(timeout);
+    assert_eq!(client.reply_timeout(), timeout);
+
+    let start = Instant::now();
+    let result = client.execute(
+        RemoteTaskId::new(41),
+        RemoteTaskOperation::EchoBytes(b"no reply coming".to_vec()),
+    );
+    let elapsed = start.elapsed();
+
+    let _ = done_tx.send(());
+    server_thread.join().unwrap();
+
+    assert_eq!(result, Err(crate::TransportError::Closed));
+    assert!(
+        elapsed >= Duration::from_millis(40),
+        "reply wait returned too early ({elapsed:?}) for {timeout:?} deadline"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "reply wait blocked past configured timeout ({elapsed:?})"
+    );
+}
+
+#[test]
+fn execute_times_out_when_reply_peer_connects_and_stalls_mid_frame() {
+    use crate::payload::{ServerPayloadRegion, TransportPayload};
+    use crate::read_network_frame_from_stream;
+    use crate::safe_channel::ArchivedMessage;
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    let stalling_server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server_port = stalling_server.local_addr().unwrap().port();
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let server_thread = std::thread::spawn(move || {
+        let (mut req_stream, _) = stalling_server.accept().unwrap();
+        let req_bytes = read_network_frame_from_stream(&mut req_stream).unwrap();
+        let payload = TransportPayload::<ServerPayloadRegion>::from_bytes(req_bytes);
+        let message = ArchivedMessage::<RemoteTaskEnvelope>::from_bytes(payload.into_bytes());
+        let request = message.get().unwrap();
+        let mut reply_stream =
+            std::net::TcpStream::connect((request.reply_to.host.as_str(), request.reply_to.port))
+                .unwrap();
+        // Write half a length prefix and stall so the client must enforce the
+        // deadline across the stream read phase as well as accept.
+        reply_stream.write_all(&[8, 0, 0, 0]).unwrap();
+        let _ = done_rx.recv();
+    });
+
+    let server_address = RemoteAddress {
+        host: "127.0.0.1".to_string(),
+        port: server_port,
+        service: "stalling-server".to_string(),
+    };
+    let reply_address = RemoteAddress {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        service: "stalling-reply".to_string(),
+    };
+
+    let timeout = Duration::from_millis(80);
+    let client = RemoteTaskClient::new(server_address, reply_address).with_reply_timeout(timeout);
+    let start = Instant::now();
+    let result = client.execute(
+        RemoteTaskId::new(42),
+        RemoteTaskOperation::EchoBytes(b"stalled frame".to_vec()),
+    );
+    let elapsed = start.elapsed();
+
+    let _ = done_tx.send(());
+    server_thread.join().unwrap();
+
+    assert_eq!(result, Err(crate::TransportError::Closed));
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "stalled mid-frame reply blocked past configured timeout ({elapsed:?})"
+    );
+}
+
+#[test]
+fn execute_with_zero_reply_timeout_returns_promptly_without_reply() {
+    use std::time::{Duration, Instant};
+
+    let silent_server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server_port = silent_server.local_addr().unwrap().port();
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let server_thread = std::thread::spawn(move || {
+        let (_stream, _) = silent_server.accept().unwrap();
+        let _ = done_rx.recv();
+    });
+
+    let client = RemoteTaskClient::new(
+        RemoteAddress {
+            host: "127.0.0.1".to_string(),
+            port: server_port,
+            service: "zero-timeout-server".to_string(),
+        },
+        RemoteAddress {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+            service: "zero-timeout-reply".to_string(),
+        },
+    )
+    .with_reply_timeout(Duration::ZERO);
+
+    let start = Instant::now();
+    let result = client.execute(
+        RemoteTaskId::new(43),
+        RemoteTaskOperation::SumU64(vec![1, 2, 3]),
+    );
+    let elapsed = start.elapsed();
+
+    let _ = done_tx.send(());
+    server_thread.join().unwrap();
+
+    assert_eq!(result, Err(crate::TransportError::Closed));
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "zero reply timeout blocked unexpectedly ({elapsed:?})"
+    );
+}
+
 fn loopback_remote_address() -> RemoteAddress {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
